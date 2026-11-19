@@ -324,4 +324,43 @@ TEST_CASE("L4 layer-rigid fault shorter than the model: the throw tapers to zero
   CHECK(std::fabs(top_sand(4000) - top_sand(7500)) > 5);  // the offset is there at the centre
 }
 
+TEST_CASE("S5 fault strike, position and length as key numbers; scale bars on sheets") {
+  register_all_plugins();
+  CHECK(fig::nice_scale_length(1234) == 1000);
+  CHECK(fig::nice_scale_length(3043) == 2500);
+  CHECK(fig::nice_scale_length(16000) == 10000);
+  CHECK(fig::nice_scale_length(0.45) == 0.25);
+  CHECK(fig::scale_label(2500) == "2.5 km");
+  CHECK(fig::scale_label(500) == "500 m");
+  std::string t = slurp(kExample);
+  const std::string anchor = "        - {kind: completion, on_sheet: false,";
+  std::size_t p = t.find(anchor);
+  REQUIRE(p != std::string::npos);
+  t.insert(p,
+           "        - {kind: fault_strike, on_sheet: false, fault: FA, label: \"FA: strike\"}\n"
+           "        - {kind: fault_position, on_sheet: false, fault: FA, label: \"FA: position\"}\n"
+           "        - {kind: fault_length, on_sheet: false, fault: FA, label: \"FA: length\"}\n"
+           "        - {kind: fault_geometry, fault: FB, label: \"FB: strike / position / length\"}\n");
+  // FB 6 km long: its ends at X 1000 and 7000
+  std::size_t q = t.find("length: \"30000 m", t.find("name: FB"));
+  t.replace(q, t.find('"', q + 9) - q + 1, "length: \"6000 m | user_instruction | test\"");
+  q = t.find("taper: \"0.25 fraction", t.find("name: FB"));
+  t.replace(q, t.find('"', q + 8) - q + 1, "taper: \"0.5 fraction | user_instruction | test\"");
+  t = replace_all(t, "\n        vertical_exaggeration:", "\n        scale_bar: top_right\n        vertical_exaggeration:");
+  fs::path f = fs::path(STX_TMP_DIR) / "sheet_fault_geometry.yaml";
+  { std::ofstream(f) << t; }
+  fs::path out = fs::path(STX_TMP_DIR) / "sheet_fault_geometry";
+  fs::remove_all(out);
+  BuildOptions opt;
+  run_build(f, out, opt, "test");
+  std::string s = slurp(out / "figures" / "example_layered_faults_v1.0.0_SN_sheet_summary.csv");
+  CHECK(summary_value(s, "FA: strike") == "90° (E-W)");
+  CHECK(summary_value(s, "FA: position") == "X 4000, Y 6500 at 1100 m");
+  CHECK(summary_value(s, "FA: length") == "30000 m, X -11000–19000");
+  CHECK(summary_value(s, "FB: strike / position / length") == "270° (E-W) / X 4000, Y 5500 at 1100 m / 6000 m, X 1000–7000");
+  std::string svg = slurp(out / "figures" / "STX_example_layered_faults_v1.0.0_sheet_SN_sheet.svg");
+  CHECK(svg.find("FB: strike / position / length") != std::string::npos);
+  CHECK(svg.find(" km<") != std::string::npos);  // the horizontal bar's end label
+}
+
 STX_TEST_MAIN()

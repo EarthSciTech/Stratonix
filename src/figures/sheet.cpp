@@ -747,6 +747,36 @@ SheetResult section_sheet(const FigureContext& c, const SheetSpec& sp) {
       v.value = std::atan2(std::fabs(dd.z), hz) * 180.0 / kPi;
       double az = std::atan2(dd.x, dd.y) * 180.0 / kPi;
       v.text = fmt_dec(v.value, k.decimals) + " deg towards " + compass(az);
+    } else if (k.kind == "fault_strike" || k.kind == "fault_position" || k.kind == "fault_length" || k.kind == "fault_geometry") {
+      const FaultInfo& fi = inf.faults[static_cast<std::size_t>(k.fault)];
+      // strike by the right-hand rule: the fault dips to the right of the strike direction
+      double dip_az = std::atan2(fi.dip_dir.x, fi.dip_dir.y) * 180.0 / kPi;
+      double strike = std::fmod(dip_az - 90.0 + 720.0, 360.0);
+      if (strike > 359.95) strike = 0;
+      static const char* trend[] = {"N-S", "NNE-SSW", "NE-SW", "ENE-WSW", "E-W", "ESE-WNW", "SE-NW", "SSE-NNW"};
+      std::string st = fmt_dec(strike, 0) + "° (" + trend[static_cast<int>(std::floor(std::fmod(strike + 11.25, 180.0) / 22.5)) % 8] + ")";
+      std::string pos = "X " + fmt_dec(fi.ref_point.x, 0) + ", Y " + fmt_dec(fi.ref_point.y, 0) + " at " + fmt_dec(-fi.ref_point.z, 0) + " m";
+      std::string len;
+      const bool finite = std::isfinite(fi.half_length) && fi.half_length > 0 && fi.half_length < 1e9;
+      if (finite) {
+        Vec3 a = fi.ref_point - fi.strike_dir * fi.half_length, b = fi.ref_point + fi.strike_dir * fi.half_length;
+        std::string ends;
+        if (std::fabs(fi.strike_dir.y) < 1e-9)
+          ends = "X " + fmt_dec(std::min(a.x, b.x), 0) + "–" + fmt_dec(std::max(a.x, b.x), 0);
+        else if (std::fabs(fi.strike_dir.x) < 1e-9)
+          ends = "Y " + fmt_dec(std::min(a.y, b.y), 0) + "–" + fmt_dec(std::max(a.y, b.y), 0);
+        else
+          ends = "(" + fmt_dec(a.x, 0) + ", " + fmt_dec(a.y, 0) + ")–(" + fmt_dec(b.x, 0) + ", " + fmt_dec(b.y, 0) + ")";
+        len = fmt_dec(2 * fi.half_length, 0) + " m, " + ends;
+      } else {
+        len = "through the model";
+      }
+      bv = {{"x", fi.ref_point.x}, {"y", fi.ref_point.y}, {"z", -fi.ref_point.z}, {"strike", strike},
+            {"length", finite ? 2 * fi.half_length : kNaN}};
+      if (k.kind == "fault_strike") { v.value = strike; v.text = st; }
+      else if (k.kind == "fault_position") { v.value = fi.ref_point.y; v.text = pos; }
+      else if (k.kind == "fault_length") { v.value = finite ? 2 * fi.half_length : kNaN; v.text = len; }
+      else { v.value = strike; v.text = st + " / " + pos + " / " + len; }
     } else if (k.kind == "fault_tip_units") {
       auto tr = fault_trace(gm, k.fault);
       if (tr.size() >= 2) {
@@ -918,6 +948,16 @@ SheetResult section_sheet(const FigureContext& c, const SheetSpec& sp) {
     }
   };
   annotate(gm, pm, sp.main, 8.2);
+  auto panel_scale = [&](const Panel& pn, const SheetPanel& spn, double max_h, double max_v) {
+    ScaleBarSpec sb;
+    sb.h_pt_per_m = (pn.x1 - pn.x0) / (pn.s1 - pn.s0);
+    sb.v_pt_per_m = (pn.y1 - pn.y0) / (pn.z0 - pn.z1);
+    sb.max_h_pt = max_h;
+    sb.max_v_pt = max_v;
+    sb.font = 6.8;
+    draw_scale_bars(f, pn.x0, pn.y0, pn.x1, pn.y1, spn.scale_bar, sb);
+  };
+  panel_scale(pm, sp.main, 130.0, 45.0);
 
   // ---- detail panel ----
   if (sp.detail.present) {
@@ -945,6 +985,7 @@ SheetResult section_sheet(const FigureContext& c, const SheetSpec& sp) {
     labels(gd, pd, dp, 8);
     fault_labels(gd, pd, true, 9);
     annotate(gd, pd, dp, 7.5);
+    panel_scale(pd, dp, 45.0, 30.0);
     // window outline on the main panel
     Pt a = pm.p(dp.s0, -dp.d0), b = pm.p(dp.s1, -dp.d1);
     f.path({a, {b.x, a.y}, b, {a.x, b.y}}, true, none(), kBlack, 1.1, {1.1, 1.8});

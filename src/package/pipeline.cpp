@@ -306,6 +306,7 @@ fig::SheetSpec sheet_spec(const desc::Description& d, const Model& m, const desc
       p.s0 = pd.window.si(0); p.s1 = pd.window.si(1); p.d0 = pd.window.si(2); p.d1 = pd.window.si(3);
     }
     p.label_at = pd.label_at.present ? pd.label_at.si() : -1;
+    p.scale_bar = pd.scale_bar;
     for (auto& u : pd.label_units)
       if (int k = unit_of(u); k >= 0) p.label_units.push_back(k);
     for (auto& a : pd.annotations) {
@@ -341,7 +342,9 @@ fig::SheetSpec sheet_spec(const desc::Description& d, const Model& m, const desc
     x.fraction = k.fraction.present ? k.fraction.si() : 0.5;
     x.decimals = k.decimals >= 0                                                                    ? k.decimals
                  : (k.kind == "fault_tips" || k.kind == "well_fault_distance" || k.kind == "fault_cutoff_position" ||
-                    k.kind == "fault_gap" || k.kind == "fault_dip" || k.kind == "completion")          ? 0
+                    k.kind == "fault_gap" || k.kind == "fault_dip" || k.kind == "completion" ||
+                    k.kind == "fault_strike" || k.kind == "fault_position" || k.kind == "fault_length" ||
+                    k.kind == "fault_geometry")          ? 0
                  : (k.kind == "fault_overlap" || k.kind == "throw_ratio")                              ? 2
                                                                                                       : 1;
     x.basis = k.basis;

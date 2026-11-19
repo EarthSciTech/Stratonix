@@ -1725,6 +1725,15 @@
                   "vertical_exaggeration": {
                     "$ref": "#/$defs/param"
                   },
+                  "scale_bar": {
+                    "enum": [
+                      "bottom_left",
+                      "bottom_right",
+                      "top_left",
+                      "top_right",
+                      "none"
+                    ]
+                  },
                   "unit_labels": {
                     "type": "object",
                     "required": [
@@ -1806,6 +1815,15 @@
                   },
                   "vertical_exaggeration": {
                     "$ref": "#/$defs/param"
+                  },
+                  "scale_bar": {
+                    "enum": [
+                      "bottom_left",
+                      "bottom_right",
+                      "top_left",
+                      "top_right",
+                      "none"
+                    ]
                   },
                   "unit_labels": {
                     "type": "object",
@@ -1926,7 +1944,11 @@
                         "fault_overlap",
                         "throw_ratio",
                         "growth_index",
-                        "fault_gap"
+                        "fault_gap",
+                        "fault_strike",
+                        "fault_position",
+                        "fault_length",
+                        "fault_geometry"
                       ]
                     },
                     "label": {

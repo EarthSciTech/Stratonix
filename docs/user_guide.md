@@ -208,6 +208,10 @@ implicit builder.
   | `well_fault_distance` | horizontal distances from a well to faults at a level in a unit (`fraction` 0 top, 0.5 mid, 1 base) on the unfaulted stratigraphy | `well`, `faults`, `unit` |
   | `block_highest_at_fault` | a well's block: horizon depth where it meets a fault | `well`, `fault`, `horizon` |
   | `relief_to_end` | a well's block: horizon relief from that fault to the section `end` | `well`, `fault`, `horizon` |
+  | `fault_strike` | strike by the right-hand rule and its trend, e.g. "270° (E-W)" | `fault` |
+  | `fault_position` | the fault's reference point: "X ..., Y ... at ... m" (depth TVDSS) | `fault` |
+  | `fault_length` | length along strike and its ends, e.g. "5000 m, X 17500–22500" ("through the model" without a length) | `fault` |
+  | `fault_geometry` | strike / position / length in one entry | `fault` |
 
   Thickness at a fault (`fault_overlap`, `throw_ratio`) is the vertical distance between the two
   horizons' cut-offs on the fault's footwall: the interval the fault cuts. Blocks are lettered A,
@@ -216,6 +220,15 @@ implicit builder.
   `{fw_block}`, `{hw_block}`. The sheet is written in the four figure formats beside its summary
   table; text is set in DejaVu Sans (if the font is not installed the system substitutes another
   sans-serif font). Notes, if any, are drawn under the legend.
+
+  **Scale bars.** Each sheet panel carries segmented scale bars in a corner: a horizontal bar and
+  a vertical bar joined at 0, each 1, 2, 2.5 or 5 x 10^k m long, so both directions can be read at
+  the panel's vertical exaggeration. `scale_bar` on `main` or `detail` chooses the corner
+  (`bottom_left`, the default, `bottom_right`, `top_left`, `top_right`) or `none`. Section figures
+  carry the same pair in the bottom-left corner of the panel with the exaggeration noted, maps a
+  horizontal bar, and 3D views bars along the two horizontal model axes and the vertical at the
+  corner nearest the viewer (the views are orthographic, so a bar parallel to an axis is a true
+  scale for that axis).
 
 ## 2.6 Curved faults and fault systems (2026.2)
 

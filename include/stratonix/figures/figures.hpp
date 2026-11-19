@@ -284,12 +284,14 @@ struct SheetPanel {
   double label_at = -1;         ///< distance where unit labels sit (< 0: none)
   std::vector<int> label_units; ///< model unit indices labelled
   std::vector<SheetAnnotation> annotations;
+  std::string scale_bar = "bottom_left";  ///< corner of the panel holding the scale bars, or "none"
 };
 struct SheetKey {
   /// horizon_at_well, horizon_highest, block_offset, fault_tips, fault_throw, well_fault_distance,
   /// block_highest_at_fault, relief_to_end, text, completion, vertical_exaggeration, fold_relief,
   /// limb_dip, fault_dip, fault_tip_units, fault_cutoff_position, fault_cutoff_depths,
-  /// fault_overlap, throw_ratio, fault_gap
+  /// fault_overlap, throw_ratio, fault_gap, growth_index, fault_strike, fault_position, fault_length,
+  /// fault_geometry (strike / position / length in one row)
   std::string kind, label;
   int horizon = -1, unit = -1, fault = -1;
   std::vector<int> faults;
@@ -334,7 +336,37 @@ struct Mesh3 {
   Color color;
   double alpha = 1.0;  ///< < 1: drawn see-through over the opaque meshes, in list order
 };
+/// Orthographic camera of a rendered view: maps a model point to a pixel of the w x h image.
+struct View3 {
+  Vec3 ctr, right, up;
+  double ve = 1, umin = 0, vmax = 0, sc = 1, ox = 0, oy = 0;
+  int supersample = 2;
+  Pt image_px(const Vec3& p) const;
+};
 Image render_meshes(const std::vector<Mesh3>& meshes, double azimuth_deg, double elevation_deg, double vexag, int w, int h,
-                    const BBox& box);
+                    const BBox& box, View3* view = nullptr);
+
+// ---- scale bars --------------------------------------------------------------------------------
+/// Largest 1, 2, 2.5 or 5 x 10^k not above max_m (0 when max_m is not positive).
+double nice_scale_length(double max_m);
+/// "5 km", "500 m".
+std::string scale_label(double length_m);
+/// Settings of a corner scale: points per metre horizontally and vertically (vertical 0: none),
+/// the longest bars allowed (pt), font size, a white backdrop, and an optional note under the bars.
+struct ScaleBarSpec {
+  double h_pt_per_m = 0, v_pt_per_m = 0;
+  double max_h_pt = 120, max_v_pt = 60;
+  double font = 6.5;
+  bool backdrop = true;
+  std::string note;
+};
+/// Segmented scale bars in a corner ("bottom_left", "bottom_right", "top_left", "top_right"; "none"
+/// draws nothing) of the panel rectangle (x0, y0)-(x1, y1): a horizontal bar and, when the vertical
+/// scale is given, a vertical bar joined to it at 0. Lengths are 1, 2, 2.5 or 5 x 10^k m.
+void draw_scale_bars(Figure& f, double x0, double y0, double x1, double y1, const std::string& corner, const ScaleBarSpec& s);
+/// One segmented bar of `length_m` from `origin` along the page direction `dir`, thickness and
+/// labels on the `outward` side. Labels at 0, the middle (4 segments) and the end (with unit).
+void draw_scale_bar_along(Figure& f, Pt origin, Pt dir, Pt outward, double pt_per_m, double length_m, double font,
+                          bool label_all = false, bool label_zero = true);
 
 }  // namespace stratonix::fig

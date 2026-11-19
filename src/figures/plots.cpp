@@ -312,6 +312,15 @@ Figure section_figure(const FigureContext& c, const repr::Section& s, const std:
   }
   f.text({x0, y0 - 4}, "A", 9, Anchor::Middle, true, kInk);
   f.text({x1, y0 - 4}, "A'", 9, Anchor::Middle, true, kInk);
+  {
+    ScaleBarSpec sb;
+    sb.h_pt_per_m = (x1 - x0) / s.length;
+    sb.v_pt_per_m = (y1 - y0) / (z0 - z1);
+    sb.max_h_pt = 0.22 * (x1 - x0);
+    sb.max_v_pt = std::min(45.0, 0.3 * (y1 - y0));
+    sb.note = "vertical exaggeration " + fmt_fixed(ve, 1) + "x";
+    draw_scale_bars(f, x0, y0, x1, y1, "bottom_left", sb);
+  }
   // Fault labels at the shallow end of each trace.
   for (std::size_t ff = 0; ff < s.fault_z.size(); ++ff) {
     double bz = -1e30;
@@ -563,10 +572,12 @@ Figure map_figure(const FigureContext& c, int h, const repr::FaultedSurface& sur
   double nx = mx0 + mw - 18, ny = my0 + 14;
   f.path({{nx, ny - 8}, {nx + 5, ny + 6}, {nx, ny + 3}, {nx - 5, ny + 6}}, true, kInk, none());
   f.text({nx, ny + 16}, "N", 7, Anchor::Middle, true, kInk);
-  auto sb = nice_ticks(0, d.sx / 4, 1);
-  double sbl = sb.size() > 1 ? sb[1] : d.sx / 5;
-  f.rect(mx0 + 10, my0 + mh - 16, sbl * sc, 4, kInk, kInk, 0.3);
-  f.text({mx0 + 10 + sbl * sc / 2, my0 + mh - 20}, fmt_fixed(sbl, 0) + " m", 6.5, Anchor::Middle, false, kInk);
+  {
+    ScaleBarSpec sb;
+    sb.h_pt_per_m = sc;
+    sb.max_h_pt = 0.3 * mw;
+    draw_scale_bars(f, mx0, my0, mx0 + mw, my0 + mh, "bottom_left", sb);
+  }
   // Colour bar and legend.
   double rx = 842 - 200, ry = 60;
   f.text({rx, ry}, "Depth (m)", 7.5, Anchor::Start, true, kInk);
@@ -893,14 +904,65 @@ Figure view3d_figure(const FigureContext& c, double az, double el, const std::st
     meshes.push_back({repr::grid_to_mesh(fs.z), unit_color(c, k + 1), k + 1 == inf.horizons.size() ? 1.0 : alpha});
   }
   BBox box = d.box();
-  Image im = render_meshes(meshes, az, el, c.vertical_exaggeration, 1800, 1000, box);
+  View3 cam;
+  Image im = render_meshes(meshes, az, el, c.vertical_exaggeration, 1800, 1000, box, &cam);
   title(f, (c.title.empty() ? c.model_name : c.title) + " - 3D view (" + preset + ")",
         "Horizons coloured by the unit below them, faults in red; viewed from azimuth " + fmt_fixed(az, 0) + " deg, elevation " +
             fmt_fixed(el, 0) + " deg; vertical exaggeration " + fmt_fixed(c.vertical_exaggeration, 1) + "x");
   const Image* img = f.own(std::move(im));
   double iw = 842 - 250, ih = iw * 1000.0 / 1800.0;
   f.image(20, 70, iw, ih, img);
-  f.text({20 + iw / 2, 70 + ih + 14}, "Shallower horizons drawn see-through so faults and deeper horizons remain visible.", 7, Anchor::Middle, false,
+  {
+    // Orthographic view: a bar parallel to a model axis is a true scale for that axis. Bars start at
+    // the corner of the deepest horizon nearest the viewer and run along its two edges, just outside.
+    auto page = [&](const Vec3& p) {
+      Pt q = cam.image_px(p);
+      return Pt{20 + q.x * iw / 1800.0, 70 + q.y * ih / 1000.0};
+    };
+    const double sa = std::sin(deg2rad(az)), ca = std::cos(deg2rad(az));
+    const double cx = sa >= 0 ? box.hi.x : box.lo.x, cy = ca >= 0 ? box.hi.y : box.lo.y;
+    const double fx = sa >= 0 ? box.lo.x : box.hi.x, fy = ca >= 0 ? box.lo.y : box.hi.y;
+    // elevation of the deepest horizon at that corner
+    double cz = box.lo.z;
+    {
+      auto deep = repr::horizon_grid_faulted(*c.model, static_cast<int>(inf.horizons.size()) - 1, g);
+      double best = 1e300;
+      for (auto& p : repr::grid_to_mesh(deep.z).v)
+        if (std::isfinite(p.z) && std::hypot(p.x - cx, p.y - cy) < best) { best = std::hypot(p.x - cx, p.y - cy); cz = p.z; }
+    }
+    Vec3 corner{cx, cy, cz};
+    Pt o = page(corner), mid = page({0.5 * (box.lo.x + box.hi.x), 0.5 * (box.lo.y + box.hi.y), cz});
+    auto axis_bar = [&](Vec3 far_end, double extent, bool zero) {
+      Pt e = page(far_end);
+      Pt dir{e.x - o.x, e.y - o.y};
+      double len_pt = std::hypot(dir.x, dir.y);
+      if (!(len_pt > 1)) return;
+      double ppm = len_pt / extent;
+      Pt out{-dir.y, dir.x};  // away from the middle of the slab
+      if (out.x * (mid.x - o.x) + out.y * (mid.y - o.y) > 0) out = {-out.x, -out.y};
+      double on = std::hypot(out.x, out.y);
+      Pt start{o.x + out.x / on * 5.0, o.y + out.y / on * 5.0};
+      draw_scale_bar_along(f, start, dir, out, ppm, nice_scale_length(0.4 * extent), 6.5, false, zero);
+    };
+    axis_bar({fx, cy, cz}, std::fabs(box.hi.x - box.lo.x), true);
+    axis_bar({cx, fy, cz}, std::fabs(box.hi.y - box.lo.y), false);
+    // vertical bar at the corner (true depth scale at the stated vertical exaggeration)
+    {
+      double zs = 1000.0;
+      Pt up = page({cx, cy, cz + zs});
+      double ppm = std::hypot(up.x - o.x, up.y - o.y) / zs;
+      if (ppm > 0) {
+        double lv = nice_scale_length(55.0 / ppm);
+        Pt side{1, 0};
+        if (mid.x > o.x) side = {-1, 0};
+        Pt start{o.x + side.x * 9.0, o.y - 6.0};
+        draw_scale_bar_along(f, start, {0, -1}, side, ppm, lv, 6.5, false, false);
+        f.text({start.x + side.x * 6.0, start.y - lv * ppm - 5.0}, "depth, VE " + fmt_fixed(c.vertical_exaggeration, 1) + "x", 6.5,
+               side.x < 0 ? Anchor::End : Anchor::Start, false, rgb(70, 70, 70));
+      }
+    }
+  }
+  f.text({20 + iw / 2, 70 + ih + 14}, "Shallower horizons drawn see-through so faults and deeper horizons remain visible. Scale bars: true lengths along the model axes.", 7, Anchor::Middle, false,
          rgb(70, 70, 70));
   std::vector<LegendEntry> es;
   for (std::size_t h = 0; h < inf.horizons.size(); ++h) es.push_back({"Horizons (top of unit)", inf.horizons[h].name, unit_color(c, h + 1)});

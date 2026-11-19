@@ -323,6 +323,22 @@ Checks C26 to C40, rules F34 to F50 come with them. The C API stays 1.2.
   cut-off lines again (the thrust duplex example builds in 2 to 6 minutes, most of it in figures;
   I-051). The Windows Debug CI job leaves that example to the other builds.
 
+## [Unreleased]
+
+### Added
+- Section sheets: key-number kinds `fault_strike` (right-hand rule, with the trend), `fault_position`
+  (the fault's reference point, X and Y at its depth) and `fault_length` (length along strike and
+  its ends), and `fault_geometry`, the three in one entry.
+- Scale bars: segmented bars (lengths 1, 2, 2.5 or 5 x 10^k m) on both sheet panels (horizontal and
+  vertical joined at 0; corner set by the new panel key `scale_bar`, or `none`), on section
+  figures (horizontal and vertical, with the vertical exaggeration), on maps (replacing the plain
+  bar) and on 3D views (true-scale bars along the two horizontal model axes and the vertical, at the
+  corner nearest the viewer). `render_meshes` can return its orthographic camera (`View3`).
+
+### Migration notes for description files
+- Nothing to change; `scale_bar` and the new kinds are optional. Figures of an unchanged
+  description now carry scale bars, so their pixels differ from 2026.3; models and exports do not.
+
 ## [2026.3] - 2026-11-15 - Version 3: data, grids and uncertainty
 
 Version 3 adds:

@@ -1115,6 +1115,7 @@ struct Typer {
             pd.title = S(pn, "title");
             pd.window = P(pn, "window", bp, Dimension::Length, false, 4);
             pd.vertical_exaggeration = P(pn, "vertical_exaggeration", bp, Dimension::Dimensionless, false, 1);
+            pd.scale_bar = S(pn, "scale_bar", "bottom_left");
             if (const Node* ul = pn->get("unit_labels")) {
               pd.label_at = P(ul, "at", bp + ".unit_labels", Dimension::Length, true, 1);
               if (const Node* us = ul->get("units"))
@@ -3210,6 +3211,9 @@ struct Typer {
           (sh.detail.window.si(1) <= sh.detail.window.si(0) || sh.detail.window.si(3) <= sh.detail.window.si(2)))
         c.err(b + ".detail.window", "O2", "window must be [distance from, distance to, depth top, depth base] in increasing order");
       for (auto* pd : {&sh.main, &sh.detail}) {
+        static const std::set<std::string> corners{"bottom_left", "bottom_right", "top_left", "top_right", "none"};
+        if (!corners.count(pd->scale_bar))
+          c.err(b + ".scale_bar", "O1", "scale_bar must be bottom_left, bottom_right, top_left, top_right or none");
         for (auto& u : pd->label_units)
           if (!unit_between(u)) c.err(b + ".unit_labels", "O1", "unknown unit '" + u + "'");
         for (auto& a : pd->annotations) {
@@ -3235,7 +3239,8 @@ struct Typer {
                                                  "well_fault_distance", "block_highest_at_fault", "relief_to_end", "text",
                                                  "completion", "vertical_exaggeration", "fold_relief", "limb_dip", "fault_dip",
                                                  "fault_tip_units", "fault_cutoff_position", "fault_cutoff_depths", "fault_overlap",
-                                                 "throw_ratio", "fault_gap", "growth_index"};
+                                                 "throw_ratio", "fault_gap", "growth_index", "fault_strike",
+                                                 "fault_position", "fault_length", "fault_geometry"};
         if (!kinds.count(kd.kind)) { c.err(bk, "O1", "unknown key-number kind '" + kd.kind + "'"); continue; }
         if (!kd.from.empty() && d.horizon_index(kd.from) < 0) c.err(bk, "O1", "unknown horizon '" + kd.from + "'");
         if (!kd.to.empty() && d.horizon_index(kd.to) < 0) c.err(bk, "O1", "unknown horizon '" + kd.to + "'");
@@ -3245,7 +3250,8 @@ struct Typer {
         if (with_h.count(kd.kind) && kd.horizon.empty()) c.err(bk, "O1", kd.kind + " needs a horizon");
         static const std::set<std::string> with_f{"fault_tips", "fault_throw", "block_highest_at_fault", "relief_to_end", "fault_dip",
                                                   "fault_tip_units", "fault_cutoff_position", "fault_cutoff_depths", "fault_overlap",
-                                                  "throw_ratio", "growth_index"};
+                                                  "throw_ratio", "growth_index", "fault_strike", "fault_position",
+                                                  "fault_length", "fault_geometry"};
         if (with_f.count(kd.kind) && kd.fault.empty()) c.err(bk, "O1", kd.kind + " needs a fault");
         if ((kd.kind == "block_offset" || kd.kind == "fault_gap") && kd.faults.size() != 2)
           c.err(bk, "O1", kd.kind + " needs two faults");

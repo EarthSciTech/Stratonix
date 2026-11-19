@@ -230,6 +230,7 @@ struct SheetPanelDesc {
   Param window, vertical_exaggeration, label_at;
   std::vector<std::string> label_units;
   std::vector<SheetAnnotationDesc> annotations;
+  std::string scale_bar = "bottom_left";  ///< corner holding the scale bars, or "none"
 };
 struct SheetKeyDesc {
   std::string kind, label, horizon, unit, well, fault, end = "last";

@@ -8,7 +8,13 @@
 
 namespace stratonix::fig {
 
-Image render_meshes(const std::vector<Mesh3>& meshes, double az_deg, double el_deg, double ve, int W, int H, const BBox& box) {
+Pt View3::image_px(const Vec3& p) const {
+  Vec3 q{p.x - ctr.x, p.y - ctr.y, (p.z - ctr.z) * ve};
+  double u = dot(q, right), v = dot(q, up);
+  return {(ox + (u - umin) * sc) / supersample, (oy + (vmax - v) * sc) / supersample};
+}
+
+Image render_meshes(const std::vector<Mesh3>& meshes, double az_deg, double el_deg, double ve, int W, int H, const BBox& box, View3* out) {
   const int S = 2;  // supersampling
   const int w = W * S, h = H * S;
   const double az = deg2rad(az_deg), el = deg2rad(el_deg);
@@ -33,6 +39,7 @@ Image render_meshes(const std::vector<Mesh3>& meshes, double az_deg, double el_d
   if (!(umax > umin) || !(vmax > vmin)) { umin = vmin = -1; umax = vmax = 1; }
   double sc = 0.94 * std::min(w / (umax - umin), h / (vmax - vmin));
   double ox = 0.5 * (w - (umax - umin) * sc), oy = 0.5 * (h - (vmax - vmin) * sc);
+  if (out) *out = View3{ctr, right, up, ve, umin, vmax, sc, ox, oy, S};
   std::vector<float> zb(static_cast<std::size_t>(w) * h, std::numeric_limits<float>::infinity());
   std::vector<std::uint8_t> col(static_cast<std::size_t>(w) * h * 4, 0);
   // Rasterise one mesh into (zbuf, cbuf), nearest fragment wins.
