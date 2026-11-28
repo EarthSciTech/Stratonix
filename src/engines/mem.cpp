@@ -184,6 +184,37 @@ void wall_principal(const Wall& w, const double s[6], double pw, double theta, d
   p[2] = c;
 }
 
+void wall_tensor(const Wall& w, const double s[6], double pw, double theta, double t[6]) {
+  const double c = std::cos(theta), sn = std::sin(theta), c2 = std::cos(2 * theta), s2 = std::sin(2 * theta);
+  const double stt = s[0] + s[1] - 2 * (s[0] - s[1]) * c2 - 4 * s[3] * s2 - pw - w.pp;
+  const double szz = s[2] - 2 * w.poisson * (s[0] - s[1]) * c2 - 4 * w.poisson * s[3] * s2 - w.pp;
+  const double ttz = 2 * (s[5] * c - s[4] * sn);
+  const double srr = pw - w.pp;
+  // cylindrical (r, theta, z) to the borehole frame (x, y, z)
+  double b[3][3] = {};
+  const double er[3] = {c, sn, 0}, et[3] = {-sn, c, 0}, ez[3] = {0, 0, 1};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      b[i][j] = srr * er[i] * er[j] + stt * et[i] * et[j] + szz * ez[i] * ez[j] + ttz * (et[i] * ez[j] + ez[i] * et[j]);
+  // borehole to geographic: g = R^T b R (R as in borehole_stresses)
+  const double cd = std::cos(w.azimuth), sd = std::sin(w.azimuth), cp = std::cos(w.inclination), sp = std::sin(w.inclination);
+  const double R[3][3] = {{-cd * cp, -sd * cp, sp}, {sd, -cd, 0}, {cd * sp, sd * sp, cp}};
+  double g[3][3] = {};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      double v = 0;
+      for (int k = 0; k < 3; ++k)
+        for (int l = 0; l < 3; ++l) v += R[k][i] * b[k][l] * R[l][j];
+      g[i][j] = v;
+    }
+  t[0] = g[0][0];
+  t[1] = g[1][1];
+  t[2] = g[2][2];
+  t[3] = g[0][1];
+  t[4] = g[0][2];
+  t[5] = g[1][2];
+}
+
 double wall_tangential_min(const Wall& w, const double s[6], double pw, double theta) {
   const double c2 = std::cos(2 * theta), s2 = std::sin(2 * theta);
   const double stt = s[0] + s[1] - 2 * (s[0] - s[1]) * c2 - 4 * s[3] * s2 - pw - w.pp;
@@ -192,8 +223,6 @@ double wall_tangential_min(const Wall& w, const double s[6], double pw, double t
   return 0.5 * (stt + szz) - std::sqrt(0.25 * (stt - szz) * (stt - szz) + ttz * ttz);
 }
 
-namespace {
-/// Failure index: positive when the effective principal stresses fail in shear.
 double shear_index(const double p[3], double ucs, double phi, Criterion c) {
   if (c == Criterion::MohrCoulomb) {
     const double t = std::tan(0.25 * kPiM + 0.5 * phi);
@@ -201,11 +230,36 @@ double shear_index(const double p[3], double ucs, double phi, Criterion c) {
   }
   const double so = std::sin(phi), co = std::cos(phi);
   const double coh = ucs * (1 - so) / (2 * co);
+  if (c == Criterion::ModifiedLade) {
+    // Ewy (1999): (I1'')^3 / I3'' = 27 + eta, eta = 4 tan^2(phi) (9 - 7 sin phi) / (1 - sin phi),
+    // with every effective principal stress shifted by S1 = c / tan(phi)
+    const double tp = std::tan(phi);
+    const double s1 = tp > 0 ? coh / tp : 0;
+    const double eta = 4 * tp * tp * (9 - 7 * so) / (1 - so);
+    const double a = p[0] + s1, b = p[1] + s1, d = p[2] + s1;
+    if (!(d > 0)) return std::max(1.0, -d) + (a + b);  // tension past -S1: fails
+    return (a + b + d) - std::cbrt((27 + eta) * a * b * d);
+  }
   const double toct = std::sqrt((p[0] - p[1]) * (p[0] - p[1]) + (p[1] - p[2]) * (p[1] - p[2]) + (p[2] - p[0]) * (p[2] - p[0])) / 3.0;
   const double sm2 = 0.5 * (p[0] + p[2]);
   const double k = 2.0 * std::sqrt(2.0) / 3.0;
   return toct - (k * coh * co + k * so * sm2);
 }
+
+void plane_normal(double dip, double dip_azimuth, double n[3]) {
+  n[0] = std::sin(dip) * std::cos(dip_azimuth);
+  n[1] = std::sin(dip) * std::sin(dip_azimuth);
+  n[2] = std::cos(dip);
+}
+
+double plane_slip_index(const double t[6], const double n[3], double cohesion, double friction) {
+  const double T[3] = {t[0] * n[0] + t[3] * n[1] + t[4] * n[2], t[3] * n[0] + t[1] * n[1] + t[5] * n[2], t[4] * n[0] + t[5] * n[1] + t[2] * n[2]};
+  const double sn = T[0] * n[0] + T[1] * n[1] + T[2] * n[2];
+  const double tau2 = std::max(0.0, T[0] * T[0] + T[1] * T[1] + T[2] * T[2] - sn * sn);
+  return std::sqrt(tau2) - (cohesion + friction * sn);
+}
+
+namespace {
 constexpr int kTheta = 360;  // samples over [0, pi): the wall stresses repeat every pi
 double theta_at(int k) { return kPiM * static_cast<double>(k) / kTheta; }
 /// Maximum over theta of f, sampled then refined by golden section around the best sample.
@@ -239,7 +293,13 @@ double breakout_index(const Wall& w, const double s[6], double pw, double theta,
   double p[3];
   wall_principal(w, s, pw, theta, p);
   if (pw - w.pp > wall_tangential_min(w, s, pw, theta) + 1e-9 * std::fabs(w.sv)) return -1e300;
-  return shear_index(p, w.ucs, w.phi, c);
+  double v = shear_index(p, w.ucs, w.phi, c);
+  if (w.plane.present) {
+    double t[6];
+    wall_tensor(w, s, pw, theta, t);
+    v = std::max(v, plane_slip_index(t, w.plane.normal, w.plane.cohesion, w.plane.friction));
+  }
+  return v;
 }
 }  // namespace
 

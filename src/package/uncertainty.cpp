@@ -22,6 +22,7 @@
 #include "stratonix/io/export.hpp"
 #include "stratonix/io/io.hpp"
 #include "stratonix/io/velocity.hpp"
+#include "stratonix/package/mem.hpp"
 #include "stratonix/package/pipeline.hpp"
 #include "stratonix/repr/repr.hpp"
 
@@ -335,6 +336,7 @@ desc::Node* find_node(desc::Node& root, const std::string& path, desc::Node** li
       desc::Node* hit = nullptr;
       for (std::size_t k = 0; k < n->seq.size(); ++k) {
         const desc::Node* nm = n->seq[k].get("name");
+        if (!nm) nm = n->seq[k].get("unit");  // release 2026.5: mem.units items by their unit
         if (nm && nm->str == seg) {
           if (list) *list = n;
           if (index) *index = k;
@@ -580,6 +582,9 @@ struct MemberRun {
   /// stage 4C: per velocity-model layer base, the converted depth and the model's depth (m, positive
   /// down) on a lattice of the base's time surface (at most 30 by 30 nodes)
   std::vector<std::vector<double>> conv_depth, model_depth;
+  /// release 2026.5: the 1D MEM's window along its first well (EMW g/cm3: kick, collapse, loss, breakdown)
+  std::vector<double> mem_md;
+  std::array<std::vector<double>, 4> mem_window;
 };
 
 bool reported_key(const std::string& k) { return k != "Evidence basis" && k != "Horizons / faults" && k != "Checks"; }
@@ -616,8 +621,31 @@ MemberRun run_member(const desc::Node& base, const fs::path& base_dir, const Ens
     out.r.reason = e.what();
     return out;
   }
+  MemBuild mb;
+  if (d.mem.present) {
+    try {
+      mb = mem_build(d, *model);
+      if (mb.present && !d.stress.from_mem.empty()) d.stress.mem_profile = mb.profile;
+      for (auto& sm : mb.samples) {
+        const double z = sm.tvd > 0 ? 1.0 / (9.80665 * sm.tvd) : kNaN;
+        out.mem_md.push_back(sm.md);
+        out.mem_window[0].push_back(sm.pp * z);
+        out.mem_window[1].push_back(sm.collapse * z);
+        out.mem_window[2].push_back(sm.sh * z);
+        out.mem_window[3].push_back(sm.breakdown * z);
+      }
+    } catch (const std::exception& e) {
+      out.r.status = "build_failed";
+      out.r.reason = std::string("1D MEM: ") + e.what();
+      return out;
+    }
+  }
   try {
     CheckContext ctx(*model, d, make_well_paths(d), d.grid_spacing.si());
+    if (mb.present) {
+      ctx.mem = &mb.results;
+      for (auto& x : mb.more) ctx.mem_more.push_back(&x.results);
+    }
     auto rep = run_checks(ctx);
     out.graph = std::make_unique<ContactGraph>(ctx.contact_graph());
     for (auto& c : rep.results)
@@ -843,6 +871,28 @@ EnsembleResult run_ensemble(const fs::path& description, const fs::path& out_dir
   set_thread_count(saved_threads);
   io::set_input_cache(saved_cache);
   for (std::size_t k = 0; k < samples.size(); ++k) res.members.push_back(runs[k].r);
+  // release 2026.5: percentiles of the 1D MEM's window over the members (sample by sample)
+  if (!runs.empty() && !runs[0].mem_md.empty()) {
+    auto& W = res.mem_window;
+    W.well = d.mem.well;
+    W.md = runs[0].mem_md;
+    for (int q = 0; q < 4; ++q) { W.p10[q].assign(W.md.size(), kNaN); W.p50[q].assign(W.md.size(), kNaN); W.p90[q].assign(W.md.size(), kNaN); }
+    std::vector<std::size_t> use;
+    for (std::size_t k = 1; k < runs.size(); ++k)
+      if (runs[k].r.status == "ok" && runs[k].mem_md.size() == W.md.size()) use.push_back(k);
+    W.members = use.size();
+    for (std::size_t i = 0; i < W.md.size() && !use.empty(); ++i)
+      for (int q = 0; q < 4; ++q) {
+        std::vector<double> v;
+        for (std::size_t k : use)
+          if (std::isfinite(runs[k].mem_window[static_cast<std::size_t>(q)][i])) v.push_back(runs[k].mem_window[static_cast<std::size_t>(q)][i]);
+        if (v.size() < 2) continue;
+        const auto st = statistics(v);
+        W.p10[q][i] = st.p10;
+        W.p50[q][i] = st.p50;
+        W.p90[q][i] = st.p90;
+      }
+  }
   // stage 4A (STX-TN-14 section 6): each member's contact graph against the base case's
   if (runs[0].graph)
     for (std::size_t k = 1; k < samples.size(); ++k) {
@@ -1041,6 +1091,20 @@ EnsembleResult run_ensemble(const fs::path& description, const fs::path& out_dir
            fmt_fixed(k.stats.p10, 6) + "," + fmt_fixed(k.stats.p50, 6) + "," + fmt_fixed(k.stats.p90, 6) + "," + fmt_fixed(k.stats.min, 6) + "," +
            fmt_fixed(k.stats.max, 6) + "," + N + "," + seed + "\n";
     write_file(e / "statistics.csv", t);
+  }
+  if (!res.mem_window.md.empty()) {
+    const auto& W = res.mem_window;
+    std::string t = "md_m";
+    for (const char* q : {"kick", "collapse", "loss", "breakdown"})
+      for (const char* p : {"p10", "p50", "p90"}) t += std::string(",") + q + "_" + p + "_sg";
+    t += ",members,seed\n";
+    for (std::size_t i = 0; i < W.md.size(); ++i) {
+      t += fmt_fixed(W.md[i], 3);
+      for (int q = 0; q < 4; ++q)
+        for (const auto* v : {&W.p10[q], &W.p50[q], &W.p90[q]}) t += "," + (std::isfinite((*v)[i]) ? fmt_fixed((*v)[i] / 1000, 4) : std::string());
+      t += "," + std::to_string(W.members) + "," + seed + "\n";
+    }
+    write_file(e / ("mem_window_percentiles_" + W.well + ".csv"), t);
   }
   {
     std::string t = "parameter,key,first_order_index,distinguishable_from_0,members_ok,seed\n";

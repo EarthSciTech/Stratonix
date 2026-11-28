@@ -980,7 +980,81 @@ The profile of one well applies across the whole model.
 fault whose tendencies use the MEM profile. `forge_58-32_mem.yaml` is Utah FORGE well 58-32 from
 public data (CC BY 4.0; `examples/data/forge_58-32/README.md`), calibrated to the DFIT and the
 published SHmax and compared with the published stress profile (Shmin within 1.9 MPa rms, SHmax
-2.5 MPa, Sv 1.2 MPa).
+2.5 MPa, Sv 1.2 MPa), with an injection of 600 psi into the granitoid's fracture sets.
+`mem_multiwell.yaml` has two wells calibrated together, Modified Lade, a plane of weakness, an
+injection and an uncertainty block (sections 2.27.1 to 2.27.4).
+
+### 2.27.1 More failure criteria: Modified Lade and planes of weakness
+
+`wellbore.criterion` also takes `modified_lade` (Ewy 1999): the intermediate principal stress
+strengthens the rock, and in triaxial compression it agrees with Mohr-Coulomb (same UCS and
+friction angle). A unit can carry a plane of weakness (bedding, foliation; Jaeger 1960); the
+wall fails where the intact rock or the plane fails:
+
+```yaml
+  units:
+    - unit: Shale_A
+      weak_plane: {dip: "70 deg | ...", dip_azimuth: "284 deg | ...", cohesion: "4 MPa | ...", friction: "0.45 ratio | ..."}
+```
+
+### 2.27.2 Several wells calibrated together
+
+Give `wells` instead of `well`: names, or objects with a `name` and their own `air_gap` and
+`interval`. Calibration points, mud weights and events take a `well:` (none: the first well).
+The tectonic strains are fitted once by least squares over the points of every well, so a
+well with only a Shmin test and another with only an SHmax estimate together constrain both
+strains. Each well gets its own files, figures and checks (C41 to C44 per well); the report
+holds every well; the first well's profile drives `stress.from_mem`.
+
+```yaml
+mem:
+  wells:
+    - {name: W1}
+    - {name: W2, air_gap: "10 m | measured | rig floor of W2"}
+  calibration:
+    shmin: [{well: W1, depth: "1402.5 m | ...", value: "21.27 MPa | ...", kind: XLOT}]
+    shmax: [{well: W2, depth: "2442.5 m | ...", value: "49.54 MPa | ...", kind: estimate}]
+```
+
+### 2.27.3 Depletion and injection: the window and fracture slip
+
+`pressure_change` changes the pore pressure by `delta` (negative: depletion; positive:
+injection) in a `unit` and/or between `top` and `base` (MD). Shmin and SHmax change by
+`stress_path` times `delta` (when not given, biot (1 - 2 nu) / (1 - nu) per sample: the
+poroelastic, laterally confined path); Sv does not change. Stratonix recomputes the window
+(drawn dashed on the window figure; `*_after_*` columns in `mem_<well>.csv`) and, for each
+fracture set, the slip tendency before and after and the least pressure change of the same sign
+that makes the set slip (Coulomb, with the set's friction and cohesion). C44 reports per set the
+samples critically stressed before and after (information).
+
+```yaml
+  pressure_change:
+    delta: "6 MPa | user_instruction | injection"
+    unit: Sand
+    fractures:
+      - {name: F1_parallel, dip: "60 deg | ...", dip_azimuth: "110 deg | ...", friction: "0.6 ratio | ..."}
+```
+
+### 2.27.4 Monte Carlo uncertainty of the MEM
+
+The `uncertainty` block (section 2.14) samples MEM parameters like any other: paths such as
+`mem.units.Sand.ucs.value`, `mem.units.Shale_B.friction_angle.value`,
+`mem.stress.shmax_azimuth` or `mem.friction`. `stratonix ensemble` builds the MEM of every
+member: the MEM's key numbers (Pp, Shmin, SHmax, collapse and breakdown EMW at the polar depth,
+after the pressure change, the fracture sets' least change to slip, the fitted strains) get
+statistics and first-order sensitivity indices, and
+`ensemble/mem_window_percentiles_<well>.csv` holds P10, P50 and P90 of kick, collapse, losses
+and breakdown at every sample of the first well.
+
+### 2.27.5 Cross-check against Techlog
+
+On well 58-32, with the same inputs, Stratonix and Techlog 2024.7 (Wellbore stability analysis,
+vertical hole) agree within 0.001 ppg for kick, losses, breakdown and the Mohr-Coulomb and
+Modified Lade collapse, within 0.015 ppg for Mogi-Coulomb (Stratonix slightly higher), and
+within 0.001 ppg after a 1000 psi depletion with a stress-change ratio of 0.67; their poroelastic
+horizontal stresses agree within 0.013 %. Test `test_v5_mem` (M15, M16) keeps six of these depths
+as reference values; STX-TN-18 section 19 gives the method and the overburden difference (Techlog
+starts the rock column at its first 10-ft sample below the air gap).
 
 # 3. Running
 
@@ -1046,6 +1120,7 @@ exports and figures.
 | C41 MEM consistency | more than `checks.tolerances.mem_violations` (2 %) of the MEM's samples are outside a physical bound or the frictional limit |
 | C42 MEM calibration | a pressure or stress measurement differs from the MEM by more than the tolerance, or a FIT exceeds the breakdown pressure |
 | C43 mud-weight window | a drilled mud weight or recorded event disagrees with the window |
+| C44 fracture slip under the pressure change | information: samples where a fracture set is critically stressed before and after `mem.pressure_change` |
 
 Targets are reported, never used to tune the model.
 

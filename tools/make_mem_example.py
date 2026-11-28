@@ -13,7 +13,10 @@ datum (rig floor) 25 m above the ground, so MD = TVD = depth + 25 m.
 - The calibration values printed at the end are the MEM's own values at the sample depths, from
   the tectonic strains e_h = 1.5e-4 and e_H = 5e-4, so the fit recovers the strains.
 
-Usage: python3 tools/make_mem_example.py   (writes examples/data/mem_synthetic/W1.las)
+- W2 (release 2026.5 multi-well example, examples/mem_multiwell.yaml) is a second vertical well
+  through the same units with its datum 10 m above the ground and the same strains.
+
+Usage: python3 tools/make_mem_example.py   (writes examples/data/mem_synthetic/W1.las and W2.las)
 """
 import math
 import os
@@ -41,7 +44,7 @@ def unit(depth):
     return UNITS[-1]
 
 
-def main():
+def write_well(name, AIR, cal_md):
     md = [152.5 + 5.0 * k for k in range(int((2800.0 - 152.5) / 5.0) + 1)]
     rows = []
     for m in md:
@@ -71,10 +74,10 @@ def main():
         vs = vp * math.sqrt((1 - 2 * nu) / (2 * (1 - nu)))
         r["dts"] = round(1.0 / vs / US_FT, 5)
     os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "W1.las"), "w") as f:
+    with open(os.path.join(OUT, name + ".las"), "w") as f:
         f.write("~VERSION INFORMATION\n VERS.   2.0 : CWLS LOG ASCII STANDARD - VERSION 2.0\n WRAP.   NO  : ONE LINE PER DEPTH STEP\n")
         f.write("~WELL INFORMATION\n STRT.M  %.1f : START DEPTH\n STOP.M  %.1f : STOP DEPTH\n STEP.M  5.0 : STEP\n" % (md[0], md[-1]))
-        f.write(" NULL.   -999.25 : NULL VALUE\n COMP.   Stratonix : COMPANY\n WELL.   W1 : WELL\n FLD .   mem_synthetic : FIELD\n")
+        f.write(" NULL.   -999.25 : NULL VALUE\n COMP.   Stratonix : COMPANY\n WELL.   %s : WELL\n FLD .   mem_synthetic : FIELD\n" % name)
         f.write("~CURVE INFORMATION\n DEPT.M     : MEASURED DEPTH BELOW THE DATUM\n GR  .GAPI  : GAMMA RAY\n RHOB.G/C3  : BULK DENSITY\n")
         f.write(" DTC .US/F  : COMPRESSIONAL SLOWNESS\n DTS .US/F  : SHEAR SLOWNESS\n")
         f.write("~OTHER\n# Synthetic DESIGN data written by tools/make_mem_example.py (STX-TN-18 section 15): known answers.\n~ASCII\n")
@@ -93,11 +96,16 @@ def main():
         c = e / (1 - nu * nu)
         return r, base + c * (E_H + nu * E_HH), base + c * (E_HH + nu * E_H)
 
-    print("calibration values (MPa) at the sample depths:")
-    for m in (1402.5, 2452.5):
+    print(name + ": calibration values (MPa) at the sample depths:")
+    for m in cal_md:
         r, sh, sH = mem_at(m)
         print("  MD %.1f (%s): Pp %.4f, Shmin %.4f, SHmax %.4f, Sv %.4f" % (m, r["u"][0], r["pp"] / 1e6, sh / 1e6, sH / 1e6, r["sv"] / 1e6))
-    print("wrote", os.path.join(OUT, "W1.las"), len(rows), "samples")
+    print("wrote", os.path.join(OUT, name + ".las"), len(rows), "samples")
+
+
+def main():
+    write_well("W1", 25.0, (1402.5, 2452.5))
+    write_well("W2", 10.0, (1387.5, 2442.5))
 
 
 if __name__ == "__main__":

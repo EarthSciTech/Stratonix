@@ -106,6 +106,9 @@ struct MemPanel {
   std::vector<Marker> markers;                      ///< calibration points (track index, value in the track's unit)
   /// window (EMW, g/cm3) per sample: NaN where missing
   std::vector<double> kick, collapse, loss, breakdown;
+  /// after a pressure change (mem.pressure_change): drawn dashed on the window figure; empty: none
+  std::vector<double> kick2, collapse2, loss2, breakdown2;
+  std::string change;                                ///< legend text of the change
   struct MudWeight { double top = 0, base = 0, value = 0; };  ///< MD (m), g/cm3
   std::vector<MudWeight> mud;
   struct Event { std::string kind; double top = 0, base = 0; };

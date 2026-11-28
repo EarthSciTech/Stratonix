@@ -191,6 +191,15 @@ std::vector<const Param*> Description::all_params() const {
       for (auto* x : {&u.ucs, &u.friction_angle, &u.tensile, &u.static_young}) meth(*x);
       add(u.poisson_factor);
       add(u.biot);
+      if (u.weak_plane.present)
+        for (auto* q : {&u.weak_plane.dip, &u.weak_plane.dip_azimuth, &u.weak_plane.cohesion, &u.weak_plane.friction}) add(*q);
+    }
+    for (auto& w : M.wells) { add(w.air_gap); add(w.interval); }
+    if (M.pressure_change.present) {
+      auto& C = M.pressure_change;
+      for (auto* q : {&C.delta, &C.top, &C.base, &C.stress_path}) add(*q);
+      for (auto& f : C.fractures)
+        for (auto* q : {&f.dip, &f.dip_azimuth, &f.friction, &f.cohesion}) add(*q);
     }
     for (auto* v : {&M.cal_pp, &M.cal_shmin, &M.cal_shmax})
       for (auto& p : *v) { add(p.depth); add(p.value); }
@@ -279,7 +288,9 @@ const Param* Description::param_by_name(const std::string& path) const {
   for (auto& p : primitives) pn.push_back(p.name);
   for (auto& h : horizons) hn.push_back(h.name);
   for (auto& w : wells) wn.push_back(w.name);
-  if (!take("faults.", "faults", fn) && !take("structure.primitives.", "structure.primitives", pn) &&
+  std::vector<std::string> mun;
+  for (auto& u : mem.units) mun.push_back(u.unit);
+  if (!take("faults.", "faults", fn) && !take("mem.units.", "mem.units", mun) && !take("structure.primitives.", "structure.primitives", pn) &&
       !take("stratigraphy.horizons.", "stratigraphy.horizons", hn) && !take("wells.", "wells", wn) &&
       !take("velocity_model.layers.", "velocity_model.layers", vn) && !take("grid.geostatistics.", "grid.geostatistics", gn))
     ip = path;
@@ -449,6 +460,25 @@ struct Typer {
     M.present = true;
     M.well = S(&mm, "well");
     M.interval = P(&mm, "interval", b, Dimension::Length, false, 2);
+    if (const Node* ws = mm.get("wells")) {
+      for (std::size_t k = 0; k < ws->seq.size(); ++k) {
+        const Node& x = ws->seq[k];
+        const std::string wb = b + ".wells[" + std::to_string(k) + "]";
+        MemWellDesc w;
+        if (x.is_map()) {
+          w.name = S(&x, "name");
+          w.air_gap = P(&x, "air_gap", wb, Dimension::Length, false, 1);
+          w.interval = P(&x, "interval", wb, Dimension::Length, false, 2);
+        } else {
+          w.name = x.str;
+        }
+        M.wells.push_back(std::move(w));
+      }
+      if (!M.well.empty()) c.err(b + ".well", "F51", "give either mem.well or mem.wells, not both");
+      if (!M.wells.empty()) M.well = M.wells.front().name;
+    } else if (!M.well.empty()) {
+      M.wells.push_back({M.well, {}, {}});
+    }
     if (const Node* cv = mm.get("curves")) {
       M.c_density = S(cv, "density");
       M.c_compressional = S(cv, "compressional");
@@ -512,6 +542,14 @@ struct Typer {
         u.static_young = mem_method(&x, "static_young", ub, Dimension::Pressure);
         u.poisson_factor = P(&x, "poisson_factor", ub, Dimension::Dimensionless, false, 1);
         u.biot = P(&x, "biot", ub, Dimension::Dimensionless, false, 1);
+        if (const Node* wp = x.get("weak_plane")) {
+          const std::string pb = ub + ".weak_plane";
+          u.weak_plane.present = true;
+          u.weak_plane.dip = P(wp, "dip", pb, Dimension::Angle, true, 1);
+          u.weak_plane.dip_azimuth = P(wp, "dip_azimuth", pb, Dimension::Angle, true, 1);
+          u.weak_plane.cohesion = P(wp, "cohesion", pb, Dimension::Pressure, true, 1);
+          u.weak_plane.friction = P(wp, "friction", pb, Dimension::Dimensionless, true, 1);
+        }
         M.units.push_back(std::move(u));
       }
     if (const Node* st = mm.get("stress")) {
@@ -537,7 +575,7 @@ struct Typer {
           for (std::size_t k = 0; k < ps->seq.size(); ++k) {
             const Node& x = ps->seq[k];
             const std::string pb = cb + "." + key + "[" + std::to_string(k) + "]";
-            out.push_back({P(&x, "depth", pb, Dimension::Length, true, 1), P(&x, "value", pb, vd, true, 1), S(&x, "kind")});
+            out.push_back({P(&x, "depth", pb, Dimension::Length, true, 1), P(&x, "value", pb, vd, true, 1), S(&x, "kind"), S(&x, "well")});
           }
       };
       points("pore_pressure", Dimension::Pressure, M.cal_pp);
@@ -549,7 +587,7 @@ struct Typer {
             const Node& x = ps->seq[k];
             const std::string pb = cb + "." + key + "[" + std::to_string(k) + "]";
             out.push_back({P(&x, "top", pb, Dimension::Length, true, 1), P(&x, "base", pb, Dimension::Length, true, 1),
-                           P(&x, "value", pb, Dimension::Density, value, 1), S(&x, "kind")});
+                           P(&x, "value", pb, Dimension::Density, value, 1), S(&x, "kind"), S(&x, "well")});
           }
       };
       intervals("events", false, M.events);
@@ -562,6 +600,23 @@ struct Typer {
       M.polar_depth = P(wb, "polar_depth", b + ".wellbore", Dimension::Length, false, 1);
     }
     if (const Node* rf = mm.get("reference")) M.reference_file = S(rf, "file");
+    if (const Node* pc = mm.get("pressure_change")) {
+      const std::string pb = b + ".pressure_change";
+      auto& C = M.pressure_change;
+      C.present = true;
+      C.delta = P(pc, "delta", pb, Dimension::Pressure, true, 1);
+      C.top = P(pc, "top", pb, Dimension::Length, false, 1);
+      C.base = P(pc, "base", pb, Dimension::Length, false, 1);
+      C.stress_path = P(pc, "stress_path", pb, Dimension::Dimensionless, false, 1);
+      C.unit = S(pc, "unit");
+      if (const Node* fs = pc->get("fractures"))
+        for (std::size_t k = 0; k < fs->seq.size(); ++k) {
+          const Node& x = fs->seq[k];
+          const std::string fb = pb + ".fractures[" + std::to_string(k) + "]";
+          C.fractures.push_back({S(&x, "name"), P(&x, "dip", fb, Dimension::Angle, true, 1), P(&x, "dip_azimuth", fb, Dimension::Angle, true, 1),
+                                 P(&x, "friction", fb, Dimension::Dimensionless, true, 1), P(&x, "cohesion", fb, Dimension::Pressure, false, 1)});
+        }
+    }
   }
 
   void run() {
@@ -1996,8 +2051,58 @@ struct Typer {
           if (d.wells[k].name == M.well) return static_cast<int>(k);
         return -1;
       }();
-      if (wi < 0) c.err("mem.well", "F51", "unknown well '" + M.well + "'");
-      else if (d.wells[static_cast<std::size_t>(wi)].logs.empty()) c.err("mem.well", "F51", "well '" + M.well + "' has no logs (wells[].logs)");
+      (void)wi;
+      std::set<std::string> mw;
+      if (M.wells.empty()) c.err("mem.well", "F51", "name the well (mem.well) or the wells (mem.wells)");
+      for (std::size_t k = 0; k < M.wells.size(); ++k) {
+        const std::string& n = M.wells[k].name;
+        const std::string wp = M.wells.size() == 1 && M.wells[0].air_gap.present == false ? std::string("mem.well") : "mem.wells[" + std::to_string(k) + "]";
+        const auto* wd = [&]() -> const WellDesc* {
+          for (auto& w : d.wells)
+            if (w.name == n) return &w;
+          return nullptr;
+        }();
+        if (!wd) c.err(wp, "F51", "unknown well '" + n + "'");
+        else if (wd->logs.empty()) c.err(wp, "F51", "well '" + n + "' has no logs (wells[].logs)");
+        if (!mw.insert(n).second) c.err(wp, "F51", "well '" + n + "' is listed twice");
+        if (M.wells[k].interval.present && M.wells[k].interval.values.size() == 2 && !(M.wells[k].interval.si(0) < M.wells[k].interval.si(1)))
+          c.err(wp + ".interval", "F51", "the interval's top must be above its base");
+      }
+      auto known_well = [&](const std::string& w, const std::string& path) {
+        if (!w.empty() && !mw.count(w)) c.err(path, "F51", "well '" + w + "' is not one of the MEM's wells");
+      };
+      for (std::size_t k = 0; k < M.cal_pp.size(); ++k) known_well(M.cal_pp[k].well, "mem.calibration.pore_pressure[" + std::to_string(k) + "].well");
+      for (std::size_t k = 0; k < M.cal_shmin.size(); ++k) known_well(M.cal_shmin[k].well, "mem.calibration.shmin[" + std::to_string(k) + "].well");
+      for (std::size_t k = 0; k < M.cal_shmax.size(); ++k) known_well(M.cal_shmax[k].well, "mem.calibration.shmax[" + std::to_string(k) + "].well");
+      for (std::size_t k = 0; k < M.events.size(); ++k) known_well(M.events[k].well, "mem.calibration.events[" + std::to_string(k) + "].well");
+      for (std::size_t k = 0; k < M.mud_weights.size(); ++k) known_well(M.mud_weights[k].well, "mem.calibration.mud_weight[" + std::to_string(k) + "].well");
+      if (M.criterion != "mohr_coulomb" && M.criterion != "mogi_coulomb" && M.criterion != "modified_lade")
+        c.err("mem.wellbore.criterion", "F51", "criterion must be mohr_coulomb, mogi_coulomb or modified_lade");
+      for (std::size_t k = 0; k < M.units.size(); ++k) {
+        const auto& P = M.units[k].weak_plane;
+        if (!P.present) continue;
+        const std::string pb = "mem.units[" + std::to_string(k) + "].weak_plane";
+        if (P.dip.present && !(P.dip.si() >= 0 && P.dip.si() <= 0.5 * kPi)) c.err(pb + ".dip", "F51", "dip from 0 to 90 deg");
+        if (P.cohesion.present && !(P.cohesion.si() >= 0)) c.err(pb + ".cohesion", "F51", "cohesion must not be negative");
+        if (P.friction.present && !(P.friction.si() >= 0.05 && P.friction.si() <= 1.5)) c.err(pb + ".friction", "F51", "friction coefficient from 0.05 to 1.5");
+      }
+      if (M.pressure_change.present) {
+        const auto& C = M.pressure_change;
+        const std::string pb = "mem.pressure_change";
+        if (C.delta.present && !(std::fabs(C.delta.si()) > 0 && std::fabs(C.delta.si()) <= 2e8)) c.err(pb + ".delta", "F51", "the pressure change must be non-zero and within 200 MPa");
+        if (C.stress_path.present && !(C.stress_path.si() >= 0 && C.stress_path.si() <= 1)) c.err(pb + ".stress_path", "F51", "stress path dSh/dPp from 0 to 1");
+        if (C.top.present && C.base.present && !(C.top.si() < C.base.si())) c.err(pb, "F51", "top must be above base");
+        if (!C.unit.empty() && d.unit_index(C.unit) < 0) c.err(pb + ".unit", "F51", "unknown unit '" + C.unit + "'");
+        std::set<std::string> fn;
+        for (std::size_t k = 0; k < C.fractures.size(); ++k) {
+          const auto& f = C.fractures[k];
+          const std::string fb = pb + ".fractures[" + std::to_string(k) + "]";
+          if (f.name.empty() || !fn.insert(f.name).second) c.err(fb + ".name", "F51", "every fracture set needs a unique name");
+          if (f.dip.present && !(f.dip.si() >= 0 && f.dip.si() <= 0.5 * kPi)) c.err(fb + ".dip", "F51", "dip from 0 to 90 deg");
+          if (f.friction.present && !(f.friction.si() >= 0.05 && f.friction.si() <= 1.5)) c.err(fb + ".friction", "F51", "friction coefficient from 0.05 to 1.5");
+          if (f.cohesion.present && !(f.cohesion.si() >= 0)) c.err(fb + ".cohesion", "F51", "cohesion must not be negative");
+        }
+      }
       auto range = [&](const Param& p, const std::string& path, double lo, double hi, const std::string& what) {
         if (p.present && !(p.si() >= lo && p.si() <= hi)) c.err(path, "F51", what);
       };

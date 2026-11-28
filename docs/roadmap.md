@@ -21,7 +21,7 @@ stage starts with its own specification and its tests, written before the code.
 | 2026.3 | v3: data-conditioned modelling (3A), grids and properties (3B), uncertainty (3C); checks C21-C25; C API 1.2 |
 | 2026.4 | v4: geological engine (4A), geological completeness (4B), real data (4C), properties, uncertainty and scale (4D); checks C26-C40; Python bindings |
 | 2026.4.1 | maintenance: faster many-fault builds, about 150 bytes per grid cell, Python fix; identical outputs |
-| 2026.5 | v5 opens: the one-dimensional mechanical earth model along a well, the mud-weight window and the MEM driving the 3D stress field (STX-TN-18); checks C41-C43 |
+| 2026.5 | v5 opens: the one-dimensional mechanical earth model along one or several wells, the mud-weight window (Mohr-Coulomb, Mogi-Coulomb, Modified Lade, weak planes), depletion and injection with fracture slip, Monte Carlo uncertainty, the MEM driving the 3D stress field, cross-checked against Techlog (STX-TN-18); checks C41-C44 |
 
 # 2. What v1 taught (kept from version 1.1 of this roadmap)
 

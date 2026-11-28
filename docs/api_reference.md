@@ -43,6 +43,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Stage 4D: geostatistical properties (C39 conditioning, C40 statistics), set by the pipeline.
 - `struct MemResults`  
   Release 2026.5 (STX-TN-18 section 14): the 1D MEM - physical consistency (C41), calibration (C42) and the mud-weight window against drilling (C43), set by the pipeline.
+- `struct FractureSet { std::string name; std::size_t samples = 0, before = 0, after = 0; double least_change = kNaN, least_md = kNaN; };`  
+  the pressure change (mem.pressure_change): per fracture set, the samples critically stressed before and after it and the least change that makes the set slip (C44)
+- `std::vector<std::pair<std::string, std::string>> keys;`  
+  key numbers for the summary table and the ensemble (name, "value unit")
 - `const ContactGraph& contact_graph();`  
   Stage 4A: the contact graph (C26, topology.json), computed once at topology_spacing().
 - `double topology_spacing() const;`  
@@ -287,6 +291,16 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Overpressure from disequilibrium compaction (STX-TN-15 section 6.2).
 - `struct MemMethodDesc`  
   Release 2026.5 (STX-TN-18): the one-dimensional mechanical earth model along one well.
+- `struct MemWeakPlaneDesc { bool present = false; Param dip, dip_azimuth, cohesion, friction; };`  
+  A plane of weakness of a unit (bedding, foliation): checked with the intact rock in the wall.
+- `struct MemPointDesc { Param depth, value; std::string kind, well; };`  
+  depth: MD below the well's datum; well: of `mem.wells` ("" = the first well)
+- `struct MemWellDesc { std::string name; Param air_gap, interval; };`  
+  One well of a multi-well MEM (`mem.wells`); air_gap and interval override the shared values.
+- `struct MemFractureDesc { std::string name; Param dip, dip_azimuth, friction, cohesion; };`  
+  A fracture or fault set tested for slip under the pressure change.
+- `struct MemPressureChangeDesc`  
+  Depletion (delta < 0) or injection (delta > 0) of the pore pressure over [top, base] MD.
 - `struct GeobodyDesc`  
   Geobodies (stage 4B, STX-TN-15 section 3.3): channel belts and lobes placed inside a unit in geological-time coordinates, so they follow the unit's deformation.
 - `struct BodyDesc`  
@@ -709,6 +723,12 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   One calibration point of the strain fit: measured stress, and B and C of section 8 at it.
 - `StrainFit fit_strains(const std::vector<StrainPoint>& pts, bool fit_h, bool fit_H, double e_h, double e_H);`  
   Least squares for the strains that are fitted (`fit_h`, `fit_H`); the others keep `e_h`, `e_H`.
+- `enum class Criterion { MohrCoulomb, MogiCoulomb, ModifiedLade };`  
+  Intact-rock shear criteria: Mohr-Coulomb, Mogi-Coulomb (Al-Ajmi and Zimmerman 2005) and Modified Lade (Ewy 1999), all from the UCS and the friction angle.
+- `struct WeakPlane`  
+  A plane of weakness (bedding, foliation; Jaeger 1960): unit normal in (north, east, down), cohesion (Pa) and friction coefficient.
+- `void plane_normal(double dip, double dip_azimuth, double n[3]);`  
+  Unit normal (north, east, down) of a plane with this dip and dip direction (rad).
 - `void borehole_stresses(const Wall& w, double s[6]);`  
   Far-field stresses in the borehole frame (Peška and Zoback 1995): s11, s22, s33, s12, s13, s23.
 - `void wall_principal(const Wall& w, const double s[6], double pw, double theta, double p[3]);`  
@@ -717,6 +737,12 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Smaller effective principal stress in the plane of the wall (theta, z) - the one that opens a tensile fracture.
 - `bool shear_fails(const double p[3], double ucs, double phi, Criterion c);`  
   True when the effective principal stresses fail in shear.
+- `double shear_index(const double p[3], double ucs, double phi, Criterion c);`  
+  Shear failure index in stress units (Pa): positive when the effective principal stresses p[0] >= p[1] >= p[2] fail. Modified Lade: I1'' - cbrt((27 + eta) I3'') with the stresses shifted by S1 = c / tan(phi) (Ewy 1999); any shifted stress at or below zero fails.
+- `void wall_tensor(const Wall& w, const double s[6], double pw, double theta, double t[6]);`  
+  Effective stress tensor of the wall at theta in (north, east, down): xx, yy, zz, xy, xz, yz.
+- `double plane_slip_index(const double t[6], const double n[3], double cohesion, double friction);`  
+  Slip index (Pa) of a plane with unit normal n under the effective stress tensor t (as from wall_tensor): |tau| - (cohesion + friction sigma_n); positive when the plane slips.
 - `double failed_width(const Wall& w, double pw, Criterion c);`  
   Width (rad, 0 to pi) of the arc of the wall failing in shear at mud pressure pw, in the breakout mode (the radial stress is the smallest principal stress).
 - `double collapse_pressure(const Wall& w, Criterion c, double allowed, double upper);`  
@@ -973,6 +999,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Release 2026.5 (STX-TN-18 section 11): the 1D MEM along a well - tracks of curves by MD with the calibration points and a reference profile, and the mud-weight window.
 - `std::vector<double> kick, collapse, loss, breakdown;`  
   window (EMW, g/cm3) per sample: NaN where missing
+- `std::vector<double> kick2, collapse2, loss2, breakdown2;`  
+  after a pressure change (mem.pressure_change): drawn dashed on the window figure; empty: none
 - `Figure mud_window_figure(const FigureContext& c, const MemPanel& p);`  
   EMW against TVD coloured by zone (kick, breakout, stable, losses, breakdown) with the drilled mud weight and the recorded events.
 - `struct PolarPanel`  
@@ -1287,8 +1315,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 
 - `(file)`  
   Release 2026.5 (STX-TN-18): the one-dimensional mechanical earth model of a build - read from the well's logs, calibrated, with the mud-weight window, the check results (C41 to C43), the panels, the files and the stress profile that drives the 3D stress field.
+- `bool changed = false;`  
+  after mem.pressure_change (inside its interval): pressure, stresses and window (Pa)
 - `MemBuild mem_build(const desc::Description& d, const Model& m);`  
-  Runs the MEM of the description's `mem` block on the built model (for the units along the well). Throws a validation error (rule F51) for a curve that is missing or has a unit the MEM cannot use, or a unit along the well with no strength or elastic method.
+  Runs the MEM of the description's `mem` block on the built model (for the units along the well; with mem.wells, every well, the tectonic strains fitted jointly, the first well's result returned with the others in `more`). Throws a validation error (rule F51) for a curve that is missing or has a unit the MEM cannot use, or a unit along the well with no strength or elastic method.
 
 ## include/stratonix/package/pipeline.hpp
 
@@ -1367,6 +1397,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   stage 4C: per velocity-model horizon, the depth variance from the depth conversion (picks and velocity) and from the structural parameters, averaged over a lattice of the base surface
 - `std::vector<TotalEffectRow> total_effects;`  
   stage 4D: first-order and total-effect indices of a Saltelli design (uncertainty.sensitivity)
+- `struct MemWindow { std::string well; std::size_t members = 0; std::vector<double> md; std::array<std::vector<double>, 4> p10, p50, p90; } mem_window;`  
+  release 2026.5: P10, P50 and P90 of the 1D MEM's window per sample of its first well (EMW kg/m3; kick, collapse, loss, breakdown), over the members that built
 - `EnsembleResult run_ensemble(const std::filesystem::path& description, const std::filesystem::path& out_dir, const EnsembleOptions& o);`  
   Run the ensemble of a description; writes into out_dir when it is not empty.
 - `bool parse_key_value(const std::string& text, double* value, std::string* unit);`  

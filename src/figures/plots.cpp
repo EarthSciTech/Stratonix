@@ -3017,9 +3017,9 @@ Figure mud_window_figure(const FigureContext& c, const MemPanel& p) {
     const double a = i ? 0.5 * (p.tvd[i - 1] + p.tvd[i]) : p.tvd[i], b = i + 1 < p.tvd.size() ? 0.5 * (p.tvd[i] + p.tvd[i + 1]) : p.tvd[i];
     window_row(f, px, pw, Y(a), Y(b), v0, v1, p.kick[i], p.collapse[i], p.loss[i], p.breakdown[i]);
   }
-  auto curve = [&](const std::vector<double>& v, Color col, double w) {
+  auto curve = [&](const std::vector<double>& v, Color col, double w, std::vector<double> dash = {}) {
     std::vector<Pt> seg;
-    auto flush = [&]() { if (seg.size() >= 2) f.path(seg, false, none(), col, w); seg.clear(); };
+    auto flush = [&]() { if (seg.size() >= 2) f.path(seg, false, none(), col, w, dash); seg.clear(); };
     for (std::size_t i = 0; i < v.size() && i < p.tvd.size(); ++i) {
       if (!std::isfinite(v[i])) { flush(); continue; }
       seg.push_back({X(v[i]), Y(p.tvd[i])});
@@ -3030,6 +3030,13 @@ Figure mud_window_figure(const FigureContext& c, const MemPanel& p) {
   curve(p.collapse, rgb(190, 140, 0), 0.6);
   curve(p.loss, rgb(30, 80, 170), 0.6);
   curve(p.breakdown, rgb(110, 50, 150), 0.6);
+  if (!p.kick2.empty()) {
+    const std::vector<double> dash{3, 2};
+    curve(p.kick2, rgb(170, 30, 30), 0.9, dash);
+    curve(p.collapse2, rgb(190, 140, 0), 0.9, dash);
+    curve(p.loss2, rgb(30, 80, 170), 0.9, dash);
+    curve(p.breakdown2, rgb(110, 50, 150), 0.9, dash);
+  }
   // drilled mud weight (MD intervals drawn at the TVD of their samples)
   for (auto& m : p.mud) {
     double a = 1e300, b = -1e300;
@@ -3063,6 +3070,7 @@ Figure mud_window_figure(const FigureContext& c, const MemPanel& p) {
   es.push_back({"Limits", "Collapse", none(), true, rgb(190, 140, 0), 0.8});
   es.push_back({"Limits", "Shmin (losses)", none(), true, rgb(30, 80, 170), 0.8});
   es.push_back({"Limits", "Breakdown", none(), true, rgb(110, 50, 150), 0.8});
+  if (!p.kick2.empty()) es.push_back({"Limits", "After " + p.change + " (dashed)", none(), true, kInk, 0.8});
   double ly = legend(f, 842 - 200, py, 190, es, 595.0 - 30 - key_box_height(c) - 8) + 8;
   key_box(f, c, 842 - 200, ly, 190);
   footer(f, c);

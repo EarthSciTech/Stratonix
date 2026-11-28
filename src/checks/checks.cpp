@@ -1528,8 +1528,14 @@ class C35 final : public Check {
 class C41 final : public Check {
   std::vector<CheckResult> run(CheckContext& c) const override {
     std::vector<CheckResult> out;
-    const auto* mr = c.mem;
-    if (!mr) return out;
+    if (!c.mem) return out;
+    std::vector<const CheckContext::MemResults*> all{c.mem};
+    for (auto* x : c.mem_more) all.push_back(x);
+    for (auto* mr : all) one(c, *mr, out);
+    return out;
+  }
+  void one(CheckContext& c, const CheckContext::MemResults& R, std::vector<CheckResult>& out) const {
+    const auto* mr = &R;
     {
       auto r = base(c, "C41", "MEM physical consistency", mr->well);
       r.unit = "fraction";
@@ -1582,7 +1588,19 @@ class C41 final : public Check {
       r.detail = det;
       out.push_back(r);
     }
-    return out;
+    // C44 (information): fracture sets under the pressure change
+    for (auto& fs : mr->sets) {
+      auto r = base(c, "C44", "fracture slip under the pressure change", mr->well + " " + fs.name);
+      r.info = true;
+      r.passed = true;
+      r.unit = "fraction";
+      r.value = fs.samples ? static_cast<double>(fs.after) / static_cast<double>(fs.samples) : 0.0;
+      r.tolerance_source = "information (STX-TN-18 section 17): " + mr->change_text;
+      r.detail = std::to_string(fs.before) + " of " + std::to_string(fs.samples) + " samples critically stressed before the change, " + std::to_string(fs.after) +
+                 " after; " + (std::isfinite(fs.least_change) ? "least pressure change to slip " + fmt_fixed(fs.least_change / 1e6, 2) + " MPa at " + fmt_fixed(fs.least_md, 1) + " m MD"
+                                                               : std::string("no slip within the searched range"));
+      out.push_back(r);
+    }
   }
 };
 

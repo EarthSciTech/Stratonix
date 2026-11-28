@@ -155,8 +155,17 @@ class CheckContext {
     bool drilling = false;                    ///< mud weights or events given
     struct Finding { std::string what; bool consistent = true; };
     std::vector<Finding> findings;
+    /// the pressure change (mem.pressure_change): per fracture set, the samples critically
+    /// stressed before and after it and the least change that makes the set slip (C44)
+    struct FractureSet { std::string name; std::size_t samples = 0, before = 0, after = 0; double least_change = kNaN, least_md = kNaN; };
+    bool change = false;
+    std::string change_text;
+    std::vector<FractureSet> sets;
+    /// key numbers for the summary table and the ensemble (name, "value unit")
+    std::vector<std::pair<std::string, std::string>> keys;
   };
   const MemResults* mem = nullptr;
+  std::vector<const MemResults*> mem_more;  ///< further wells of a multi-well MEM
   /// Stage 4A: the contact graph (C26, topology.json), computed once at topology_spacing().
   const ContactGraph& contact_graph();
   /// outputs.voxel_spacing (x) when given, else max(surface spacing, largest extent / 64).

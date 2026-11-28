@@ -3994,7 +3994,6 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "well",
         "curves",
         "air_gap",
         "water_density",
@@ -4005,6 +4004,32 @@
       "properties": {
         "well": {
           "type": "string"
+        },
+        "wells": {
+          "description": "Several wells calibrated together (release 2026.5): names, or objects with a name and their own air_gap and interval. Give either well or wells.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": [
+              "string",
+              "object"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "air_gap": {
+                "$ref": "#/$defs/param"
+              },
+              "interval": {
+                "$ref": "#/$defs/param"
+              }
+            }
+          }
         },
         "interval": {
           "$ref": "#/$defs/param"
@@ -4386,6 +4411,31 @@
               },
               "biot": {
                 "$ref": "#/$defs/param"
+              },
+              "weak_plane": {
+                "description": "A plane of weakness (bedding, foliation; Jaeger 1960) checked with the intact rock in the borehole wall.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "dip",
+                  "dip_azimuth",
+                  "cohesion",
+                  "friction"
+                ],
+                "properties": {
+                  "dip": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "dip_azimuth": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "cohesion": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "friction": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
               }
             }
           }
@@ -4450,6 +4500,9 @@
                   },
                   "kind": {
                     "type": "string"
+                  },
+                  "well": {
+                    "type": "string"
                   }
                 }
               }
@@ -4473,6 +4526,9 @@
                   },
                   "kind": {
                     "type": "string"
+                  },
+                  "well": {
+                    "type": "string"
                   }
                 }
               }
@@ -4495,6 +4551,9 @@
                     "$ref": "#/$defs/param"
                   },
                   "kind": {
+                    "type": "string"
+                  },
+                  "well": {
                     "type": "string"
                   }
                 }
@@ -4521,6 +4580,9 @@
                   },
                   "kind": {
                     "type": "string"
+                  },
+                  "well": {
+                    "type": "string"
                   }
                 }
               }
@@ -4546,6 +4608,9 @@
                   },
                   "kind": {
                     "type": "string"
+                  },
+                  "well": {
+                    "type": "string"
                   }
                 }
               }
@@ -4563,7 +4628,8 @@
               "type": "string",
               "enum": [
                 "mohr_coulomb",
-                "mogi_coulomb"
+                "mogi_coulomb",
+                "modified_lade"
               ]
             },
             "breakout_width": {
@@ -4583,6 +4649,61 @@
           "properties": {
             "file": {
               "type": "string"
+            }
+          }
+        },
+        "pressure_change": {
+          "description": "Depletion (delta < 0) or injection (delta > 0) of the pore pressure: the stress path, the mud-weight window after the change and the slip of fracture sets (release 2026.5).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "delta"
+          ],
+          "properties": {
+            "delta": {
+              "$ref": "#/$defs/param"
+            },
+            "unit": {
+              "type": "string"
+            },
+            "top": {
+              "$ref": "#/$defs/param"
+            },
+            "base": {
+              "$ref": "#/$defs/param"
+            },
+            "stress_path": {
+              "$ref": "#/$defs/param"
+            },
+            "fractures": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "dip",
+                  "dip_azimuth",
+                  "friction"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "dip": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "dip_azimuth": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "friction": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "cohesion": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
+              }
             }
           }
         }

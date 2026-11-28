@@ -4,14 +4,19 @@ Stratonix is a general 2D/3D geomodelling toolkit written in C++. It builds stru
 (horizons and fault planes) from a parametric design, checks them, and exports them in formats
 other software can load, Petrel first.
 
-Release 2026.5 opens version 5 with a one-dimensional mechanical earth model (1D MEM) along a
-well, from its logs: overburden, pore pressure (hydrostatic, Eaton, Bowers), static elastic
-properties, rock strength per unit, poroelastic horizontal stresses with tectonic strains fitted
-to leak-off, minifrac and DFIT tests, and the mud-weight window of the inclined hole (Mohr-Coulomb
-or Mogi-Coulomb collapse, tensile breakdown, kick and losses), checked against the calibration
-data and the drilling record (checks C41 to C43). The MEM's stress profile can drive the 3D stress
-field, so the faults' slip and dilation tendencies rest on a calibrated well. Two examples: a
-synthetic well with known answers and Utah FORGE well 58-32 from public data.
+Release 2026.5 opens version 5 with a one-dimensional mechanical earth model (1D MEM) along one
+or several wells, from their logs: overburden, pore pressure (hydrostatic, Eaton, Bowers), static
+elastic properties, rock strength per unit, poroelastic horizontal stresses with tectonic strains
+fitted to leak-off, minifrac and DFIT tests and SHmax estimates (jointly over several wells), and
+the mud-weight window of the inclined hole (Mohr-Coulomb, Mogi-Coulomb or Modified Lade collapse,
+planes of weakness, tensile breakdown, kick and losses), checked against the calibration data and
+the drilling record (checks C41 to C43). Depletion and injection change the stresses along a
+stress path; the window after the change and the slip of fracture sets follow (C44). MEM
+parameters can be sampled in the Monte Carlo ensemble, which gives P10, P50 and P90 of the window.
+The MEM's stress profile can drive the 3D stress field, so the faults' slip and dilation
+tendencies rest on a calibrated well. Cross-checked against Techlog on Utah FORGE well 58-32
+(within 0.001 ppg). Three examples: a synthetic well with known answers, two wells with an
+injection and an ensemble, and Utah FORGE well 58-32 from public data.
 
 Release 2026.4 (version 4) added:
 

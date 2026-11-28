@@ -94,6 +94,7 @@ std::string num(double v, int dec) { return std::isfinite(v) ? fmt_fixed(v, dec)
 struct UnitSet {
   const desc::MemMethodDesc *ucs = nullptr, *phi = nullptr, *t0 = nullptr, *sy = nullptr;
   const desc::Param *pf = nullptr, *biot = nullptr;
+  const desc::MemWeakPlaneDesc* plane = nullptr;
   std::string name;
 };
 std::string method_text(const desc::MemMethodDesc& m) {
@@ -111,18 +112,48 @@ std::string method_text(const desc::MemMethodDesc& m) {
 }
 }  // namespace
 
-MemBuild mem_build(const desc::Description& d, const Model& m) {
+namespace {
+/// The joint calibration of several wells: points collected from every well, then one fit.
+struct Joint {
+  enum Mode { Collect, Apply } mode = Collect;
+  std::vector<mem::StrainPoint> pts;
+  std::vector<std::string> names;
+  double e_h = 0, e_H = 0;
+  std::string text;  ///< the fit's lines of the report
+};
+mem::Criterion criterion_of(const std::string& c) {
+  return c == "mogi_coulomb" ? mem::Criterion::MogiCoulomb : c == "modified_lade" ? mem::Criterion::ModifiedLade : mem::Criterion::MohrCoulomb;
+}
+std::string criterion_name(mem::Criterion c, bool cite) {
+  if (c == mem::Criterion::MogiCoulomb) return cite ? "Mogi-Coulomb (Al-Ajmi and Zimmerman 2005)" : "Mogi-Coulomb";
+  if (c == mem::Criterion::ModifiedLade) return cite ? "Modified Lade (Ewy 1999)" : "Modified Lade";
+  return "Mohr-Coulomb";
+}
+
+MemBuild mem_well(const desc::Description& d, const Model& m, std::size_t wk, Joint* joint) {
   MemBuild out;
   const auto& M = d.mem;
-  if (!M.present) return out;
   out.present = true;
-  out.well = M.well;
+  const auto& WD = M.wells[wk];
+  const std::string& wname = WD.name;
+  out.well = wname;
+  const bool first_well = wk == 0;
+  auto mine = [&](const std::string& w) { return w.empty() ? first_well : w == wname; };
+  std::vector<desc::MemPointDesc> cal_pp, cal_shmin, cal_shmax;
+  std::vector<desc::MemIntervalDesc> events, mud_weights;
+  for (auto& x : M.cal_pp) if (mine(x.well)) cal_pp.push_back(x);
+  for (auto& x : M.cal_shmin) if (mine(x.well)) cal_shmin.push_back(x);
+  for (auto& x : M.cal_shmax) if (mine(x.well)) cal_shmax.push_back(x);
+  for (auto& x : M.events) if (mine(x.well)) events.push_back(x);
+  for (auto& x : M.mud_weights) if (mine(x.well)) mud_weights.push_back(x);
+  const desc::Param& interval = WD.interval.present ? WD.interval : M.interval;
+  const desc::Param& air_gap = WD.air_gap.present ? WD.air_gap : M.air_gap;
   const desc::WellDesc* W = nullptr;
   for (auto& w : d.wells)
-    if (w.name == M.well) W = &w;
-  if (!W) refuse("mem.well", "unknown well '" + M.well + "'");
+    if (w.name == wname) W = &w;
+  if (!W) refuse("mem.well", "unknown well '" + wname + "'");
   const WellPath path = make_well_path(*W, d);
-  std::string rep = "Stratonix 1D mechanical earth model (release 2026.5, STX-TN-18)\n\nwell " + M.well + "\n";
+  std::string rep = "Stratonix 1D mechanical earth model (release 2026.5, STX-TN-18)\n\nwell " + wname + "\n";
 
   // ---- logs: every curve the MEM uses, on the index of the density curve's file ----------------
   struct Read { io::WellLogSet set; std::vector<double> md; };
@@ -150,13 +181,13 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
   const auto located = locate(M.c_density);  // plain names: structured bindings are not captured by lambdas before C++20 in every compiler
   const Read* dfile = located.first;
   const io::LogCurve* dcurve = located.second;
-  if (!dcurve) refuse("mem.curves.density", "no curve '" + M.c_density + "' in the logs of " + M.well);
+  if (!dcurve) refuse("mem.curves.density", "no curve '" + M.c_density + "' in the logs of " + wname);
   // master index: the density file's samples, ascending MD, inside the interval
   std::vector<std::size_t> order;
   for (std::size_t i = 0; i < dfile->md.size(); ++i)
     if (std::isfinite(dfile->md[i])) order.push_back(i);
   std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return dfile->md[a] < dfile->md[b]; });
-  const double top = M.interval.present ? M.interval.si(0) : -1e300, base = M.interval.present ? M.interval.si(1) : 1e300;
+  const double top = interval.present ? interval.si(0) : -1e300, base = interval.present ? interval.si(1) : 1e300;
   struct Col { std::vector<double> x, y; };
   auto column = [&](const std::string& mn, const std::string& kind, const std::string& path_name) -> Col {
     Col c;
@@ -164,7 +195,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
     const auto fc = locate(mn);
     const Read* f = fc.first;
     const io::LogCurve* cv = fc.second;
-    if (!cv) refuse(path_name, "no curve '" + mn + "' in the logs of " + M.well);
+    if (!cv) refuse(path_name, "no curve '" + mn + "' in the logs of " + wname);
     const double k = log_unit(kind, cv->unit);
     if (!std::isfinite(k)) refuse(path_name, "curve '" + mn + "' has the unit '" + cv->unit + "', which the MEM does not read as " + kind);
     std::vector<std::pair<double, double>> v;
@@ -206,6 +237,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
     if (mu.static_young.present()) u.sy = &mu.static_young;
     if (mu.poisson_factor.present) u.pf = &mu.poisson_factor;
     if (mu.biot.present) u.biot = &mu.biot;
+    if (mu.weak_plane.present) u.plane = &mu.weak_plane;
   }
   auto& S = out.samples;
   for (std::size_t q : order) {
@@ -233,7 +265,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
     s.cal = interp(ccal.x, ccal.y, md);
     S.push_back(s);
   }
-  if (S.size() < 2) refuse("mem.interval", "fewer than two density samples of " + M.well + " in the MEM's interval");
+  if (S.size() < 2) refuse("mem.interval", "fewer than two density samples of " + wname + " in the MEM's interval");
   for (auto& s : S)
     if (s.unit >= 0 && static_cast<std::size_t>(s.unit) < uset.size()) {
       const auto& u = uset[static_cast<std::size_t>(s.unit)];
@@ -244,11 +276,11 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       if (!u.sy) miss += " static_young";
       if (!u.pf) miss += " poisson_factor";
       if (!u.biot) miss += " biot";
-      if (!miss.empty()) refuse("mem.units", "unit '" + u.name + "' along " + M.well + " has no" + miss + " (neither in mem.units nor at the mem level)");
+      if (!miss.empty()) refuse("mem.units", "unit '" + u.name + "' along " + wname + " has no" + miss + " (neither in mem.units nor at the mem level)");
     }
 
   // ---- surface and datum ----------------------------------------------------------------------
-  const double rw = M.water_density.si(), air = M.air_gap.si();
+  const double rw = M.water_density.si(), air = air_gap.si();
   const bool sea = M.water_depth.present;
   const double hw = sea ? M.water_depth.si() : 0.0;
   const double z_surface = air + hw;  // ground or seabed, TVD below the datum
@@ -445,10 +477,25 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       pts.push_back(sp);
       names.push_back(std::string(shmax ? "SHmax " : "Shmin ") + p.kind + " at " + fmt_fixed(md, 1) + " m MD");
     };
-    if (M.fit_min || M.fit_max) {
+    if ((M.fit_min || M.fit_max) && joint && joint->mode == Joint::Collect) {
+      for (auto& p : cal_shmin) add(p, false);
+      for (auto& p : cal_shmax) add(p, true);
+      for (std::size_t k = 0; k < pts.size(); ++k) {
+        joint->pts.push_back(pts[k]);
+        joint->names.push_back(names[k] + " in " + wname);
+      }
+      return out;  // the strains are fitted once over the points of every well
+    }
+    if ((M.fit_min || M.fit_max) && joint) {
+      rep += "\ntectonic strains (section 8): fitted jointly over the wells " ;
+      for (std::size_t k = 0; k < M.wells.size(); ++k) rep += std::string(k ? ", " : "") + M.wells[k].name;
+      rep += "\n" + joint->text;
+      e_h = joint->e_h;
+      e_H = joint->e_H;
+    } else if (M.fit_min || M.fit_max) {
       rep += "\ntectonic strains (section 8): fitted by least squares to";
-      for (auto& p : M.cal_shmin) add(p, false);
-      for (auto& p : M.cal_shmax) add(p, true);
+      for (auto& p : cal_shmin) add(p, false);
+      for (auto& p : cal_shmax) add(p, true);
       rep += " " + std::to_string(pts.size()) + " point(s)\n";
       const auto f = mem::fit_strains(pts, M.fit_min, M.fit_max, e_h, e_H);
       if (!f.ok) throw Error(ErrorCode::Validation, "the tectonic strains cannot be fitted: " + f.why + " (rule F51)", "mem.stress.fit");
@@ -473,7 +520,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
   rep += "horizontal stresses: Thiercelin and Plumb (1994), SHmax azimuth " + lab(M.shmax_azimuth) + "\n";
 
   // ---- wellbore stability (section 9) ---------------------------------------------------------
-  const auto crit = M.criterion == "mogi_coulomb" ? mem::Criterion::MogiCoulomb : mem::Criterion::MohrCoulomb;
+  const auto crit = criterion_of(M.criterion);
   const double allowed = M.breakout_width.present ? M.breakout_width.si() : 0.0;
   auto wall_of = [&](const MemBuild::Sample& s) {
     mem::Wall w;
@@ -482,6 +529,13 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
     w.inclination = s.inclination;
     w.azimuth = s.azimuth;
     w.poisson = s.nu; w.ucs = s.ucs; w.phi = s.phi; w.t0 = s.t0;
+    if (s.unit >= 0 && static_cast<std::size_t>(s.unit) < uset.size())
+      if (const auto* pl = uset[static_cast<std::size_t>(s.unit)].plane) {
+        w.plane.present = true;
+        mem::plane_normal(pl->dip.si(), pl->dip_azimuth.si(), w.plane.normal);
+        w.plane.cohesion = pl->cohesion.si();
+        w.plane.friction = pl->friction.si();
+      }
     return w;
   };
   std::size_t closed = 0;
@@ -501,9 +555,13 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       else closed_runs.push_back({s.md, s.md});
     }
   }
-  rep += "\nwellbore stability (section 9): " + std::string(crit == mem::Criterion::MogiCoulomb ? "Mogi-Coulomb (Al-Ajmi and Zimmerman 2005)" : "Mohr-Coulomb") +
+  rep += "\nwellbore stability (section 9): " + criterion_name(crit, true) +
          ", allowed breakout width " + (M.breakout_width.present ? lab(M.breakout_width) : "0 deg (not given: no breakout)") +
          "; impermeable wall; window [max(kick, collapse), min(loss, breakdown)]\n";
+  for (auto& u : uset)
+    if (u.plane)
+      rep += "  plane of weakness in " + u.name + " (Jaeger 1960): dip " + lab(u.plane->dip) + ", dip azimuth " + lab(u.plane->dip_azimuth) + ", cohesion " +
+             lab(u.plane->cohesion) + ", friction " + lab(u.plane->friction) + "; the wall fails where the intact rock or the plane fails\n";
   rep += "  closed window at " + std::to_string(closed) + " sample(s)";
   for (std::size_t k = 0; k < closed_runs.size() && k < 12; ++k)
     rep += std::string(k ? ", " : ": ") + fmt_fixed(closed_runs[k].first, 1) + "-" + fmt_fixed(closed_runs[k].second, 1) + " m MD";
@@ -513,7 +571,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
 
   // ---- checks' inputs: C41 bounds ---------------------------------------------------------------
   auto& R = out.results;
-  R.well = M.well;
+  R.well = wname;
   const double mu = M.friction.present ? M.friction.si() : d.stress.friction.present ? d.stress.friction.si() : 0.6;
   const std::string mu_src = M.friction.present ? "mem.friction" : d.stress.friction.present ? "stress.friction" : "0.6 (Byerlee 1978; no friction given)";
   {
@@ -573,9 +631,9 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
                "," + (std::isfinite(pt.computed) ? mpa(pt.measured - pt.computed, 3) : "") + "," + mpa(pt.tolerance, 3) + "," + (pt.lower_bound ? "yes" : "no") + "," +
                (pt.passed ? "yes" : "no") + "\n";
   };
-  for (auto& p : M.cal_pp) cal(p, "Pp", &MemBuild::Sample::pp);
-  for (auto& p : M.cal_shmin) cal(p, "Shmin", &MemBuild::Sample::sh);
-  for (auto& p : M.cal_shmax) cal(p, "SHmax", &MemBuild::Sample::sH);
+  for (auto& p : cal_pp) cal(p, "Pp", &MemBuild::Sample::pp);
+  for (auto& p : cal_shmin) cal(p, "Shmin", &MemBuild::Sample::sh);
+  for (auto& p : cal_shmax) cal(p, "SHmax", &MemBuild::Sample::sH);
   if (!R.points.empty()) {
     rep += "\ncalibration (check C42; tolerance " + R.tolerance_source + "):\n";
     for (auto& pt : R.points)
@@ -584,11 +642,11 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
   }
 
   // ---- C43 against drilling experience --------------------------------------------------------
-  R.drilling = !M.mud_weights.empty() || !M.events.empty();
+  R.drilling = !mud_weights.empty() || !events.empty();
   if (R.drilling) {
     rep += "\ndrilling experience (check C43):\n";
     auto mud_at = [&](double md) {
-      for (auto& mw : M.mud_weights)
+      for (auto& mw : mud_weights)
         if (md >= mw.top.si() && md <= mw.base.si()) return mw.value.si();
       return kNaN;
     };
@@ -619,7 +677,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       }
     }
     auto covered = [&](const std::string& kind, double a, double b) {
-      for (auto& e : M.events) {
+      for (auto& e : events) {
         const bool same = e.kind == kind || (kind == "breakout" && e.kind == "tight_hole");
         if (same && e.top.si() <= b && e.base.si() >= a) return true;
       }
@@ -633,7 +691,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
                                 (ok ? "; recorded" : "; not recorded"),
                             ok});
     }
-    for (auto& e : M.events) {
+    for (auto& e : events) {
       const double a = e.top.si(), b = e.base.si();
       bool any_mud = false, hit = false;
       for (auto& r : predicted) {
@@ -657,10 +715,106 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
     (void)bad;
   }
 
+  // ---- pressure change: depletion or injection (section 17) -----------------------------------
+  const auto& PC = M.pressure_change;
+  std::vector<std::array<double, 3>> fset_n;  // unit normals of the fracture sets
+  if (PC.present) {
+    const double dp = PC.delta.si();
+    const double ztop = PC.top.present ? PC.top.si() : -1e300, zbase = PC.base.present ? PC.base.si() : 1e300;
+    for (auto& f : PC.fractures) {
+      std::array<double, 3> n{};
+      mem::plane_normal(f.dip.si(), f.dip_azimuth.si(), n.data());
+      fset_n.push_back(n);
+    }
+    auto slip_index = [&](double sH, double sh, double sv, double pp, std::size_t k) {
+      const double ca = std::cos(az), sa = std::sin(az);
+      const double t[6] = {sH * ca * ca + sh * sa * sa - pp, sH * sa * sa + sh * ca * ca - pp, sv - pp, (sH - sh) * ca * sa, 0, 0};
+      const auto& f = PC.fractures[k];
+      return mem::plane_slip_index(t, fset_n[k].data(), f.cohesion.present ? f.cohesion.si() : 0.0, f.friction.si());
+    };
+    auto tendency = [&](double sH, double sh, double sv, double pp, std::size_t k) {
+      const double ca = std::cos(az), sa = std::sin(az);
+      const double t[6] = {sH * ca * ca + sh * sa * sa - pp, sH * sa * sa + sh * ca * ca - pp, sv - pp, (sH - sh) * ca * sa, 0, 0};
+      const double* n = fset_n[k].data();
+      const double T[3] = {t[0] * n[0] + t[3] * n[1] + t[4] * n[2], t[3] * n[0] + t[1] * n[1] + t[5] * n[2], t[4] * n[0] + t[5] * n[1] + t[2] * n[2]};
+      const double sn = T[0] * n[0] + T[1] * n[1] + T[2] * n[2];
+      const double tau = std::sqrt(std::max(0.0, T[0] * T[0] + T[1] * T[1] + T[2] * T[2] - sn * sn));
+      return sn > 0 ? tau / sn : kNaN;
+    };
+    std::size_t changed = 0, closed2 = 0;
+    std::vector<CheckContext::MemResults::FractureSet> sets(PC.fractures.size());
+    for (std::size_t k = 0; k < sets.size(); ++k) sets[k].name = PC.fractures[k].name;
+    const int cu = PC.unit.empty() ? -2 : model_unit_of(d, m, PC.unit);
+    for (auto& s : S) {
+      if (s.md < ztop || s.md > zbase || !std::isfinite(s.sh + s.sH + s.sv + s.pp)) continue;
+      if (cu != -2 && s.unit != cu) continue;
+      const double A = PC.stress_path.present ? PC.stress_path.si() : (std::isfinite(s.biot + s.nu) ? s.biot * (1 - 2 * s.nu) / (1 - s.nu) : kNaN);
+      if (!std::isfinite(A)) continue;
+      s.changed = true;
+      ++changed;
+      s.pp2 = s.pp + dp;
+      s.sh2 = s.sh + A * dp;
+      s.sH2 = s.sH + A * dp;
+      if (s.pp2 < 0) { s.missing += "pressure change (pore pressure below zero after it); "; s.changed = false; --changed; continue; }
+      if (std::isfinite(s.ucs + s.phi + s.t0)) {
+        auto w = wall_of(s);
+        w.sh = s.sh2; w.sH = s.sH2; w.pp = s.pp2;
+        s.breakdown2 = mem::breakdown_pressure(w);
+        if (std::isfinite(s.breakdown2)) s.collapse2 = mem::collapse_pressure(w, crit, allowed, s.breakdown2);
+        if (std::max(s.pp2, s.collapse2) > std::min(s.sh2, s.breakdown2)) ++closed2;
+      }
+      for (std::size_t k = 0; k < PC.fractures.size(); ++k) {
+        s.ts0.push_back(tendency(s.sH, s.sh, s.sv, s.pp, k));
+        s.ts1.push_back(tendency(s.sH2, s.sh2, s.sv, s.pp2, k));
+        // least change of the same sign as delta that makes the set slip
+        auto g = [&](double x) { return slip_index(s.sH + A * x, s.sh + A * x, s.sv, s.pp + x, k); };
+        double least = kNaN;
+        if (g(0) > 0) least = 0;
+        else {
+          const double lim = dp < 0 ? -s.pp : std::max(s.sv, 1.0);
+          double prev = 0;
+          for (int it = 1; it <= 400; ++it) {
+            const double x = lim * it / 400.0;
+            if (g(x) > 0) {
+              double a = prev, b = x;
+              for (int j = 0; j < 80; ++j) { const double mid = 0.5 * (a + b); (g(mid) > 0 ? b : a) = mid; }
+              least = b;
+              break;
+            }
+            prev = x;
+          }
+        }
+        s.slip.push_back(least);
+        auto& fs = sets[k];
+        ++fs.samples;
+        if (g(0) > 0) ++fs.before;
+        if (g(dp) > 0) ++fs.after;
+        if (std::isfinite(least) && (!std::isfinite(fs.least_change) || std::fabs(least) < std::fabs(fs.least_change))) { fs.least_change = least; fs.least_md = s.md; }
+      }
+    }
+    auto& R0 = out.results;
+    R0.change = true;
+    R0.change_text = std::string(dp < 0 ? "depletion " : "injection ") + lab(PC.delta) + " over " + (PC.unit.empty() ? std::string() : "unit " + PC.unit + ", ") +
+                     (PC.top.present || PC.base.present ? (PC.top.present ? lab(PC.top) : std::string("the top")) + " to " + (PC.base.present ? lab(PC.base) : std::string("the base")) + " MD"
+                                                        : std::string("the MEM's interval")) +
+                     ", stress path dSh/dPp = dSH/dPp = " + (PC.stress_path.present ? lab(PC.stress_path) : std::string("biot (1 - 2 nu) / (1 - nu) per sample (poroelastic, laterally confined)")) +
+                     ", Sv unchanged";
+    R0.sets = sets;
+    rep += "\npressure change (section 17): " + R0.change_text + "\n  " + std::to_string(changed) + " samples changed; window closed at " + std::to_string(closed2) +
+           " of them after the change\n";
+    for (std::size_t k = 0; k < sets.size(); ++k) {
+      const auto& f = PC.fractures[k];
+      rep += "  fracture set " + f.name + ": dip " + lab(f.dip) + ", dip azimuth " + lab(f.dip_azimuth) + ", friction " + lab(f.friction) + ", cohesion " +
+             (f.cohesion.present ? lab(f.cohesion) : std::string("0")) + "; critically stressed at " + std::to_string(sets[k].before) + " of " + std::to_string(sets[k].samples) +
+             " samples before, " + std::to_string(sets[k].after) + " after; least change to slip " +
+             (std::isfinite(sets[k].least_change) ? mpa(sets[k].least_change, 2) + " MPa at " + fmt_fixed(sets[k].least_md, 1) + " m MD" : std::string("none within the searched range")) + "\n";
+    }
+  }
+
   // ---- reference profile ----------------------------------------------------------------------
   struct RefCol { std::string q; std::vector<double> md, v; };
   std::vector<RefCol> ref;
-  if (!M.reference_file.empty()) {
+  if (!M.reference_file.empty() && first_well) {
     std::ifstream in(M.reference_resolved);
     if (!in) throw Error(ErrorCode::Io, "cannot read the MEM reference " + M.reference_resolved.generic_string(), "mem.reference.file");
     std::string line;
@@ -775,7 +929,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       P.gradients = d.stress.from_mem == "gradients";
       P.computed = true;
       const double gu = mem::kPsi / mem::kFoot;
-      P.note = "1D MEM of " + M.well + " (" + std::to_string(rows.size()) + " samples, " + fmt_fixed(P.depth[1], 1) + " to " + fmt_fixed(P.depth.back(), 1) +
+      P.note = "1D MEM of " + wname + " (" + std::to_string(rows.size()) + " samples, " + fmt_fixed(P.depth[1], 1) + " to " + fmt_fixed(P.depth.back(), 1) +
                " m below the model datum); linear from the surface to the first sample; below " + fmt_fixed(P.depth.back(), 1) +
                " m the deepest 10 % gradients (Sv " + fmt_fixed(P.deep_g[0] / gu, 3) + ", Shmin " + fmt_fixed(P.deep_g[1] / gu, 3) + ", SHmax " +
                fmt_fixed(P.deep_g[2] / gu, 3) + ", Pp " + fmt_fixed(P.deep_g[3] / gu, 3) + " psi/ft); applied laterally unchanged";
@@ -798,7 +952,12 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
   {
     const char* from[] = {"log", "fill", "interpolated", "gardner", "below_log"};
     std::string csv = "md_m,tvd_m,inclination_deg,azimuth_deg,unit,density_g_cm3,density_from,sv_MPa,ph_MPa,pp_MPa,e_dyn_GPa,nu_dyn,e_sta_GPa,nu_sta,biot,ucs_MPa,"
-                      "friction_angle_deg,t0_MPa,shmin_MPa,shmax_MPa,collapse_MPa,breakdown_MPa,kick_sg,collapse_sg,loss_sg,breakdown_sg,missing\n";
+                      "friction_angle_deg,t0_MPa,shmin_MPa,shmax_MPa,collapse_MPa,breakdown_MPa,kick_sg,collapse_sg,loss_sg,breakdown_sg,";
+    if (PC.present) {
+      csv += "pp_after_MPa,shmin_after_MPa,shmax_after_MPa,collapse_after_MPa,breakdown_after_MPa,kick_after_sg,collapse_after_sg,loss_after_sg,breakdown_after_sg,";
+      for (auto& f : PC.fractures) csv += "slip_tendency_before_" + f.name + ",slip_tendency_after_" + f.name + ",change_to_slip_MPa_" + f.name + ",";
+    }
+    csv += "missing\n";
     for (auto& s : S) {
       const std::string un = s.unit >= 0 && static_cast<std::size_t>(s.unit) < units.size() ? units[static_cast<std::size_t>(s.unit)].name : "";
       csv += fmt_fixed(s.md, 3) + "," + fmt_fixed(s.tvd, 3) + "," + fmt_fixed(s.inclination * 180 / kPi, 2) + "," + fmt_fixed(s.azimuth * 180 / kPi, 2) + "," + un + "," +
@@ -806,13 +965,22 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
              num(s.e_dyn / 1e9, 3) + "," + num(s.nu_dyn, 4) + "," + num(s.e_sta / 1e9, 3) + "," + num(s.nu, 4) + "," + num(s.biot, 3) + "," + num(s.ucs / 1e6, 2) + "," +
              num(s.phi * 180 / kPi, 2) + "," + num(s.t0 / 1e6, 3) + "," + num(s.sh / 1e6, 4) + "," + num(s.sH / 1e6, 4) + "," + num(s.collapse / 1e6, 4) + "," +
              num(s.breakdown / 1e6, 4) + "," + num(emw(s.pp, s.tvd) / 1000, 4) + "," + num(emw(s.collapse, s.tvd) / 1000, 4) + "," + num(emw(s.sh, s.tvd) / 1000, 4) + "," +
-             num(emw(s.breakdown, s.tvd) / 1000, 4) + ",\"" + s.missing + "\"\n";
+             num(emw(s.breakdown, s.tvd) / 1000, 4) + ",";
+      if (PC.present) {
+        const bool c = s.changed;
+        auto v = [&](double x, double k, int dec) { return c ? num(x * k, dec) : std::string(); };
+        csv += v(s.pp2, 1e-6, 4) + "," + v(s.sh2, 1e-6, 4) + "," + v(s.sH2, 1e-6, 4) + "," + v(s.collapse2, 1e-6, 4) + "," + v(s.breakdown2, 1e-6, 4) + "," +
+               v(emw(s.pp2, s.tvd), 1e-3, 4) + "," + v(emw(s.collapse2, s.tvd), 1e-3, 4) + "," + v(emw(s.sh2, s.tvd), 1e-3, 4) + "," + v(emw(s.breakdown2, s.tvd), 1e-3, 4) + ",";
+        for (std::size_t k = 0; k < PC.fractures.size(); ++k)
+          csv += (c && k < s.ts0.size() ? num(s.ts0[k], 4) + "," + num(s.ts1[k], 4) + "," + num(s.slip[k] / 1e6, 3) : std::string(",,")) + ",";
+      }
+      csv += "\"" + s.missing + "\"\n";
     }
-    out.files["mem/mem_" + M.well + ".csv"] = csv;
+    out.files["mem/mem_" + wname + ".csv"] = csv;
     // LAS 2.0
     std::string las = "~VERSION INFORMATION\n VERS.   2.0 : CWLS LOG ASCII STANDARD - VERSION 2.0\n WRAP.   NO  : ONE LINE PER DEPTH STEP\n~WELL INFORMATION\n";
     las += " STRT.M  " + fmt_fixed(S.front().md, 3) + " : START DEPTH\n STOP.M  " + fmt_fixed(S.back().md, 3) + " : STOP DEPTH\n STEP.M  0 : STEP (VARIABLE)\n";
-    las += " NULL.   -999.25 : NULL VALUE\n WELL.   " + M.well + " : WELL\n COMP.   Stratonix 1D MEM : MODEL " + d.model.name + " " + d.model.version + "\n";
+    las += " NULL.   -999.25 : NULL VALUE\n WELL.   " + wname + " : WELL\n COMP.   Stratonix 1D MEM : MODEL " + d.model.name + " " + d.model.version + "\n";
     las += "~CURVE INFORMATION\n DEPT.M : MEASURED DEPTH\n TVD .M : TRUE VERTICAL DEPTH BELOW THE DATUM\n RHO .G/C3 : DENSITY USED\n SV  .MPA : VERTICAL STRESS\n"
            " PP  .MPA : PORE PRESSURE\n SHMIN.MPA : MINIMUM HORIZONTAL STRESS\n SHMAX.MPA : MAXIMUM HORIZONTAL STRESS\n ESTA.GPA : STATIC YOUNG'S MODULUS\n"
            " NUSTA. : STATIC POISSON'S RATIO\n UCS .MPA : UNCONFINED COMPRESSIVE STRENGTH\n FANG.DEG : FRICTION ANGLE\n T0  .MPA : TENSILE STRENGTH\n"
@@ -822,14 +990,14 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       las += L(s.md, 3) + " " + L(s.tvd, 3) + " " + L(s.rho / 1000, 4) + " " + L(s.sv / 1e6, 4) + " " + L(s.pp / 1e6, 4) + " " + L(s.sh / 1e6, 4) + " " + L(s.sH / 1e6, 4) + " " +
              L(s.e_sta / 1e9, 3) + " " + L(s.nu, 4) + " " + L(s.ucs / 1e6, 2) + " " + L(s.phi * 180 / kPi, 2) + " " + L(s.t0 / 1e6, 3) + " " + L(emw(s.pp, s.tvd) / 1000, 4) +
              " " + L(emw(s.collapse, s.tvd) / 1000, 4) + " " + L(emw(s.sh, s.tvd) / 1000, 4) + " " + L(emw(s.breakdown, s.tvd) / 1000, 4) + "\n";
-    out.files["mem/mem_" + M.well + ".las"] = las;
-    if (!R.points.empty()) out.files["mem/mem_calibration_" + M.well + ".csv"] = cal_csv;
+    out.files["mem/mem_" + wname + ".las"] = las;
+    if (!R.points.empty()) out.files["mem/mem_calibration_" + wname + ".csv"] = cal_csv;
   }
 
   // ---- panels ---------------------------------------------------------------------------------
   {
     auto& p = out.panel;
-    p.well = M.well;
+    p.well = wname;
     for (auto& s : S) { p.md.push_back(s.md); p.tvd.push_back(s.tvd); }
     auto col = [&](double MemBuild::Sample::*f, double k) {
       std::vector<double> v;
@@ -866,8 +1034,17 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       p.loss.push_back(emw(s.sh, s.tvd) / 1000);
       p.breakdown.push_back(emw(s.breakdown, s.tvd) / 1000);
     }
-    for (auto& mw : M.mud_weights) p.mud.push_back({mw.top.si(), mw.base.si(), mw.value.si() / 1000});
-    for (auto& e : M.events) p.events.push_back({e.kind, e.top.si(), e.base.si()});
+    if (PC.present) {
+      for (auto& s : S) {
+        p.kick2.push_back(s.changed ? emw(s.pp2, s.tvd) / 1000 : kNaN);
+        p.collapse2.push_back(s.changed ? emw(s.collapse2, s.tvd) / 1000 : kNaN);
+        p.loss2.push_back(s.changed ? emw(s.sh2, s.tvd) / 1000 : kNaN);
+        p.breakdown2.push_back(s.changed ? emw(s.breakdown2, s.tvd) / 1000 : kNaN);
+      }
+      p.change = std::string(PC.delta.si() < 0 ? "depletion " : "injection ") + lab(PC.delta);
+    }
+    for (auto& mw : mud_weights) p.mud.push_back({mw.top.si(), mw.base.si(), mw.value.si() / 1000});
+    for (auto& e : events) p.events.push_back({e.kind, e.top.si(), e.base.si()});
     int cur = -2;
     for (auto& s : S) {
       if (s.unit != cur) {
@@ -877,7 +1054,7 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       }
     }
     if (!p.units.empty()) p.units.back().base = S.back().md;
-    p.note = std::string(crit == mem::Criterion::MogiCoulomb ? "Mogi-Coulomb" : "Mohr-Coulomb") + ", breakout width " +
+    p.note = criterion_name(crit, false) + ", breakout width " +
              (M.breakout_width.present ? lab(M.breakout_width) : "0 deg") + "; pore pressure " + M.pp_method + "; SHmax " + lab(M.shmax_azimuth);
   }
   if (M.polar_depth.present) {
@@ -888,8 +1065,8 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
     if (best) {
       auto& pp = out.polar_panel;
       out.polar = true;
-      pp.well = M.well;
-      pp.criterion = crit == mem::Criterion::MogiCoulomb ? "Mogi-Coulomb" : "Mohr-Coulomb";
+      pp.well = wname;
+      pp.criterion = criterion_name(crit, false);
       pp.md = best->md;
       pp.tvd = best->tvd;
       pp.shmax_azimuth = az;
@@ -932,8 +1109,72 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
   rep += "\nsamples: " + std::to_string(S.size()) + " from " + fmt_fixed(S.front().md, 1) + " to " + fmt_fixed(S.back().md, 1) + " m MD; " + std::to_string(R.samples) +
          " with stresses\n";
   if (castagna) rep += "shear velocity from Castagna et al. (1985) at " + std::to_string(castagna) + " samples\n";
+  // key numbers (summary table and ensemble statistics) at a reference depth
+  {
+    auto& K = out.results.keys;
+    const std::string pre = "MEM " + (M.wells.size() > 1 ? wname + " " : std::string());
+    if (first_well) {
+      K.push_back({"MEM tectonic strain e_h", fmt_fixed(e_h * 1e6, 2) + " microstrain"});
+      K.push_back({"MEM tectonic strain e_H", fmt_fixed(e_H * 1e6, 2) + " microstrain"});
+    }
+    double ref_md = kNaN;
+    if (M.polar_depth.present) ref_md = M.polar_depth.si();
+    else if (!cal_shmin.empty()) ref_md = cal_shmin.back().depth.si();
+    const MemBuild::Sample* rs = nullptr;
+    for (auto& s : S)
+      if (std::isfinite(s.sh + s.collapse + s.breakdown) && (!rs || (std::isfinite(ref_md) ? std::fabs(s.md - ref_md) < std::fabs(rs->md - ref_md) : s.md > rs->md))) rs = &s;
+    if (rs) {
+      const std::string at = " at " + fmt_fixed(rs->md, 1) + " m MD";
+      K.push_back({pre + "Pp" + at, mpa(rs->pp, 2) + " MPa"});
+      K.push_back({pre + "Shmin" + at, mpa(rs->sh, 2) + " MPa"});
+      K.push_back({pre + "SHmax" + at, mpa(rs->sH, 2) + " MPa"});
+      K.push_back({pre + "collapse EMW" + at, sg(emw(rs->collapse, rs->tvd), 3) + " g/cm3"});
+      K.push_back({pre + "breakdown EMW" + at, sg(emw(rs->breakdown, rs->tvd), 3) + " g/cm3"});
+      if (rs->changed) {
+        K.push_back({pre + "collapse EMW after the change" + at, sg(emw(rs->collapse2, rs->tvd), 3) + " g/cm3"});
+        K.push_back({pre + "loss EMW after the change" + at, sg(emw(rs->sh2, rs->tvd), 3) + " g/cm3"});
+        K.push_back({pre + "breakdown EMW after the change" + at, sg(emw(rs->breakdown2, rs->tvd), 3) + " g/cm3"});
+      }
+    }
+    for (auto& fs : out.results.sets) {
+      K.push_back({pre + "critically stressed after the change, set " + fs.name, fmt_fixed(fs.samples ? 100.0 * static_cast<double>(fs.after) / static_cast<double>(fs.samples) : 0.0, 1) + " %"});
+      if (std::isfinite(fs.least_change)) K.push_back({pre + "least pressure change to slip, set " + fs.name, mpa(fs.least_change, 2) + " MPa"});
+    }
+  }
   out.report = rep;
   out.files["mem/mem_report.txt"] = rep;
+  return out;
+}
+}  // namespace
+
+MemBuild mem_build(const desc::Description& d, const Model& m) {
+  const auto& M = d.mem;
+  if (!M.present) return {};
+  if (M.wells.size() <= 1) return mem_well(d, m, 0, nullptr);
+  Joint j;
+  if (M.fit_min || M.fit_max) {
+    for (std::size_t k = 0; k < M.wells.size(); ++k) mem_well(d, m, k, &j);
+    const auto f = mem::fit_strains(j.pts, M.fit_min, M.fit_max, M.strain_min.present ? M.strain_min.si() : 0.0, M.strain_max.present ? M.strain_max.si() : 0.0);
+    if (!f.ok) throw Error(ErrorCode::Validation, "the tectonic strains cannot be fitted over the wells: " + f.why + " (rule F51)", "mem.stress.fit");
+    j.e_h = f.e_h;
+    j.e_H = f.e_H;
+    j.text = "  least squares over " + std::to_string(j.pts.size()) + " point(s): e_h " + sci(f.e_h) + (M.fit_min ? " (fitted)" : " (stated)") + ", e_H " + sci(f.e_H) +
+             (M.fit_max ? " (fitted)" : " (stated)") + "; condition number of the normal equations " + fmt_fixed(f.condition, 2) + "\n";
+    for (std::size_t k = 0; k < j.names.size(); ++k) j.text += "  residual " + j.names[k] + ": " + mpa(f.residual[k], 3) + " MPa\n";
+    j.mode = Joint::Apply;
+  }
+  Joint* jp = (M.fit_min || M.fit_max) ? &j : nullptr;
+  MemBuild out = mem_well(d, m, 0, jp);
+  std::string all = out.report;
+  for (std::size_t k = 1; k < M.wells.size(); ++k) {
+    MemBuild b = mem_well(d, m, k, jp);
+    for (auto& [name, text] : b.files)
+      if (name != "mem/mem_report.txt") out.files[name] = text;
+    all += "\n" + std::string(78, '=') + "\n\n" + b.report;
+    out.more.push_back(std::move(b));
+  }
+  out.report = all;
+  out.files["mem/mem_report.txt"] = all;
   return out;
 }
 

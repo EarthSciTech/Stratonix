@@ -27,6 +27,10 @@ struct MemBuild {
     double ucs = kNaN, phi = kNaN, t0 = kNaN;
     double sh = kNaN, sH = kNaN;
     double collapse = kNaN, breakdown = kNaN;  ///< Pa
+    /// after mem.pressure_change (inside its interval): pressure, stresses and window (Pa)
+    bool changed = false;
+    double pp2 = kNaN, sh2 = kNaN, sH2 = kNaN, collapse2 = kNaN, breakdown2 = kNaN;
+    std::vector<double> ts0, ts1, slip;        ///< per fracture set: slip tendency before, after; least change to slip (Pa)
     std::string missing;                       ///< why a value is missing
   };
   std::string well;
@@ -39,9 +43,11 @@ struct MemBuild {
   desc::MemProfileData profile;              ///< for stress.from_mem
   std::string report;                        ///< mem_report.txt
   std::map<std::string, std::string> files;  ///< relative path -> content
+  std::vector<MemBuild> more;                ///< the further wells of a multi-well MEM (mem.wells)
 };
 /// Runs the MEM of the description's `mem` block on the built model (for the units along the
-/// well). Throws a validation error (rule F51) for a curve that is missing or has a unit the MEM
+/// well; with mem.wells, every well, the tectonic strains fitted jointly, the first well's result
+/// returned with the others in `more`). Throws a validation error (rule F51) for a curve that is missing or has a unit the MEM
 /// cannot use, or a unit along the well with no strength or elastic method.
 MemBuild mem_build(const desc::Description& d, const Model& m);
 

@@ -11,7 +11,9 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 Version 5 opens with a one-dimensional mechanical earth model (1D MEM) along a well, its
 mud-weight window, and the MEM's stresses driving the 3D stress field (STX-TN-18). Every example
 of 2026.4.1 builds unchanged with the same outputs, apart from the version number written in the
-files' headers.
+files' headers. The release also adds Modified Lade and weak-plane failure, multi-well
+calibration, depletion and injection with fracture slip, Monte Carlo uncertainty of the MEM, and
+a cross-check against Techlog.
 
 ### Migration notes
 
@@ -20,6 +22,8 @@ files' headers.
 - C++ API: `repr::StressInput` gains the profile arrays `prof_z`, `prof_sv`, `prof_sh`,
   `prof_sH`, `prof_pp` and `prof_deep`; `stress_at` uses them when they are not empty. The new
   units dimensions `Slowness` and `Resistivity` follow `TravelTime` in `Dimension`.
+- C++ API: `mem::Criterion` gains `ModifiedLade`; `mem::Wall` gains `plane` (`mem::WeakPlane`);
+  `MemBuild` gains `more` (the further wells); `CheckContext` gains `mem_more`.
 
 ### Added
 
@@ -48,8 +52,26 @@ files' headers.
 - Examples `mem_synthetic.yaml` (known answers; logs by `tools/make_mem_example.py`) and
   `forge_58-32_mem.yaml` (Utah FORGE well 58-32, public data under CC BY 4.0, in
   `examples/data/forge_58-32/` with its README).
+- Failure criteria: Modified Lade (Ewy 1999) besides Mohr-Coulomb and Mogi-Coulomb, and planes
+  of weakness per unit (`mem.units[].weak_plane`, Jaeger 1960) checked with the intact rock.
+- Several wells calibrated together (`mem.wells`; `well:` on calibration points, mud weights and
+  events): one least-squares fit of the tectonic strains over every well, files, figures and
+  checks per well.
+- Depletion and injection (`mem.pressure_change`): the stress path (stated, or poroelastic per
+  sample), the window after the change, and per fracture set the slip tendency before and after
+  and the least pressure change to slip; check C44 (information).
+- Monte Carlo uncertainty of the MEM through the existing ensemble: MEM parameters as
+  uncertainty paths (`mem.units.<unit>.…`), the MEM's key numbers in the summary table, the
+  ensemble statistics and sensitivities, and `ensemble/mem_window_percentiles_<well>.csv`.
+- Cross-check against Techlog 2024.7 on well 58-32 (STX-TN-18 section 19): the window, the three
+  criteria and a depletion agree within 0.001 ppg (Mogi-Coulomb within 0.015 ppg); kept as
+  reference values in `test_v5_mem`.
+- Example `mem_multiwell.yaml` (two wells, Modified Lade, a weak plane, an injection, a 40-member
+  ensemble; second well's logs by `tools/make_mem_example.py`); `forge_58-32_mem.yaml` adds an
+  injection of 600 psi into the NE-SW and N-S fracture sets of Forbes et al. (2019).
 - Tests `test_v5_mem` (each method against its formula or closed form, inclined wells, the rules,
-  the synthetic example), and both examples in the example builds.
+  the examples, Modified Lade and weak planes against closed forms, the Techlog reference values),
+  the three examples in the example builds, and the MEM ensemble (`check_mem_ensemble.py`).
 
 ## [2026.4.1] - 2026-11-28 - Maintenance release of version 4
 

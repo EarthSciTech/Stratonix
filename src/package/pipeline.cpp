@@ -114,6 +114,12 @@ std::vector<std::pair<std::string, std::string>> key_numbers(const desc::Descrip
     rows.push_back({"other " + std::to_string(n_rest) + " faults", "at most " + fmt_fixed(rest, 1) + " m", rest});
   }
   for (auto& r : rows) k.push_back({"Max throw " + r.name, r.value});
+  // release 2026.5: the 1D MEM's key numbers (also the ensemble's statistics)
+  if (ctx.mem) {
+    for (auto& kv : ctx.mem->keys) k.push_back(kv);
+    for (auto* x : ctx.mem_more)
+      for (auto& kv : x->keys) k.push_back(kv);
+  }
   k.push_back({"Checks", std::to_string(rep.results.size()) + " run, " + std::to_string(rep.failures()) + " failed"});
   (void)d;
   return k;
@@ -202,7 +208,9 @@ fig::FigureContext figure_context(const desc::Description& d, const Model& m, co
   c.model_version = d.model.version;
   c.title = d.model.title;
   c.wells = make_well_paths(d);
-  c.key_numbers = keys;
+  // the 1D MEM's key numbers stay in the summary table (the figures have their own panels)
+  for (auto& kv : keys)
+    if (kv.first.rfind("MEM ", 0) != 0) c.key_numbers.push_back(kv);
   c.vertical_exaggeration = d.vertical_exaggeration.present ? d.vertical_exaggeration.si() : 1.0;
   c.grid_spacing = d.grid_spacing.si();
   c.closure_horizon = d.closure_horizon.empty() ? -1 : d.horizon_index(d.closure_horizon);
@@ -1351,6 +1359,7 @@ BuildOutcome run_build(const std::filesystem::path& description, const std::file
   // release 2026.5 (STX-TN-18): the 1D MEM's files and check inputs (C41 to C43)
   if (mb.present) {
     ctx.mem = &mb.results;
+    for (auto& x : mb.more) ctx.mem_more.push_back(&x.results);
     for (auto& [name, text] : mb.files) write_file(out_dir / name, text);
   }
   // stage 4D (STX-TN-17 section 1): geostatistical properties, conditioned to the upscaled logs
@@ -1481,6 +1490,10 @@ BuildOutcome run_build(const std::filesystem::path& description, const std::file
     if (opt.figures && mb.present) {
       // release 2026.5: the 1D MEM, the mud-weight window and the stability against orientation
       auto c = figure_context(d, *o.model, keys);
+      std::vector<const MemBuild*> mbs{&mb};
+      for (auto& x : mb.more) mbs.push_back(&x);
+      for (const MemBuild* pmb : mbs) {
+      const MemBuild& mb = *pmb;
       fig::write_figure(fig::mem_figure(c, mb.panel), out_dir / "figures", fig::figure_basename(c, "mem", mb.well),
                         c.model_name + " - 1D mechanical earth model of " + mb.well,
                         "Logs, elastic properties, strength, pressures and stresses along " + mb.well + " with the calibration points and the mud-weight window.",
@@ -1494,6 +1507,7 @@ BuildOutcome run_build(const std::filesystem::path& description, const std::file
                           c.model_name + " - wellbore stability against hole orientation",
                           "Collapse and breakdown EMW for every inclination and azimuth at one depth of " + mb.well + ".",
                           "Lower-hemisphere equal-area projections; see mem/mem_report.txt.");
+      }
     }
     if (opt.figures && gsb.present) {
       // stage 4D: variograms per property and direction, histograms against the wells

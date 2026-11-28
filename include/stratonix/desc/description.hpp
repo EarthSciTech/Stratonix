@@ -365,16 +365,32 @@ struct MemMethodDesc {
   Param value, a, b;
   bool present() const { return !method.empty(); }
 };
+/// A plane of weakness of a unit (bedding, foliation): checked with the intact rock in the wall.
+struct MemWeakPlaneDesc { bool present = false; Param dip, dip_azimuth, cohesion, friction; };
 struct MemUnitDesc {
   std::string unit;
   MemMethodDesc ucs, friction_angle, tensile, static_young;
   Param poisson_factor, biot;
+  MemWeakPlaneDesc weak_plane;
 };
-struct MemPointDesc { Param depth, value; std::string kind; };          ///< depth: MD below the well's datum
-struct MemIntervalDesc { Param top, base, value; std::string kind; };   ///< MD; value: mud density
+/// depth: MD below the well's datum; well: of `mem.wells` ("" = the first well)
+struct MemPointDesc { Param depth, value; std::string kind, well; };
+struct MemIntervalDesc { Param top, base, value; std::string kind, well; };   ///< MD; value: mud density
+/// One well of a multi-well MEM (`mem.wells`); air_gap and interval override the shared values.
+struct MemWellDesc { std::string name; Param air_gap, interval; };
+/// A fracture or fault set tested for slip under the pressure change.
+struct MemFractureDesc { std::string name; Param dip, dip_azimuth, friction, cohesion; };
+/// Depletion (delta < 0) or injection (delta > 0) of the pore pressure over [top, base] MD.
+struct MemPressureChangeDesc {
+  bool present = false;
+  Param delta, top, base, stress_path;  ///< stress_path: dSh/dPp = dSH/dPp (default biot (1 - 2 nu) / (1 - nu))
+  std::string unit;                     ///< the changed unit (instead of, or with, top and base MD)
+  std::vector<MemFractureDesc> fractures;
+};
 struct MemDesc {
   bool present = false;
-  std::string well;
+  std::string well;                ///< the first well (of `wells` when given)
+  std::vector<MemWellDesc> wells;  ///< one entry per well (a single `well` gives one)
   Param interval;                  ///< [top, base] MD, optional
   std::string c_density, c_compressional, c_shear, c_resistivity, c_gamma, c_caliper;
   Param air_gap, water_depth, water_table, water_density;
@@ -397,6 +413,7 @@ struct MemDesc {
   Param breakout_width, polar_depth;
   std::string reference_file;
   std::filesystem::path reference_resolved;
+  MemPressureChangeDesc pressure_change;
 };
 /// Geobodies (stage 4B, STX-TN-15 section 3.3): channel belts and lobes placed inside a unit in
 /// geological-time coordinates, so they follow the unit's deformation.

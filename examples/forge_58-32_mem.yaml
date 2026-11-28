@@ -9,6 +9,9 @@
 # - Tectonic strains fitted to the DFIT minimum stress and the published SHmax at 7419 ft TVD;
 #   SHmax at N26E from the drilling-induced fractures.
 # - The published stress profile is the reference; the drilled mud weight from the log header.
+# - Injection of 600 psi into the granitoid's fractures (no change of the far-field stresses): slip of
+#   the NE-SW and N-S sets of Forbes et al. (2019); with the MEM's stresses the N-S set (29 deg from
+#   SHmax) is closer to the optimal orientation than the NE-SW set (35 deg).
 # - C41 allows 15 % of the samples beyond the frictional limit: in the granitoid the published
 #   profile exceeds it too (near-critical normal faulting); the report lists the samples.
 # DESIGN model on real well data: the model itself (two units, a flat contact) is only a frame for the MEM.
@@ -89,6 +92,17 @@ mem:
     breakout_width: "0 deg | user_instruction | onset of breakouts"
     polar_depth: "7400 ft | user_instruction | near the DFIT depth"
   reference: {file: data/forge_58-32/58-32_published_stress_profile.csv}
+  pressure_change:
+    delta: "600 psi | user_instruction | the largest excess pore pressure tested by Forbes et al. (2019) for the 58-32 fractures"
+    unit: Granitoid
+    stress_path: "0 ratio | assumed | injection into the fractures of tight granite: the far-field stresses do not change over the injection (no poroelastic coupling)"
+    fractures:
+      - {name: NE-SW, dip: "89 deg | interpreted | Forbes et al. (2019, Utah Geological Survey MP-169-N, Table 1): NE-SW set, mean pole trend 331 deg, plunge 1 deg",
+         dip_azimuth: "151 deg | interpreted | Forbes et al. (2019): opposite the pole trend of 331 deg",
+         friction: "0.6 ratio | literature_derived | Byerlee (1978) lower bound for fractures"}
+      - {name: N-S, dip: "85 deg | assumed | steep; Forbes et al. (2019) give the N-S set's pole trend (87 deg) but its plunge is not legible in the table",
+         dip_azimuth: "267 deg | interpreted | Forbes et al. (2019): opposite the pole trend of 87 deg",
+         friction: "0.6 ratio | literature_derived | Byerlee (1978) lower bound for fractures"}
 stress:
   from_mem: gradients
   friction: "0.85 ratio | literature_derived | Byerlee (1978): shear stress 0.85 of the normal stress below 200 MPa"

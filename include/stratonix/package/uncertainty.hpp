@@ -2,6 +2,7 @@
 // ensemble runner, statistics, sensitivity and probability maps. An ensemble is a set of
 // descriptions, each built by the existing pipeline; the model interface is unchanged.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -171,6 +172,9 @@ struct EnsembleResult {
   /// stage 4D: first-order and total-effect indices of a Saltelli design (uncertainty.sensitivity)
   std::vector<TotalEffectRow> total_effects;
   std::vector<std::string> total_effect_notes;  ///< keys whose indices were not computed, with the reason
+  /// release 2026.5: P10, P50 and P90 of the 1D MEM's window per sample of its first well (EMW
+  /// kg/m3; kick, collapse, loss, breakdown), over the members that built
+  struct MemWindow { std::string well; std::size_t members = 0; std::vector<double> md; std::array<std::vector<double>, 4> p10, p50, p90; } mem_window;
   std::size_t ok() const;
 };
 

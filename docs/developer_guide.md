@@ -253,6 +253,15 @@ without knowing about it. A new pore-pressure or strength method adds its name t
 enum, its parameters to `MemDesc` and the parser, its rule to F51, its formula to
 `engines/mem.cpp` and its line to the report.
 
+A shear criterion is a case of `mem::shear_index`, which returns a value in stress units
+(positive: failure) so that criteria and the weak-plane slip index (`plane_slip_index`) can be
+combined by their maximum and interpolated in `failed_width`. Several wells (`mem.wells`) run
+`mem_well` once per well to collect the strain points, fit once, then again with the joint
+strains; the first well's `MemBuild` carries the others in `more`. The ensemble's `run_member`
+calls `mem_build` after `build_only`, as `run_build` does, and keeps the first well's window for
+the percentiles; key numbers whose names start with "MEM " go to the summary table and the
+ensemble but not to the figures' key box.
+
 ### Python (2026.4)
 
 `python/stratonix/__init__.py` binds the C API with `ctypes`; a function added to the C API gets

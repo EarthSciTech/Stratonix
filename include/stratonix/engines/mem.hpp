@@ -67,12 +67,24 @@ struct StrainFit {
 StrainFit fit_strains(const std::vector<StrainPoint>& pts, bool fit_h, bool fit_H, double e_h, double e_H);
 
 // ---- borehole wall (section 9) ---------------------------------------------------------------
-enum class Criterion { MohrCoulomb, MogiCoulomb };
+/// Intact-rock shear criteria: Mohr-Coulomb, Mogi-Coulomb (Al-Ajmi and Zimmerman 2005) and Modified
+/// Lade (Ewy 1999), all from the UCS and the friction angle.
+enum class Criterion { MohrCoulomb, MogiCoulomb, ModifiedLade };
+/// A plane of weakness (bedding, foliation; Jaeger 1960): unit normal in (north, east, down),
+/// cohesion (Pa) and friction coefficient.
+struct WeakPlane {
+  bool present = false;
+  double normal[3] = {0, 0, 1};
+  double cohesion = 0, friction = 0.6;
+};
+/// Unit normal (north, east, down) of a plane with this dip and dip direction (rad).
+void plane_normal(double dip, double dip_azimuth, double n[3]);
 struct Wall {
   double sH = 0, sh = 0, sv = 0, pp = 0;  ///< far field (Pa)
   double shmax_azimuth = 0;               ///< rad from north (clockwise)
   double inclination = 0, azimuth = 0;    ///< of the hole, rad (azimuth from north)
   double poisson = 0.25, ucs = 0, phi = 0, t0 = 0;
+  WeakPlane plane;                        ///< checked with the intact rock when present
 };
 /// Far-field stresses in the borehole frame (Peška and Zoback 1995): s11, s22, s33, s12, s13, s23.
 void borehole_stresses(const Wall& w, double s[6]);
@@ -84,6 +96,15 @@ void wall_principal(const Wall& w, const double s[6], double pw, double theta, d
 double wall_tangential_min(const Wall& w, const double s[6], double pw, double theta);
 /// True when the effective principal stresses fail in shear.
 bool shear_fails(const double p[3], double ucs, double phi, Criterion c);
+/// Shear failure index in stress units (Pa): positive when the effective principal stresses
+/// p[0] >= p[1] >= p[2] fail. Modified Lade: I1'' - cbrt((27 + eta) I3'') with the stresses shifted
+/// by S1 = c / tan(phi) (Ewy 1999); any shifted stress at or below zero fails.
+double shear_index(const double p[3], double ucs, double phi, Criterion c);
+/// Effective stress tensor of the wall at theta in (north, east, down): xx, yy, zz, xy, xz, yz.
+void wall_tensor(const Wall& w, const double s[6], double pw, double theta, double t[6]);
+/// Slip index (Pa) of a plane with unit normal n under the effective stress tensor t (as from
+/// wall_tensor): |tau| - (cohesion + friction sigma_n); positive when the plane slips.
+double plane_slip_index(const double t[6], const double n[3], double cohesion, double friction);
 /// Width (rad, 0 to pi) of the arc of the wall failing in shear at mud pressure pw, in the breakout
 /// mode (the radial stress is the smallest principal stress).
 double failed_width(const Wall& w, double pw, Criterion c);
