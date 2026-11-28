@@ -1,7 +1,7 @@
 ---
 title: Stratonix roadmap v4 to v6
 doc_id: STX-RM
-version: 3.3
+version: 3.4
 date: 2026-11-28
 ---
 

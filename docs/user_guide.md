@@ -1,7 +1,7 @@
 ---
 title: Stratonix user guide
 doc_id: STX-UG
-version: 5.0
+version: 5.1
 date: 2026-11-28
 ---
 

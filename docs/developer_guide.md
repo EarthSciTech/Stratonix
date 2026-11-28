@@ -1,7 +1,7 @@
 ---
 title: Stratonix developer guide
 doc_id: STX-DG
-version: 5.0
+version: 5.1
 date: 2026-11-28
 ---
 
