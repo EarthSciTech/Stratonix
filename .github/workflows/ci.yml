@@ -375,17 +375,7 @@ jobs:
         with:
           name: python-wheel-${{ runner.os }}
           path: dist/*.whl
-      # PyPI on a version tag, with the owner's token (a repository secret the owner sets; never in
-      # the repository); without it the wheels stay on the run as artifacts
-      - name: Publish to PyPI
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -z "$TWINE_PASSWORD" ]; then echo "PYPI_API_TOKEN not set: wheels kept as artifacts, not published"; exit 0; fi
-          python -m pip install twine && python -m twine upload dist/*.whl
+      # the wheels are attached to the GitHub release by the release job (no PyPI project)
 
   # On a version tag: collect the Windows and Linux packages, write SHA256SUMS.txt, publish a release.
   release:

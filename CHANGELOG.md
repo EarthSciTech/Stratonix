@@ -20,8 +20,10 @@ files' headers.
   over a one-byte code per cell (`inactive_code`); `GridProducts::tets` is now a function that
   builds the tetrahedral grid when first asked for. `Model::evaluate_fault_geometry` is new
   (distance and extent only; engines that cannot skip the displacement use `evaluate_fault`).
-- CI: the RESQML schemas come from the secrets `STX_RESQML_XSD_1` to `_8`
+- CI: the RESQML schemas, if ever supplied, come from the secrets `STX_RESQML_XSD_1` to `_8`
   (`tools/resqml_xsd_secrets.py pack`); `STX_RESQML_XSD_URL` is no longer read.
+- Python: `pip install stratonix` does not work (there is no PyPI project); install the wheel
+  from the release page.
 
 ### Changed
 
@@ -40,10 +42,14 @@ files' headers.
   1.06 GB), 10.1 million cells in 1.52 GB; 50 million cells about 7.3 GB.
 - `stream_grid` estimates 150 bytes per cell plus 50 MB against its memory limit.
 - `STRATONIX_TIMING` also prints the memory in use and the peak after each check and grid step.
-- RESQML schema validation in CI takes the Energistics schemas from repository secrets
-  (`STX_RESQML_XSD_1` to `_8`), packed by the owner with `tools/resqml_xsd_secrets.py`
-  (documentation removed, one compressed archive, parts of at most 48 000 characters with a
-  checksum); nothing is hosted or committed (I-034).
+- RESQML schema validation in CI can take the Energistics schemas from repository secrets
+  (`STX_RESQML_XSD_1` to `_8`, packed with `tools/resqml_xsd_secrets.py`: documentation removed,
+  one compressed archive, parts of at most 48 000 characters with a checksum; nothing hosted or
+  committed). The schemas are not supplied (they need an Open Group account), so CI keeps
+  checking RESQML exports by reading them back with resqpy and reports them as not validated
+  against the schemas (I-034).
+- Python: the wheels are attached to each GitHub release and installed from there
+  (`pip install <wheel URL>`); the PyPI upload step is removed, as there is no PyPI project.
 - The Windows Debug CI job builds the thrust duplex example again.
 
 ### Fixed
@@ -61,6 +67,8 @@ files' headers.
   moving the upper and lower units out of the model, with larger misfits to the map, so it is not
   used.
 - The 50-million-cell memory figure is extrapolated from builds of 2.5 and 10.1 million cells.
+- RESQML exports are read back with resqpy in CI but not validated against the Energistics
+  schemas (I-034).
 
 ## [2026.4] - 2026-11-23 - Version 4: geological engine and real data
 

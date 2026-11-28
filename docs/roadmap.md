@@ -99,6 +99,9 @@ Prompt R then releases v4.
 - Memory was in per-cell strings, whole tables built as strings and products nobody asked for:
   with those gone a grid needs about 150 bytes per cell, and 50 million cells fit in 8 GB without
   slab-wise construction (I-050). Slabs remain the route beyond that.
+- Distribution stays on GitHub: the Python wheels are attached to each release (no PyPI
+  project), and RESQML exports are checked by reading them back with resqpy (the Energistics
+  schemas would need an account with The Open Group).
 - A fold frame fitted to the map's bedding helps the map model, but constraining it at depth
   passed the checks only by moving units out of the model: the map model needs a fit that keeps
   the map contacts (I-048).

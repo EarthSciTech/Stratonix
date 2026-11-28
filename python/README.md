@@ -14,4 +14,7 @@ with stratonix.Description("model.yaml") as d:
         print(m.horizons, m.evaluate([[500, 500, -900]])["unit"])
 ```
 
+Install the wheel attached to a Stratonix release on GitHub (Windows x64 or Linux x86-64), for
+example `pip install <URL of the .whl file from the release page>`.
+
 Licence: MIT. Documentation: the Stratonix user guide, section 2.26.

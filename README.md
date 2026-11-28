@@ -17,12 +17,11 @@ Release 2026.4 (version 4) adds:
   interpretation uncertainty in ensembles, RESQML in the release packages;
 - properties, uncertainty and scale: geostatistics in geological time conditioned to wells,
   grids that follow fault traces, total-effect sensitivity, caching, and Python bindings
-  (`pip install stratonix`).
+  (a wheel for Windows and Linux attached to each release).
 
 Maintenance release 2026.4.1 makes builds with many faults several times faster (fault surfaces
 computed once per build and shared), cuts the memory a grid needs to about 150 bytes per cell,
-fixes the Python bindings when NumPy is loaded first, and lets CI validate RESQML against the
-Energistics schemas held in repository secrets.
+and fixes the Python bindings when NumPy is loaded first.
 
 Release 2026.3 (version 3) added:
 

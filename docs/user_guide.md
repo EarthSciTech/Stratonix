@@ -865,8 +865,11 @@ independent (no `correlations`). Example: `sensitivity_one_fault`.
 
 ## 2.26 Python, caching and large grids (2026.4)
 
-**Python.** `pip install stratonix` (from 2026.4) installs bindings over the stable C API
-(`ctypes`; one wheel per platform carries the library, for every Python 3 version):
+**Python.** Each release (from 2026.4) carries a wheel per platform with bindings over the
+stable C API (`ctypes`; the wheel carries the library, for every Python 3 version). Install it
+from the release page, for example
+`pip install https://github.com/EarthSciTech/Stratonix/releases/download/v2026.4.1/stratonix-2026.4.1-py3-none-win_amd64.whl`
+(Linux: `...-py3-none-manylinux_2_35_x86_64.whl`). The bindings offer:
 `stratonix.validate`, `build`, `export`, `package`, `ensemble`, `build_model` (a model with
 `counts`, `horizons`, `faults`, `evaluate`, `horizon_grid`) and `Description` (`get`, `set`,
 `build`). A build from Python writes the same files as `stratonix build`. Errors raise
