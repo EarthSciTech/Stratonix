@@ -147,7 +147,9 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
       if (const auto* c = f.set.find(mn); c && c != &f.set.index) return {&f, c};
     return {nullptr, nullptr};
   };
-  const auto [dfile, dcurve] = locate(M.c_density);
+  const auto located = locate(M.c_density);  // plain names: structured bindings are not captured by lambdas before C++20 in every compiler
+  const Read* dfile = located.first;
+  const io::LogCurve* dcurve = located.second;
   if (!dcurve) refuse("mem.curves.density", "no curve '" + M.c_density + "' in the logs of " + M.well);
   // master index: the density file's samples, ascending MD, inside the interval
   std::vector<std::size_t> order;
@@ -159,7 +161,9 @@ MemBuild mem_build(const desc::Description& d, const Model& m) {
   auto column = [&](const std::string& mn, const std::string& kind, const std::string& path_name) -> Col {
     Col c;
     if (mn.empty()) return c;
-    const auto [f, cv] = locate(mn);
+    const auto fc = locate(mn);
+    const Read* f = fc.first;
+    const io::LogCurve* cv = fc.second;
     if (!cv) refuse(path_name, "no curve '" + mn + "' in the logs of " + M.well);
     const double k = log_unit(kind, cv->unit);
     if (!std::isfinite(k)) refuse(path_name, "curve '" + mn + "' has the unit '" + cv->unit + "', which the MEM does not read as " + kind);
