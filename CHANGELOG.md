@@ -6,6 +6,51 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 
 ## [Unreleased]
 
+## [2026.5] - 2026-11-28 - One-dimensional mechanical earth model
+
+Version 5 opens with a one-dimensional mechanical earth model (1D MEM) along a well, its
+mud-weight window, and the MEM's stresses driving the 3D stress field (STX-TN-18). Every example
+of 2026.4.1 builds unchanged with the same outputs, apart from the version number written in the
+files' headers.
+
+### Migration notes
+
+- Nothing to change in description files (schema `stratonix_schema: 1`; the `mem` block and
+  `stress.from_mem` are additive).
+- C++ API: `repr::StressInput` gains the profile arrays `prof_z`, `prof_sv`, `prof_sh`,
+  `prof_sH`, `prof_pp` and `prof_deep`; `stress_at` uses them when they are not empty. The new
+  units dimensions `Slowness` and `Resistivity` follow `TravelTime` in `Dimension`.
+
+### Added
+
+- The `mem` block: overburden from the density log with a stated fill above it and gaps
+  interpolated or filled by Gardner; pore pressure hydrostatic, by gradient, by Eaton from sonic
+  or resistivity with a normal-compaction trend and an optional shale cutoff, or by Bowers;
+  dynamic elastic properties from the sonic (or the Castagna mudrock line) converted to static
+  (linear, Eissa and Kazi, or dynamic); strength per model unit (McNally, Horsrud, Militzer and
+  Stoll, Bradford, linear in Young's modulus, or constant; friction angle by Lal or constant;
+  tensile strength as a ratio or constant); poroelastic horizontal stresses with tectonic strains
+  stated or fitted by least squares to LOT, XLOT, minifrac and DFIT tests and SHmax estimates.
+- Wellbore stability along the trajectory of an inclined well: stresses at the wall (Peška and
+  Zoback 1995), collapse by Mohr-Coulomb or Mogi-Coulomb with an allowed breakout width,
+  tensile breakdown, kick and losses; the mud-weight window in equivalent mud weight; collapse and
+  breakdown against hole orientation at a stated depth.
+- Checks C41 (MEM physical consistency, with `checks.tolerances.mem_violations`), C42 (MEM
+  calibration, including FIT as a lower bound on breakdown) and C43 (the window against drilled
+  mud weights and recorded breakouts, tensile fractures, kicks, losses and tight hole).
+- Rules F51 (the `mem` block) and F52 (`stress.from_mem`).
+- `stress.from_mem: profile | gradients` (with `from_mem_smoothing`): the stage 2F stress field
+  (slip and dilation tendencies, fault-rock stresses, stresses along wells) follows the MEM.
+- Outputs `mem/mem_<well>.csv`, `.las`, `mem_calibration_<well>.csv`, `mem_report.txt` (with a
+  comparison against a reference profile), and the figures `mem_<well>`,
+  `mud_weight_window_<well>` and `stability_polar_<well>`.
+- Units `sg`, `ppg`, `us/ft`, `us/m`, `s/m`, `ohm.m`, `API` and `in`.
+- Examples `mem_synthetic.yaml` (known answers; logs by `tools/make_mem_example.py`) and
+  `forge_58-32_mem.yaml` (Utah FORGE well 58-32, public data under CC BY 4.0, in
+  `examples/data/forge_58-32/` with its README).
+- Tests `test_v5_mem` (each method against its formula or closed form, inclined wells, the rules,
+  the synthetic example), and both examples in the example builds.
+
 ## [2026.4.1] - 2026-11-28 - Maintenance release of version 4
 
 Faster builds of models with many faults, less memory per grid cell, a fix for the Python

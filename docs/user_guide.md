@@ -1,7 +1,7 @@
 ---
 title: Stratonix user guide
 doc_id: STX-UG
-version: 4.1
+version: 5.0
 date: 2026-11-28
 ---
 
@@ -23,6 +23,8 @@ What each release added, and where this guide describes it:
   uncertainty and scale (sections 2.15 to 2.26).
 - 2026.4.1: faster builds of models with many faults and less memory per grid cell
   (section 2.26), with identical outputs.
+- 2026.5: the one-dimensional mechanical earth model along a well, the mud-weight window, and
+  the MEM's stresses driving the 3D stress field (section 2.27).
 
 A description written for an earlier release builds unchanged.
 
@@ -868,7 +870,7 @@ independent (no `correlations`). Example: `sensitivity_one_fault`.
 **Python.** Each release (from 2026.4) carries a wheel per platform with bindings over the
 stable C API (`ctypes`; the wheel carries the library, for every Python 3 version). Install it
 from the release page, for example
-`pip install https://github.com/EarthSciTech/Stratonix/releases/download/v2026.4.1/stratonix-2026.4.1-py3-none-win_amd64.whl`
+`pip install https://github.com/EarthSciTech/Stratonix/releases/download/v2026.5/stratonix-2026.5-py3-none-win_amd64.whl`
 (Linux: `...-py3-none-manylinux_2_35_x86_64.whl`). The bindings offer:
 `stratonix.validate`, `build`, `export`, `package`, `ensemble`, `build_model` (a model with
 `counts`, `horizons`, `faults`, `evaluate`, `horizon_grid`) and `Description` (`get`, `set`,
@@ -887,6 +889,98 @@ export writes it. From 2026.4.1 a grid build with GRDECL needs about 150 bytes o
 (measured: 2.5 million cells in 0.42 GB, 10.1 million in 1.52 GB; 50 million cells about 7.3 GB);
 the `grid_vtk` export holds its files in memory and needs more. `stream_grid` refuses a grid that
 would exceed a stated memory limit. Builds at 1, 2 or 8 threads write the same bytes (test S12).
+
+## 2.27 One-dimensional mechanical earth model (2026.5)
+
+A `mem` block builds a one-dimensional mechanical earth model (1D MEM) along one well of the
+description from its logs (STX-TN-18 gives every equation and source). In order:
+
+1. **Overburden** (Sv) from the density log by the trapezoidal rule from the ground or seabed,
+   with a stated `fill_density` from the surface to the first valid sample; gaps are interpolated
+   or filled from the sonic (Gardner); `ignore_above` drops density read through casing.
+2. **Pore pressure**: `hydrostatic`, `gradient`, `eaton_sonic` or `eaton_resistivity` (Eaton
+   1975, with a stated normal-compaction trend and exponent) or `bowers` (Bowers 1995);
+   `shale_cutoff` applies Eaton or Bowers at shale samples only.
+3. **Elastic properties** from the compressional and shear slownesses (or the Castagna mudrock
+   line), converted to static with a stated `static_young` (`linear`, `eissa_kazi` or `dynamic`),
+   `poisson_factor` and `biot`.
+4. **Strength** per model unit along the well: UCS by `mcnally`, `horsrud`, `militzer_stoll`,
+   `bradford`, `linear_young` or `constant`; friction angle by `lal` or `constant`; tensile
+   strength as a `ratio` of the UCS or `constant`. Set defaults under `strength` and per unit
+   under `units`; every unit the well crosses needs every method (rule F51).
+5. **Horizontal stresses** by the poroelastic horizontal-strain model with tectonic strains,
+   stated or fitted (`stress.fit: [strain_min, strain_max]`) by least squares to the Shmin tests
+   (LOT, XLOT, minifrac, DFIT) and SHmax estimates under `calibration`.
+6. **Wellbore stability** along the trajectory: the stresses at the wall of the inclined hole,
+   collapse by `mohr_coulomb` or `mogi_coulomb` with an allowed breakout width, breakdown by the
+   tensile strength, kick at Pp and losses at Shmin. The window is
+   [max(kick, collapse), min(losses, breakdown)], in equivalent mud weight referred to the well's
+   datum. `polar_depth` adds the collapse and breakdown for every hole orientation at that depth.
+
+Depths in the block are measured depths below the well's datum; `air_gap` is the depth of the
+ground (or the sea surface) below the datum.
+
+```yaml
+mem:
+  well: W1
+  interval: "[150, 2800] m | user_instruction | the logged interval"
+  curves: {density: RHOB, compressional: DTC, shear: DTS, gamma_ray: GR}
+  air_gap: "25 m | measured | rig floor above the ground"
+  water_density: "1.03 g/cm3 | assumed | formation brine"
+  overburden: {fill_density: "2.0 g/cm3 | assumed | above the log", gaps: interpolate}
+  pore_pressure:
+    method: eaton_sonic
+    exponent: "3 ratio | literature_derived | Eaton (1975)"
+    normal_trend: {surface: "190 us/ft | ...", matrix: "55 us/ft | ...", decay: "0.0007 1/m | ..."}
+  elastic:
+    static_young: {method: linear, a: "0.6 ratio | ...", b: "0 GPa | ..."}
+    poisson_factor: "1 ratio | ..."
+    biot: "1 ratio | ..."
+  strength:
+    ucs: {method: horsrud}
+    friction_angle: {method: lal}
+    tensile: {method: ratio, value: "0.1 ratio | ..."}
+  units: [{unit: Sand, ucs: {method: mcnally}, friction_angle: {method: constant, value: "32 deg | ..."}}]
+  stress: {shmax_azimuth: "14 deg | interpreted | ...", fit: [strain_min, strain_max]}
+  calibration:
+    pore_pressure: [{depth: "1402.5 m | ...", value: "13.9 MPa | ...", kind: MDT}]
+    shmin: [{depth: "1402.5 m | ...", value: "21.3 MPa | ...", kind: XLOT}]
+    shmax: [{depth: "2452.5 m | ...", value: "49.4 MPa | ...", kind: estimate}]
+    mud_weight: [{top: "150 m | ...", base: "1250 m | ...", value: "1.12 sg | ..."}]
+    events: [{top: "300 m | ...", base: "1200 m | ...", kind: breakout}]
+  wellbore: {criterion: mogi_coulomb, breakout_width: "0 deg | ...", polar_depth: "2452.5 m | ..."}
+  reference: {file: data/published_profile.csv}
+```
+
+**Checks.** C41 (physical consistency: density, Poisson's ratio, Young's modulus, UCS, Sv
+increasing, Pp between hydrostatic minus 10 % and Shmin, SHmax above Shmin, and the frictional
+limit with `mem.friction` or `stress.friction`) passes when at most
+`checks.tolerances.mem_violations` of the samples (2 % when not given) are outside a bound. C42
+compares every calibration point with the MEM (`mem.tolerance`, or 5 % of the measured value); a
+FIT passes when the breakdown pressure is at or above it. C43 compares the drilled mud weights and
+recorded events (`breakout`, `ditf`, `kick`, `loss`, `tight_hole`) with the window: a problem the
+MEM predicts over 5 m or more at the drilled mud weight must be recorded, and a recorded event
+must be predicted.
+
+**Outputs.** `mem/mem_<well>.csv` and `.las` (every quantity per sample, with the reason for any
+missing value), `mem/mem_calibration_<well>.csv`, `mem/mem_report.txt` (methods, fills, fitted
+strains, misfits, closed-window intervals, comparison with the `reference` profile, the 3D link),
+and the figures `mem_<well>`, `mud_weight_window_<well>` and `stability_polar_<well>`.
+
+**The 3D stress field from the MEM.** `stress.from_mem: profile` makes the stage 2F stress
+field (slip and dilation tendencies, fault-rock stresses, the stresses along wells) follow the
+MEM's Sv, Shmin, SHmax and Pp at every depth, with the MEM's SHmax azimuth; below the deepest
+sample the deepest 10 % gradients continue it. `stress.from_mem: gradients` uses one fitted
+gradient per quantity instead. With `from_mem` give no `regime`, `tensor_gradient` or
+`pore_pressure_gradient`, and no `mechanics.units` (rule F52); `friction` and `cohesion` stay.
+The profile of one well applies across the whole model.
+
+**Examples.** `mem_synthetic.yaml` has known answers (logs written by
+`tools/make_mem_example.py`; the strain fit recovers the strains the logs were made with) and a
+fault whose tendencies use the MEM profile. `forge_58-32_mem.yaml` is Utah FORGE well 58-32 from
+public data (CC BY 4.0; `examples/data/forge_58-32/README.md`), calibrated to the DFIT and the
+published SHmax and compared with the published stress profile (Shmin within 1.9 MPa rms, SHmax
+2.5 MPa, Sv 1.2 MPa).
 
 # 3. Running
 
@@ -949,6 +1043,9 @@ exports and figures.
 | C30 bodies | a body has no volume inside the model (bodies thinner than half the grid spacing are reported) |
 | C29 potential fields | WARNING: the stations' reduced chi-square exceeds 2 |
 | C28 posterior | a parameter's split R-hat is 1.01 or more, or its effective sample size is below 100: run the sampler longer |
+| C41 MEM consistency | more than `checks.tolerances.mem_violations` (2 %) of the MEM's samples are outside a physical bound or the frictional limit |
+| C42 MEM calibration | a pressure or stress measurement differs from the MEM by more than the tolerance, or a FIT exceeds the breakdown pressure |
+| C43 mud-weight window | a drilled mud weight or recorded event disagrees with the window |
 
 Targets are reported, never used to tune the model.
 
@@ -1009,8 +1106,10 @@ the package is marked DRAFT. Settings: `docs/package_config.md`.
 - Compaction is not carried across faults that moved during burial.
 - Fault rock needs a restored stratigraphic column: implicit models report SGR and CSP as
   missing.
-- Stress and pore pressure are proportional to depth and laterally uniform; there is no
-  mechanical stratigraphy.
+- Stress and pore pressure are laterally uniform: proportional to depth, or (from 2026.5) the 1D
+  MEM's profile of one well applied across the model.
+- The 1D MEM is isotropic and elastic: no thermal or chemical effects at the borehole wall, no
+  weak bedding planes, no unloading in Bowers' method; the wall is impermeable.
 - Dip-slip moves the hanging wall down the dip; vertical offset moves it straight down. They differ
   by up to a few metres on dipping horizons.
 - A fault's throw must change by less than 1 m per metre of slip; elliptical dip profiles are

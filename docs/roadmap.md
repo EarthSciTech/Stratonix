@@ -1,7 +1,7 @@
 ---
 title: Stratonix roadmap v4 to v6
 doc_id: STX-RM
-version: 3.2
+version: 3.3
 date: 2026-11-28
 ---
 
@@ -19,6 +19,9 @@ stage starts with its own specification and its tests, written before the code.
 | 2026.1 | v1: parametric design models with planar faults, checks C1-C9, the Petrel set and neutral exports, figures, delivery packages; the implicit builder opened (1.1) |
 | 2026.2 | v2: fault systems and curved faults (2A), fault-related folding (2B), stratigraphic architecture (2C), salt and burial (2D), deformation history and restoration (2E), faults as rock and the stress field (2F); checks C10-C20 |
 | 2026.3 | v3: data-conditioned modelling (3A), grids and properties (3B), uncertainty (3C); checks C21-C25; C API 1.2 |
+| 2026.4 | v4: geological engine (4A), geological completeness (4B), real data (4C), properties, uncertainty and scale (4D); checks C26-C40; Python bindings |
+| 2026.4.1 | maintenance: faster many-fault builds, about 150 bytes per grid cell, Python fix; identical outputs |
+| 2026.5 | v5 opens: the one-dimensional mechanical earth model along a well, the mud-weight window and the MEM driving the 3D stress field (STX-TN-18); checks C41-C43 |
 
 # 2. What v1 taught (kept from version 1.1 of this roadmap)
 
@@ -107,6 +110,11 @@ Prompt R then releases v4.
   the map contacts (I-048).
 
 # 6. v5: applications (stage 5A, Prompts 62 to 68)
+
+Version 5 opens with the one-dimensional mechanical earth model (2026.5, brought forward at the
+owner's request on 2026-11-28): it is one of the shared tools at depth that every application
+below needs (stresses, pore pressure and rock strength along wells). The rest of stage 5A
+follows in later releases of version 5.
 
 Shared tools (conditions at depth from the 4B histories, traps, migration, volumes), then one application
 family per prompt:

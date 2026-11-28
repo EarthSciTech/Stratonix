@@ -113,7 +113,7 @@ std::vector<const Param*> Description::all_params() const {
   auto add = [&](const Param& p) { if (p.present) r.push_back(&p); };
   for (auto* p : {&origin, &size, &depth_range, &grid_spacing, &ref_point, &regional_dip, &correction_range,
                   &regional_dip_azimuth, &frame_point, &tol_thickness_min, &tol_crossing,
-                  &tol_offset_outside_tips, &tol_throw, &tol_wells, &tol_unoffset, &tol_rollover, &tol_area, &tol_salt_volume, &tol_solid_thickness, &tol_restoration, &tol_balance, &tol_watertight, &scaling_min_ratio, &scaling_max_ratio,
+                  &tol_offset_outside_tips, &tol_throw, &tol_wells, &tol_unoffset, &tol_rollover, &tol_area, &tol_salt_volume, &tol_solid_thickness, &tol_restoration, &tol_balance, &tol_watertight, &tol_mem_violations, &scaling_min_ratio, &scaling_max_ratio,
                   &closure_faults_seal, &target_closure, &target_area, &target_spill_depth,
                   &target_tolerance, &vertical_exaggeration, &voxel_spacing, &fault_stick_spacing, &implicit.nugget,
                   &implicit.surface_spacing, &implicit.iterations, &implicit.vertical_stretch, &implicit.points_per_patch, &implicit.overlap,
@@ -178,6 +178,25 @@ std::vector<const Param*> Description::all_params() const {
   for (auto& [a, q] : heat.history) { add(a); add(q); }
   for (auto& u : heat.units) { add(u.conductivity); add(u.heat_production); }
   for (auto* q : {&pressure.viscosity, &pressure.rho_water, &pressure.rho_grain}) add(*q);
+  {
+    const auto& M = mem;
+    for (auto* q : {&M.interval, &M.air_gap, &M.water_depth, &M.water_table, &M.water_density, &M.fill_density, &M.ignore_above, &M.pp_gradient,
+                    &M.pp_exponent, &M.nct_surface, &M.nct_matrix, &M.nct_decay, &M.shale_cutoff, &M.bowers_a, &M.bowers_b, &M.bowers_v0,
+                    &M.poisson_factor, &M.biot, &M.shmax_azimuth, &M.strain_min, &M.strain_max, &M.friction, &M.tolerance, &M.breakout_width,
+                    &M.polar_depth, &stress.from_mem_smoothing})
+      add(*q);
+    auto meth = [&](const MemMethodDesc& x) { add(x.value); add(x.a); add(x.b); };
+    for (auto* x : {&M.static_young, &M.ucs, &M.friction_angle, &M.tensile}) meth(*x);
+    for (auto& u : M.units) {
+      for (auto* x : {&u.ucs, &u.friction_angle, &u.tensile, &u.static_young}) meth(*x);
+      add(u.poisson_factor);
+      add(u.biot);
+    }
+    for (auto* v : {&M.cal_pp, &M.cal_shmin, &M.cal_shmax})
+      for (auto& p : *v) { add(p.depth); add(p.value); }
+    for (auto* v : {&M.events, &M.mud_weights})
+      for (auto& p : *v) { add(p.top); add(p.base); add(p.value); }
+  }
   for (auto& u : pressure.units) { add(u.k0); add(u.b); add(u.phi0); }
   for (auto& g : geobodies)
     for (auto* q : {&g.count, &g.seed, &g.width, &g.thickness, &g.wavelength, &g.amplitude, &g.orientation, &g.radius, &g.aspect}) add(*q);
@@ -407,6 +426,142 @@ struct Typer {
   static std::string S(const Node* parent, const std::string& key, const std::string& def = {}) {
     const Node* n = parent ? parent->get(key) : nullptr;
     return n && !n->is_null() ? n->str : def;
+  }
+
+  /// Release 2026.5 (STX-TN-18 section 13): the mem block.
+  MemMethodDesc mem_method(const Node* parent, const std::string& key, const std::string& base, Dimension value_dim) {
+    MemMethodDesc m;
+    const Node* n = parent ? parent->get(key) : nullptr;
+    if (!n) return m;
+    const std::string b = base + "." + key;
+    m.method = S(n, "method");
+    const bool val = m.method == "constant" || (key == "tensile" && m.method == "ratio");
+    const Dimension vd = key == "tensile" && m.method == "ratio" ? Dimension::Dimensionless : value_dim;
+    m.value = P(n, "value", b, vd, val, 1);
+    const bool lin = m.method == "linear" || m.method == "linear_young";
+    m.a = P(n, "a", b, Dimension::Dimensionless, lin, 1);
+    m.b = P(n, "b", b, Dimension::Pressure, lin, 1);
+    return m;
+  }
+  void parse_mem(const Node& mm) {
+    auto& M = d.mem;
+    const std::string b = "mem";
+    M.present = true;
+    M.well = S(&mm, "well");
+    M.interval = P(&mm, "interval", b, Dimension::Length, false, 2);
+    if (const Node* cv = mm.get("curves")) {
+      M.c_density = S(cv, "density");
+      M.c_compressional = S(cv, "compressional");
+      M.c_shear = S(cv, "shear");
+      M.c_resistivity = S(cv, "resistivity");
+      M.c_gamma = S(cv, "gamma_ray");
+      M.c_caliper = S(cv, "caliper");
+    }
+    M.air_gap = P(&mm, "air_gap", b, Dimension::Length, true, 1);
+    M.water_depth = P(&mm, "water_depth", b, Dimension::Length, false, 1);
+    M.water_table = P(&mm, "water_table", b, Dimension::Length, false, 1);
+    M.water_density = P(&mm, "water_density", b, Dimension::Density, true, 1);
+    if (const Node* ob = mm.get("overburden")) {
+      M.fill_density = P(ob, "fill_density", b + ".overburden", Dimension::Density, true, 1);
+      M.gaps = S(ob, "gaps", "interpolate");
+      M.ignore_above = P(ob, "ignore_above", b + ".overburden", Dimension::Length, false, 1);
+    }
+    if (const Node* pp = mm.get("pore_pressure")) {
+      const std::string pb = b + ".pore_pressure";
+      M.pp_method = S(pp, "method");
+      const bool eat = M.pp_method == "eaton_sonic" || M.pp_method == "eaton_resistivity";
+      M.pp_gradient = P(pp, "gradient", pb, Dimension::PressureGradient, M.pp_method == "gradient", 1);
+      M.pp_exponent = P(pp, "exponent", pb, Dimension::Dimensionless, eat, 1);
+      const Node* nt = pp->get("normal_trend");
+      if (eat && !nt) c.err(pb + ".normal_trend", "F51", "Eaton needs the normal-compaction trend (surface, decay; matrix for the sonic)");
+      if (nt) {
+        const bool son = M.pp_method == "eaton_sonic";
+        M.nct_surface = P(nt, "surface", pb + ".normal_trend", son ? Dimension::Slowness : Dimension::Resistivity, eat, 1);
+        M.nct_matrix = P(nt, "matrix", pb + ".normal_trend", Dimension::Slowness, son, 1);
+        M.nct_decay = P(nt, "decay", pb + ".normal_trend", Dimension::InverseLength, eat, 1);
+      }
+      M.shale_cutoff = P(pp, "shale_cutoff", pb, Dimension::Dimensionless, false, 1);
+      if (const Node* bw = pp->get("bowers")) {
+        M.bowers_a = P(bw, "a", pb + ".bowers", Dimension::Dimensionless, true, 1);
+        M.bowers_b = P(bw, "b", pb + ".bowers", Dimension::Dimensionless, true, 1);
+        M.bowers_v0 = P(bw, "v0", pb + ".bowers", Dimension::Velocity, true, 1);
+      } else if (M.pp_method == "bowers") {
+        c.err(pb + ".bowers", "F51", "Bowers needs a, b and v0");
+      }
+    }
+    if (const Node* el = mm.get("elastic")) {
+      M.shear = S(el, "shear", "log");
+      M.static_young = mem_method(el, "static_young", b + ".elastic", Dimension::Pressure);
+      M.poisson_factor = P(el, "poisson_factor", b + ".elastic", Dimension::Dimensionless, false, 1);
+      M.biot = P(el, "biot", b + ".elastic", Dimension::Dimensionless, false, 1);
+    }
+    if (const Node* sg = mm.get("strength")) {
+      M.ucs = mem_method(sg, "ucs", b + ".strength", Dimension::Pressure);
+      M.friction_angle = mem_method(sg, "friction_angle", b + ".strength", Dimension::Angle);
+      M.tensile = mem_method(sg, "tensile", b + ".strength", Dimension::Pressure);
+    }
+    if (const Node* us = mm.get("units"))
+      for (std::size_t k = 0; k < us->seq.size(); ++k) {
+        const Node& x = us->seq[k];
+        const std::string ub = b + ".units[" + std::to_string(k) + "]";
+        MemUnitDesc u;
+        u.unit = S(&x, "unit");
+        u.ucs = mem_method(&x, "ucs", ub, Dimension::Pressure);
+        u.friction_angle = mem_method(&x, "friction_angle", ub, Dimension::Angle);
+        u.tensile = mem_method(&x, "tensile", ub, Dimension::Pressure);
+        u.static_young = mem_method(&x, "static_young", ub, Dimension::Pressure);
+        u.poisson_factor = P(&x, "poisson_factor", ub, Dimension::Dimensionless, false, 1);
+        u.biot = P(&x, "biot", ub, Dimension::Dimensionless, false, 1);
+        M.units.push_back(std::move(u));
+      }
+    if (const Node* st = mm.get("stress")) {
+      const std::string sb = b + ".stress";
+      M.shmax_azimuth = P(st, "shmax_azimuth", sb, Dimension::Angle, true, 1);
+      if (const Node* fit = st->get("fit"))
+        for (auto& x : fit->seq) {
+          if (x.str == "strain_min") M.fit_min = true;
+          if (x.str == "strain_max") M.fit_max = true;
+        }
+      if (const Node* ts = st->get("tectonic_strain")) {
+        M.strain_min = P(ts, "min", sb + ".tectonic_strain", Dimension::Dimensionless, !M.fit_min, 1);
+        M.strain_max = P(ts, "max", sb + ".tectonic_strain", Dimension::Dimensionless, !M.fit_max, 1);
+      } else if (!M.fit_min || !M.fit_max) {
+        c.err(sb + ".tectonic_strain", "F51", "give the tectonic strains that are not fitted (min and max)");
+      }
+    }
+    M.friction = P(&mm, "friction", b, Dimension::Dimensionless, false, 1);
+    if (const Node* cal = mm.get("calibration")) {
+      const std::string cb = b + ".calibration";
+      auto points = [&](const char* key, Dimension vd, std::vector<MemPointDesc>& out) {
+        if (const Node* ps = cal->get(key))
+          for (std::size_t k = 0; k < ps->seq.size(); ++k) {
+            const Node& x = ps->seq[k];
+            const std::string pb = cb + "." + key + "[" + std::to_string(k) + "]";
+            out.push_back({P(&x, "depth", pb, Dimension::Length, true, 1), P(&x, "value", pb, vd, true, 1), S(&x, "kind")});
+          }
+      };
+      points("pore_pressure", Dimension::Pressure, M.cal_pp);
+      points("shmin", Dimension::Pressure, M.cal_shmin);
+      points("shmax", Dimension::Pressure, M.cal_shmax);
+      auto intervals = [&](const char* key, bool value, std::vector<MemIntervalDesc>& out) {
+        if (const Node* ps = cal->get(key))
+          for (std::size_t k = 0; k < ps->seq.size(); ++k) {
+            const Node& x = ps->seq[k];
+            const std::string pb = cb + "." + key + "[" + std::to_string(k) + "]";
+            out.push_back({P(&x, "top", pb, Dimension::Length, true, 1), P(&x, "base", pb, Dimension::Length, true, 1),
+                           P(&x, "value", pb, Dimension::Density, value, 1), S(&x, "kind")});
+          }
+      };
+      intervals("events", false, M.events);
+      intervals("mud_weight", true, M.mud_weights);
+    }
+    M.tolerance = P(&mm, "tolerance", b, Dimension::Pressure, false, 1);
+    if (const Node* wb = mm.get("wellbore")) {
+      M.criterion = S(wb, "criterion", "mohr_coulomb");
+      M.breakout_width = P(wb, "breakout_width", b + ".wellbore", Dimension::Angle, false, 1);
+      M.polar_depth = P(wb, "polar_depth", b + ".wellbore", Dimension::Length, false, 1);
+    }
+    if (const Node* rf = mm.get("reference")) M.reference_file = S(rf, "file");
   }
 
   void run() {
@@ -809,6 +964,7 @@ struct Typer {
         d.tol_restoration = P(t, "restoration", b, Dimension::Length, false, 1);
         d.tol_balance = P(t, "balance", b, Dimension::Dimensionless, false, 1);
         d.tol_watertight = P(t, "watertight", b, Dimension::Length, false, 1);
+        d.tol_mem_violations = P(t, "mem_violations", b, Dimension::Dimensionless, false, 1);
       }
       if (const Node* fsc = ch->get("fault_scaling")) {
         d.scaling_min_ratio = P(fsc, "min_ratio", "checks.fault_scaling", Dimension::Dimensionless, false, 1);
@@ -1139,6 +1295,7 @@ struct Typer {
           Q.units.push_back(std::move(u));
         }
     }
+    if (const Node* mm = root.get("mem")) parse_mem(*mm);
     if (const Node* gs = root.get("geobodies"))
       for (std::size_t k = 0; k < gs->seq.size(); ++k) {
         const Node& x = gs->seq[k];
@@ -1504,7 +1661,9 @@ struct Typer {
         d.stress.shmax_azimuth = P(rg, "shmax_azimuth", "stress.regime", Dimension::Angle, true, 1);
       }
       d.stress.tensor_gradient = P(sn, "tensor_gradient", "stress", Dimension::PressureGradient, false, 6);
-      d.stress.pore_pressure_gradient = P(sn, "pore_pressure_gradient", "stress", Dimension::PressureGradient, true, 1);
+      d.stress.from_mem = S(sn, "from_mem");
+      d.stress.from_mem_smoothing = P(sn, "from_mem_smoothing", "stress", Dimension::Length, false, 1);
+      d.stress.pore_pressure_gradient = P(sn, "pore_pressure_gradient", "stress", Dimension::PressureGradient, d.stress.from_mem.empty(), 1);
       d.stress.friction = P(sn, "friction", "stress", Dimension::Dimensionless, false, 1);
       d.stress.cohesion = P(sn, "cohesion", "stress", Dimension::Pressure, false, 1);
     }
@@ -1828,6 +1987,72 @@ struct Typer {
           if (std::none_of(Q.units.begin(), Q.units.end(), [&](const PressureUnitDesc& u) { return u.unit == cu.unit; }))
             c.err("pressure.units", "F41", "unit '" + cu.unit + "' has a compaction law but no permeability law");
       }
+    }
+    // Release 2026.5 (STX-TN-18, rule F51): the 1D mechanical earth model
+    if (d.mem.present) {
+      const auto& M = d.mem;
+      const int wi = [&] {
+        for (std::size_t k = 0; k < d.wells.size(); ++k)
+          if (d.wells[k].name == M.well) return static_cast<int>(k);
+        return -1;
+      }();
+      if (wi < 0) c.err("mem.well", "F51", "unknown well '" + M.well + "'");
+      else if (d.wells[static_cast<std::size_t>(wi)].logs.empty()) c.err("mem.well", "F51", "well '" + M.well + "' has no logs (wells[].logs)");
+      auto range = [&](const Param& p, const std::string& path, double lo, double hi, const std::string& what) {
+        if (p.present && !(p.si() >= lo && p.si() <= hi)) c.err(path, "F51", what);
+      };
+      range(M.water_density, "mem.water_density", 900, 1300, "water density from 0.9 to 1.3 g/cm3");
+      range(M.fill_density, "mem.overburden.fill_density", 1000, 3300, "fill density from 1.0 to 3.3 g/cm3");
+      range(M.air_gap, "mem.air_gap", -1e4, 1e4, "air gap within 10 km");
+      range(M.water_depth, "mem.water_depth", 0, 1.2e4, "water depth from 0 to 12 km");
+      range(M.water_table, "mem.water_table", 0, 1e4, "water table from 0 to 10 km below the ground");
+      if (M.water_depth.present && M.water_table.present) c.err("mem.water_table", "F51", "a water table is for wells on land; offshore give water_depth only");
+      range(M.pp_exponent, "mem.pore_pressure.exponent", 0.3, 6, "Eaton exponent from 0.3 to 6");
+      range(M.pp_gradient, "mem.pore_pressure.gradient", 5e3, 3e4, "pore pressure gradient from 5 to 30 kPa/m (0.22 to 1.33 psi/ft)");
+      range(M.poisson_factor, "mem.elastic.poisson_factor", 0.3, 2, "Poisson factor from 0.3 to 2");
+      range(M.biot, "mem.elastic.biot", 1e-3, 1, "Biot coefficient in (0, 1]");
+      range(M.friction, "mem.friction", 0.1, 1.5, "friction coefficient from 0.1 to 1.5");
+      range(M.breakout_width, "mem.wellbore.breakout_width", 0, kPi, "allowed breakout width from 0 to 180 deg");
+      range(M.tolerance, "mem.tolerance", 1, 1e9, "the tolerance must be positive");
+      range(M.strain_min, "mem.stress.tectonic_strain.min", -0.01, 0.01, "tectonic strains from -0.01 to 0.01");
+      range(M.strain_max, "mem.stress.tectonic_strain.max", -0.01, 0.01, "tectonic strains from -0.01 to 0.01");
+      if (M.interval.present && M.interval.values.size() == 2 && !(M.interval.si(0) < M.interval.si(1)))
+        c.err("mem.interval", "F51", "the interval's top must be above its base");
+      if (M.shear == "log" && M.c_shear.empty()) c.err("mem.curves.shear", "F51", "name the shear slowness curve, or write elastic.shear: castagna");
+      if (M.pp_method == "eaton_resistivity" && M.c_resistivity.empty())
+        c.err("mem.curves.resistivity", "F51", "Eaton from resistivity needs the resistivity curve");
+      if (M.shale_cutoff.present && M.c_gamma.empty()) c.err("mem.curves.gamma_ray", "F51", "a shale cutoff needs the gamma ray curve");
+      if (M.shale_cutoff.present && M.pp_method != "eaton_sonic" && M.pp_method != "eaton_resistivity" && M.pp_method != "bowers")
+        c.err("mem.pore_pressure.shale_cutoff", "F51", "a shale cutoff applies to Eaton and Bowers only");
+      if (M.fit_min && std::none_of(M.cal_shmin.begin(), M.cal_shmin.end(), [](const MemPointDesc& p) { return p.kind != "FIT"; }))
+        c.err("mem.stress.fit", "F51", "fitting strain_min needs a Shmin measurement (LOT, XLOT, minifrac or DFIT) in calibration.shmin");
+      if (M.fit_max && M.cal_shmax.empty()) c.err("mem.stress.fit", "F51", "fitting strain_max needs an SHmax estimate in calibration.shmax");
+      if (!M.static_young.present())
+        for (auto& u : M.units)
+          if (!u.static_young.present()) { c.err("mem.elastic.static_young", "F51", "give elastic.static_young, or static_young for every unit in mem.units"); break; }
+      auto kinds = [&](const std::string& path, const std::string& k, std::initializer_list<const char*> ok) {
+        for (const char* x : ok)
+          if (k == x) return;
+        std::string list;
+        for (const char* x : ok) list += std::string(list.empty() ? "" : ", ") + x;
+        c.err(path, "F51", "kind '" + k + "' is not one of " + list);
+      };
+      for (std::size_t k = 0; k < M.cal_pp.size(); ++k) kinds("mem.calibration.pore_pressure[" + std::to_string(k) + "].kind", M.cal_pp[k].kind, {"RFT", "MDT", "DST", "other"});
+      for (std::size_t k = 0; k < M.cal_shmin.size(); ++k)
+        kinds("mem.calibration.shmin[" + std::to_string(k) + "].kind", M.cal_shmin[k].kind, {"LOT", "XLOT", "minifrac", "DFIT", "FIT"});
+      for (std::size_t k = 0; k < M.cal_shmax.size(); ++k) kinds("mem.calibration.shmax[" + std::to_string(k) + "].kind", M.cal_shmax[k].kind, {"estimate"});
+      for (std::size_t k = 0; k < M.events.size(); ++k)
+        kinds("mem.calibration.events[" + std::to_string(k) + "].kind", M.events[k].kind, {"breakout", "ditf", "kick", "loss", "tight_hole"});
+      for (auto* v : {&M.events, &M.mud_weights})
+        for (std::size_t k = 0; k < v->size(); ++k) {
+          const auto& x = (*v)[k];
+          if (x.top.present && x.base.present && !(x.top.si() < x.base.si()))
+            c.err(std::string("mem.calibration.") + (v == &M.events ? "events[" : "mud_weight[") + std::to_string(k) + "]", "F51", "top must be above base");
+        }
+      for (std::size_t k = 0; k < M.mud_weights.size(); ++k)
+        range(M.mud_weights[k].value, "mem.calibration.mud_weight[" + std::to_string(k) + "].value", 700, 2600, "mud density from 0.7 to 2.6 g/cm3");
+      for (std::size_t k = 0; k < M.units.size(); ++k)
+        if (d.unit_index(M.units[k].unit) < 0) c.err("mem.units[" + std::to_string(k) + "].unit", "F51", "unknown unit '" + M.units[k].unit + "'");
     }
     // Stage 4B: geobodies (rule F39)
     {
@@ -2224,8 +2449,20 @@ struct Typer {
     }
     if (d.stress.present) {
       const auto& st2 = d.stress;
-      if (st2.regime() == st2.tensor_gradient.present)
+      if (!st2.from_mem.empty()) {
+        // release 2026.5 (rule F52): the stress field from the 1D MEM
+        if (!d.mem.present) c.err("stress.from_mem", "F52", "from_mem needs a mem block (STX-TN-18)");
+        if (st2.regime() || st2.tensor_gradient.present)
+          c.err("stress.from_mem", "F52", "from_mem replaces stress.regime and stress.tensor_gradient; give one way");
+        if (st2.pore_pressure_gradient.present)
+          c.err("stress.pore_pressure_gradient", "F52", "with from_mem the pore pressure comes from the MEM; give no gradient");
+        if (d.mechanics.present && !d.mechanics.units.empty())
+          c.err("stress.from_mem", "F52", "from_mem and mechanics.units would both set the horizontal stresses; give one");
+        if (st2.from_mem_smoothing.present && !(st2.from_mem_smoothing.si() > 0))
+          c.err("stress.from_mem_smoothing", "F52", "the smoothing length must be positive");
+      } else if (st2.regime() == st2.tensor_gradient.present) {
         c.err("stress", "F28", "give the stress as a regime or as a tensor gradient, one of the two");
+      }
       for (auto [p, nm] : {std::pair{&st2.sv_gradient, "regime.sv_gradient"}, {&st2.shmax_ratio, "regime.shmax_ratio"},
                            {&st2.shmin_ratio, "regime.shmin_ratio"}, {&st2.pore_pressure_gradient, "pore_pressure_gradient"},
                            {&st2.friction, "friction"}})
@@ -3360,6 +3597,10 @@ ValidationReport validate_description_text(std::string_view text, const std::fil
   for (auto& in : d.inputs) {
     std::filesystem::path p(in.path);
     in.resolved = p.is_absolute() ? p : base_dir / p;
+  }
+  if (!d.mem.reference_file.empty()) {
+    std::filesystem::path p(d.mem.reference_file);
+    d.mem.reference_resolved = p.is_absolute() ? p : base_dir / p;
   }
   // stage 4C: well files relative to the description; survey files read here (CSV with units)
   for (std::size_t k = 0; k < d.wells.size(); ++k) {

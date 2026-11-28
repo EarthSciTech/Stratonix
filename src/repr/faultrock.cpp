@@ -31,6 +31,31 @@ int unit_at(const std::vector<double>& b, double d) {
 }  // namespace
 
 void stress_at(const StressInput& s, int unit, double z, double S6[6], double& pp) {
+  if (!s.prof_z.empty()) {
+    // release 2026.5: the 1D MEM's profile, linear between samples; zero at and above the first
+    // sample's surface value is the MEM's own (its profile starts at the surface)
+    const auto& Z = s.prof_z;
+    double v[4];
+    const std::vector<double>* cols[4] = {&s.prof_sv, &s.prof_sh, &s.prof_sH, &s.prof_pp};
+    if (z <= Z.front()) {
+      for (int k = 0; k < 4; ++k) v[k] = (*cols[k])[0];
+    } else if (z >= Z.back()) {
+      for (int k = 0; k < 4; ++k) v[k] = cols[k]->back() + s.prof_deep[k] * (z - Z.back());
+    } else {
+      const auto it = std::upper_bound(Z.begin(), Z.end(), z);
+      const std::size_t i = static_cast<std::size_t>(it - Z.begin());
+      const double t = (z - Z[i - 1]) / std::max(1e-12, Z[i] - Z[i - 1]);
+      for (int k = 0; k < 4; ++k) v[k] = (*cols[k])[i - 1] + t * ((*cols[k])[i] - (*cols[k])[i - 1]);
+    }
+    const double sn = std::sin(s.azimuth), cs = std::cos(s.azimuth);  // SHmax along (sin, cos)
+    S6[0] = v[2] * sn * sn + v[1] * cs * cs;
+    S6[1] = v[2] * cs * cs + v[1] * sn * sn;
+    S6[2] = v[0];
+    S6[3] = (v[2] - v[1]) * sn * cs;
+    S6[4] = S6[5] = 0;
+    pp = v[3];
+    return;
+  }
   for (int k = 0; k < 6; ++k) S6[k] = s.g[k] * z;
   pp = s.pp * z;
   if (!s.lateral || unit < 0 || static_cast<std::size_t>(unit) >= s.unit_mech.size()) return;

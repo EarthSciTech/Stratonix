@@ -4,7 +4,16 @@ Stratonix is a general 2D/3D geomodelling toolkit written in C++. It builds stru
 (horizons and fault planes) from a parametric design, checks them, and exports them in formats
 other software can load, Petrel first.
 
-Release 2026.4 (version 4) adds:
+Release 2026.5 opens version 5 with a one-dimensional mechanical earth model (1D MEM) along a
+well, from its logs: overburden, pore pressure (hydrostatic, Eaton, Bowers), static elastic
+properties, rock strength per unit, poroelastic horizontal stresses with tectonic strains fitted
+to leak-off, minifrac and DFIT tests, and the mud-weight window of the inclined hole (Mohr-Coulomb
+or Mogi-Coulomb collapse, tensile breakdown, kick and losses), checked against the calibration
+data and the drilling record (checks C41 to C43). The MEM's stress profile can drive the 3D stress
+field, so the faults' slip and dilation tendencies rest on a calibrated well. Two examples: a
+synthetic well with known answers and Utah FORGE well 58-32 from public data.
+
+Release 2026.4 (version 4) added:
 
 - a geological engine: discrete implicit fields with free horizon values, fold frames, fault
   displacement fields, Bayesian conditioning with posterior ensembles, geological-time
@@ -19,9 +28,9 @@ Release 2026.4 (version 4) adds:
   grids that follow fault traces, total-effect sensitivity, caching, and Python bindings
   (a wheel for Windows and Linux attached to each release).
 
-Maintenance release 2026.4.1 makes builds with many faults several times faster (fault surfaces
-computed once per build and shared), cuts the memory a grid needs to about 150 bytes per cell,
-and fixes the Python bindings when NumPy is loaded first.
+Maintenance release 2026.4.1 made builds with many faults several times faster (fault surfaces
+computed once per build and shared), cut the memory a grid needs to about 150 bytes per cell,
+and fixed the Python bindings when NumPy is loaded first.
 
 Release 2026.3 (version 3) added:
 

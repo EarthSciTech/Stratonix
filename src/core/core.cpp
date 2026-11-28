@@ -98,6 +98,11 @@ std::optional<UnitDef> find_unit(std::string_view name) {
       {"ft/s", Dimension::Velocity, 0.3048},  {"1/s", Dimension::VelocityGradient, 1.0},
       {"s", Dimension::TravelTime, 1.0},      {"ms", Dimension::TravelTime, 1.0e-3},
       {"Pa.s", Dimension::Viscosity, 1.0},    {"mPa.s", Dimension::Viscosity, 1.0e-3}, {"cP", Dimension::Viscosity, 1.0e-3},
+      // release 2026.5 (STX-TN-18): mud weights, slowness, resistivity, gamma ray and inches
+      {"sg", Dimension::Density, 1000.0},     {"ppg", Dimension::Density, 119.826427316},
+      {"us/ft", Dimension::Slowness, 1.0e-6 / 0.3048}, {"us/m", Dimension::Slowness, 1.0e-6}, {"s/m", Dimension::Slowness, 1.0},
+      {"ohm.m", Dimension::Resistivity, 1.0},  {"API", Dimension::Dimensionless, 1.0},
+      {"in", Dimension::Length, 0.0254},
   };
   for (auto& u : table)
     if (u.name == name) return u;
@@ -127,6 +132,8 @@ const char* dimension_name(Dimension d) {
     case Dimension::Velocity: return "velocity";
     case Dimension::VelocityGradient: return "velocity gradient";
     case Dimension::TravelTime: return "travel time";
+    case Dimension::Slowness: return "slowness";
+    case Dimension::Resistivity: return "resistivity";
     default: return "any";
   }
 }

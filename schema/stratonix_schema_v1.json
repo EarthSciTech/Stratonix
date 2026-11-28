@@ -1411,6 +1411,9 @@
             "watertight": {
               "$ref": "#/$defs/param",
               "description": "Stage 4A (C27): largest distance from a horizon edge to the fault, horizon or boundary that ends it (default half the surface grid spacing)."
+            },
+            "mem_violations": {
+              "$ref": "#/$defs/param"
             }
           }
         },
@@ -2825,6 +2828,16 @@
         },
         "cohesion": {
           "$ref": "#/$defs/param"
+        },
+        "from_mem": {
+          "type": "string",
+          "enum": [
+            "profile",
+            "gradients"
+          ]
+        },
+        "from_mem_smoothing": {
+          "$ref": "#/$defs/param"
         }
       }
     },
@@ -3974,6 +3987,604 @@
         },
         "sample_spacing": {
           "$ref": "#/$defs/param"
+        }
+      }
+    },
+    "mem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "well",
+        "curves",
+        "air_gap",
+        "water_density",
+        "overburden",
+        "pore_pressure",
+        "stress"
+      ],
+      "properties": {
+        "well": {
+          "type": "string"
+        },
+        "interval": {
+          "$ref": "#/$defs/param"
+        },
+        "curves": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "density",
+            "compressional"
+          ],
+          "properties": {
+            "density": {
+              "type": "string"
+            },
+            "compressional": {
+              "type": "string"
+            },
+            "shear": {
+              "type": "string"
+            },
+            "resistivity": {
+              "type": "string"
+            },
+            "gamma_ray": {
+              "type": "string"
+            },
+            "caliper": {
+              "type": "string"
+            }
+          }
+        },
+        "air_gap": {
+          "$ref": "#/$defs/param"
+        },
+        "water_depth": {
+          "$ref": "#/$defs/param"
+        },
+        "water_table": {
+          "$ref": "#/$defs/param"
+        },
+        "water_density": {
+          "$ref": "#/$defs/param"
+        },
+        "overburden": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fill_density"
+          ],
+          "properties": {
+            "fill_density": {
+              "$ref": "#/$defs/param"
+            },
+            "gaps": {
+              "type": "string",
+              "enum": [
+                "interpolate",
+                "gardner"
+              ]
+            },
+            "ignore_above": {
+              "$ref": "#/$defs/param"
+            }
+          }
+        },
+        "pore_pressure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method"
+          ],
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "hydrostatic",
+                "gradient",
+                "eaton_sonic",
+                "eaton_resistivity",
+                "bowers"
+              ]
+            },
+            "gradient": {
+              "$ref": "#/$defs/param"
+            },
+            "exponent": {
+              "$ref": "#/$defs/param"
+            },
+            "normal_trend": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "surface": {
+                  "$ref": "#/$defs/param"
+                },
+                "matrix": {
+                  "$ref": "#/$defs/param"
+                },
+                "decay": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "shale_cutoff": {
+              "$ref": "#/$defs/param"
+            },
+            "bowers": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "a",
+                "b",
+                "v0"
+              ],
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/param"
+                },
+                "b": {
+                  "$ref": "#/$defs/param"
+                },
+                "v0": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            }
+          }
+        },
+        "elastic": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shear": {
+              "type": "string",
+              "enum": [
+                "log",
+                "castagna"
+              ]
+            },
+            "static_young": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "method"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "linear",
+                    "eissa_kazi",
+                    "dynamic"
+                  ]
+                },
+                "value": {
+                  "$ref": "#/$defs/param"
+                },
+                "a": {
+                  "$ref": "#/$defs/param"
+                },
+                "b": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "poisson_factor": {
+              "$ref": "#/$defs/param"
+            },
+            "biot": {
+              "$ref": "#/$defs/param"
+            }
+          }
+        },
+        "strength": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ucs": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "method"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "mcnally",
+                    "horsrud",
+                    "militzer_stoll",
+                    "bradford",
+                    "linear_young",
+                    "constant"
+                  ]
+                },
+                "value": {
+                  "$ref": "#/$defs/param"
+                },
+                "a": {
+                  "$ref": "#/$defs/param"
+                },
+                "b": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "friction_angle": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "method"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "lal",
+                    "constant"
+                  ]
+                },
+                "value": {
+                  "$ref": "#/$defs/param"
+                },
+                "a": {
+                  "$ref": "#/$defs/param"
+                },
+                "b": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "tensile": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "method"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "ratio",
+                    "constant"
+                  ]
+                },
+                "value": {
+                  "$ref": "#/$defs/param"
+                },
+                "a": {
+                  "$ref": "#/$defs/param"
+                },
+                "b": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            }
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "unit"
+            ],
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "ucs": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "method"
+                ],
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "mcnally",
+                      "horsrud",
+                      "militzer_stoll",
+                      "bradford",
+                      "linear_young",
+                      "constant"
+                    ]
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "a": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
+              },
+              "friction_angle": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "method"
+                ],
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "lal",
+                      "constant"
+                    ]
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "a": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
+              },
+              "tensile": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "method"
+                ],
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "ratio",
+                      "constant"
+                    ]
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "a": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
+              },
+              "static_young": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "method"
+                ],
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "linear",
+                      "eissa_kazi",
+                      "dynamic"
+                    ]
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "a": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
+              },
+              "poisson_factor": {
+                "$ref": "#/$defs/param"
+              },
+              "biot": {
+                "$ref": "#/$defs/param"
+              }
+            }
+          }
+        },
+        "stress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "shmax_azimuth"
+          ],
+          "properties": {
+            "shmax_azimuth": {
+              "$ref": "#/$defs/param"
+            },
+            "tectonic_strain": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min": {
+                  "$ref": "#/$defs/param"
+                },
+                "max": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "fit": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "strain_min",
+                  "strain_max"
+                ]
+              }
+            }
+          }
+        },
+        "friction": {
+          "$ref": "#/$defs/param"
+        },
+        "calibration": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pore_pressure": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "depth",
+                  "value",
+                  "kind"
+                ],
+                "properties": {
+                  "depth": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "shmin": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "depth",
+                  "value",
+                  "kind"
+                ],
+                "properties": {
+                  "depth": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "shmax": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "depth",
+                  "value",
+                  "kind"
+                ],
+                "properties": {
+                  "depth": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "top",
+                  "base"
+                ],
+                "properties": {
+                  "top": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "base": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "mud_weight": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "top",
+                  "base"
+                ],
+                "properties": {
+                  "top": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "base": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tolerance": {
+          "$ref": "#/$defs/param"
+        },
+        "wellbore": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "criterion": {
+              "type": "string",
+              "enum": [
+                "mohr_coulomb",
+                "mogi_coulomb"
+              ]
+            },
+            "breakout_width": {
+              "$ref": "#/$defs/param"
+            },
+            "polar_depth": {
+              "$ref": "#/$defs/param"
+            }
+          }
+        },
+        "reference": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file"
+          ],
+          "properties": {
+            "file": {
+              "type": "string"
+            }
+          }
         }
       }
     }

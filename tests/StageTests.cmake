@@ -127,12 +127,15 @@ if(Python3_Interpreter_FOUND AND NOT STRATONIX_SANITIZE AND (CMAKE_BUILD_TYPE ST
   add_test(NAME ensemble_total_effects COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_total_effects.py ${STX_TEST_TMP}/cli_ensemble_sensitivity)
   set_tests_properties(ensemble_total_effects PROPERTIES DEPENDS cli_ensemble_sensitivity)
 endif()
+# Release 2026.5 (STX-TN-18 section 15): the 1D mechanical earth model.
+stx_test(test_v5_mem stratonix_package)
+set_tests_properties(test_v5_mem PROPERTIES TIMEOUT 1800)
 # The example builds with every check passing (exit code 0).
 add_test(NAME cli_build_example COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:stratonix>
          -DDESC=${PROJECT_SOURCE_DIR}/examples/synthetic_fold_two_faults.yaml -DOUT=${STX_TEST_TMP}/cli_build_example
          -P ${CMAKE_CURRENT_SOURCE_DIR}/RunBuild.cmake)
 # The worked examples of the user guide build with every check passing.
-foreach(ex one_fault dome_blind_fault implicit_from_samples layered_faults_sheet listric_rollover fault_system_relay_splay thrust_repeated_section strike_slip_offset oblique_fault trishear_fold fault_bend_fold detachment_folds unconformity_onlap_pinchout growth_fault prograding_wedge salt_pillow_withdrawal salt_diapir_crestal_faults compaction_drape rift_inversion_history implicit_unconformity_from_samples implicit_relay_splay_from_samples implicit_detachment_folds_from_samples implicit_faults_series_from_data hybrid_fault_fold_conditioning fault_system_uncertainty salt_sheet_drape saucer_sill_forced_fold injectite_complex negative_flower thrust_duplex breached_relay growth_fault_decay polygonal_faults tangential_clinoforms channels_and_lobes restoration_and_backstripping basin_heat_pressure_fractures wells_logs_ages time_depth_conversion geostat_properties fault_following_grid)
+foreach(ex one_fault dome_blind_fault implicit_from_samples layered_faults_sheet listric_rollover fault_system_relay_splay thrust_repeated_section strike_slip_offset oblique_fault trishear_fold fault_bend_fold detachment_folds unconformity_onlap_pinchout growth_fault prograding_wedge salt_pillow_withdrawal salt_diapir_crestal_faults compaction_drape rift_inversion_history implicit_unconformity_from_samples implicit_relay_splay_from_samples implicit_detachment_folds_from_samples implicit_faults_series_from_data hybrid_fault_fold_conditioning fault_system_uncertainty salt_sheet_drape saucer_sill_forced_fold injectite_complex negative_flower thrust_duplex breached_relay growth_fault_decay polygonal_faults tangential_clinoforms channels_and_lobes restoration_and_backstripping basin_heat_pressure_fractures wells_logs_ages time_depth_conversion geostat_properties fault_following_grid mem_synthetic forge_58-32_mem)
   add_test(NAME cli_build_${ex} COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:stratonix>
            -DDESC=${PROJECT_SOURCE_DIR}/examples/${ex}.yaml -DOUT=${STX_TEST_TMP}/cli_build_${ex}
            -P ${CMAKE_CURRENT_SOURCE_DIR}/RunBuild.cmake)

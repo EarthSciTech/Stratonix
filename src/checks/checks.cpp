@@ -1523,6 +1523,69 @@ class C35 final : public Check {
   }
 };
 
+/// C41 MEM physical consistency, C42 MEM calibration and C43 the mud-weight window against
+/// drilling (release 2026.5, STX-TN-18 section 14).
+class C41 final : public Check {
+  std::vector<CheckResult> run(CheckContext& c) const override {
+    std::vector<CheckResult> out;
+    const auto* mr = c.mem;
+    if (!mr) return out;
+    {
+      auto r = base(c, "C41", "MEM physical consistency", mr->well);
+      r.unit = "fraction";
+      r.value = mr->samples ? static_cast<double>(mr->violating) / static_cast<double>(mr->samples) : 0.0;
+      r.tolerance = mr->allowed;
+      r.tolerance_source = mr->allowed_source;
+      r.passed = mr->samples > 0 && r.value <= r.tolerance;
+      std::string det = std::to_string(mr->violating) + " of " + std::to_string(mr->samples) + " samples with stresses outside a bound";
+      if (!mr->samples) det = "no sample has all of Sv, Pp, Shmin and SHmax (see mem/mem_report.txt)";
+      for (auto& b : mr->bounds)
+        if (b.count) det += "; " + b.what + ": " + std::to_string(b.count);
+      r.detail = det;
+      out.push_back(r);
+    }
+    if (!mr->points.empty()) {
+      auto r = base(c, "C42", "MEM calibration", mr->well);
+      std::size_t bad = 0;
+      double worst = 0;
+      std::string det;
+      for (auto& p : mr->points) {
+        bad += p.passed ? 0 : 1;
+        if (!p.lower_bound && std::isfinite(p.computed)) worst = std::max(worst, std::fabs(p.computed - p.measured) / std::max(1.0, p.tolerance));
+        det += std::string(det.empty() ? "" : "; ") + p.quantity + " " + p.kind + " at " + fmt_fixed(p.md, 0) + " m: measured " + fmt_fixed(p.measured / 1e6, 2) +
+               " MPa, MEM " + (std::isfinite(p.computed) ? fmt_fixed(p.computed / 1e6, 2) : std::string("missing")) + (p.lower_bound ? " (breakdown >= FIT)" : "") +
+               (p.passed ? "" : " (outside)");
+      }
+      r.unit = "points outside";
+      r.value = static_cast<double>(bad);
+      r.tolerance = 0;
+      r.tolerance_source = mr->tolerance_source;
+      r.passed = bad == 0;
+      r.detail = det + "; largest misfit " + fmt_fixed(worst, 2) + " tolerances";
+      out.push_back(r);
+    }
+    {
+      auto r = base(c, "C43", "mud-weight window against drilling", mr->well);
+      std::size_t bad = 0;
+      std::string det;
+      for (auto& f : mr->findings) {
+        bad += f.consistent ? 0 : 1;
+        if (!f.consistent || mr->findings.size() <= 4) det += std::string(det.empty() ? "" : "; ") + f.what;
+      }
+      r.unit = "inconsistencies";
+      r.value = static_cast<double>(bad);
+      r.tolerance = 0;
+      r.tolerance_source = "Stratonix rule: drilled mud weights and recorded events agree with the window (STX-TN-18 section 9)";
+      r.passed = bad == 0;
+      if (!mr->drilling) det = "no drilling data";
+      else if (det.empty()) det = mr->findings.empty() ? "the drilled mud weights lie inside the window; no event recorded" : std::to_string(mr->findings.size()) + " findings, all consistent";
+      r.detail = det;
+      out.push_back(r);
+    }
+    return out;
+  }
+};
+
 /// C39 property conditioning and C40 reproduced statistics (STX-TN-17 section 8).
 class C39 final : public Check {
   std::vector<CheckResult> run(CheckContext& c) const override {
@@ -1714,6 +1777,8 @@ STRATONIX_REGISTER(check_c35, registry::Kind::Check, "C35_well_data", "1.0.0", "
                    [] { return std::make_unique<C35>(); })
 STRATONIX_REGISTER(check_c36, registry::Kind::Check, "C36_time_depth", "1.0.0", "Time-depth ties: well tops after depth conversion within the tolerance",
                    [] { return std::make_unique<C36>(); })
+STRATONIX_REGISTER(check_c41, registry::Kind::Check, "C41_mem", "1.0.0", "1D MEM: physical consistency (C41), calibration (C42) and the mud-weight window against drilling (C43)",
+                   [] { return std::make_unique<C41>(); })
 STRATONIX_REGISTER(check_c39, registry::Kind::Check, "C39_geostatistics", "1.0.0", "Geostatistical properties: conditioning at the well cells (C39) and reproduced statistics (C40)",
                    [] { return std::make_unique<C39>(); })
 STRATONIX_REGISTER(check_c31, registry::Kind::Check, "C31_restoration", "1.0.0", "Restoration strain and bed length within their limits",
@@ -1949,6 +2014,32 @@ repr::StressInput stress_input(const desc::Description& d) {
   repr::StressInput s;
   const auto& st = d.stress;
   if (!st.present) return s;
+  if (!st.from_mem.empty()) {
+    // release 2026.5 (STX-TN-18 section 10): the stress field from the 1D MEM, once the build has
+    // computed its profile; until then (or when it could not be computed) the field is missing
+    const auto& mp = st.mem_profile;
+    if (!mp.computed) return s;
+    s.present = true;
+    s.azimuth = mp.shmax_azimuth;
+    if (mp.gradients) {
+      const double sv = mp.g[0], sh = mp.g[1], sH = mp.g[2], sn = std::sin(mp.shmax_azimuth), cs = std::cos(mp.shmax_azimuth);
+      s.g[0] = sH * sn * sn + sh * cs * cs;
+      s.g[1] = sH * cs * cs + sh * sn * sn;
+      s.g[2] = sv;
+      s.g[3] = (sH - sh) * sn * cs;
+      s.pp = mp.g[3];
+    } else {
+      s.prof_z = mp.depth;
+      s.prof_sv = mp.sv;
+      s.prof_sh = mp.sh;
+      s.prof_sH = mp.sH;
+      s.prof_pp = mp.pp;
+      for (int k = 0; k < 4; ++k) s.prof_deep[k] = mp.deep_g[k];
+    }
+    if (st.friction.present) s.friction = st.friction.si();
+    if (st.cohesion.present) s.cohesion = st.cohesion.si();
+    return s;
+  }
   if (st.tensor_gradient.present && st.tensor_gradient.values.size() == 6) {
     for (std::size_t k = 0; k < 6; ++k) s.g[k] = st.tensor_gradient.si(k);
     s.present = true;

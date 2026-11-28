@@ -94,6 +94,37 @@ struct WellPanel {
   std::vector<Interval> units;                      ///< model units along the well
 };
 Figure well_log_figure(const FigureContext& c, const WellPanel& p);
+/// Release 2026.5 (STX-TN-18 section 11): the 1D MEM along a well - tracks of curves by MD with
+/// the calibration points and a reference profile, and the mud-weight window.
+struct MemPanel {
+  std::string well, note;
+  std::vector<double> md, tvd;                      ///< per sample (m)
+  struct Curve { std::string name; std::vector<double> v; int color = 0; bool dashed = false; };
+  struct Track { std::string title, unit; std::vector<Curve> curves; bool log = false; };
+  std::vector<Track> tracks;                        ///< drawn left to right before the window track
+  struct Marker { std::string label; int track = 0; double md = 0, value = 0; int color = 0; bool lower_bound = false; };
+  std::vector<Marker> markers;                      ///< calibration points (track index, value in the track's unit)
+  /// window (EMW, g/cm3) per sample: NaN where missing
+  std::vector<double> kick, collapse, loss, breakdown;
+  struct MudWeight { double top = 0, base = 0, value = 0; };  ///< MD (m), g/cm3
+  std::vector<MudWeight> mud;
+  struct Event { std::string kind; double top = 0, base = 0; };
+  std::vector<Event> events;
+  std::vector<WellPanel::Interval> units;           ///< model units by MD
+};
+Figure mem_figure(const FigureContext& c, const MemPanel& p);
+/// EMW against TVD coloured by zone (kick, breakout, stable, losses, breakdown) with the drilled
+/// mud weight and the recorded events.
+Figure mud_window_figure(const FigureContext& c, const MemPanel& p);
+/// Collapse and breakdown EMW against the hole's inclination and azimuth at one depth, on
+/// lower-hemisphere equal-area projections.
+struct PolarPanel {
+  std::string well, criterion;
+  double md = 0, tvd = 0, shmax_azimuth = 0;        ///< m; rad
+  std::vector<double> inclination, azimuth;         ///< deg (rows, columns)
+  std::vector<double> collapse, breakdown;          ///< EMW g/cm3, [row * ncol + col]
+};
+Figure stability_polar_figure(const FigureContext& c, const PolarPanel& p);
 /// Wells side by side by TVD below the model datum with the correlation lines, each labelled with
 /// the age and rule (or the tops) it rests on.
 struct CorrelationPanel {

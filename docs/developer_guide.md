@@ -1,7 +1,7 @@
 ---
 title: Stratonix developer guide
 doc_id: STX-DG
-version: 4.1
+version: 5.0
 date: 2026-11-28
 ---
 
@@ -231,6 +231,27 @@ maps a unit's cells to (u, v, w) and back. Rules for code that produces simulate
 - neighbours are sorted by (scaled distance, node index); no unordered container is iterated;
 - `test_v4_scale` S7 compares a realisation's checksum with the value from the Linux build, so CI
   on Windows is the cross-platform test.
+
+### One-dimensional mechanical earth model (2026.5)
+
+The MEM (STX-TN-18) is in two layers, like the well data of 4C:
+
+- `engines/mem.hpp` (layer 3): plain-value functions in SI units - overburden, Eaton, Bowers,
+  Gardner, dynamic moduli, the strength correlations, the poroelastic stresses, the strain fit,
+  and the borehole wall (`borehole_stresses`, `wall_principal`, `failed_width`,
+  `collapse_pressure`, `breakdown_pressure`). Test each new method against its published formula or
+  a closed form in `test_v5_mem`.
+- `package/mem.hpp` (layer 6): `mem_build(d, m)` reads the logs with the 4C readers, runs the
+  methods per sample, fits the strains, fills `CheckContext::MemResults` (C41 to C43), the panels
+  and the files, and returns the stress profile.
+
+The link to the 3D stress field runs through the description: `run_build` stores the profile in
+`d.stress.mem_profile` (`desc::MemProfileData`, plain vectors) right after the model is built, and
+`stress_input(d)` turns it into `repr::StressInput` (`prof_*` arrays, or gradients). Every
+consumer of the stress field (figures, exports, key numbers, checks) therefore sees the MEM
+without knowing about it. A new pore-pressure or strength method adds its name to the schema's
+enum, its parameters to `MemDesc` and the parser, its rule to F51, its formula to
+`engines/mem.cpp` and its line to the report.
 
 ### Python (2026.4)
 

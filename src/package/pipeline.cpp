@@ -1,5 +1,6 @@
 // Pipeline shared by the command line and the C API.
 #include "stratonix/package/pipeline.hpp"
+#include "stratonix/package/mem.hpp"
 #include "stratonix/package/welldata.hpp"
 #include "stratonix/package/geostat_props.hpp"
 #include "stratonix/io/maps.hpp"
@@ -538,12 +539,14 @@ std::vector<std::pair<std::string, std::string>> fault_rock_rows(const desc::Des
   }
   if (d.stress.present) {
     const auto& st = d.stress;
-    if (st.regime())
+    if (!st.from_mem.empty())
+      k.push_back({"Stress: from the 1D MEM (" + st.from_mem + ")", st.mem_profile.computed ? st.mem_profile.note : "missing: the MEM's profile could not be computed"});
+    else if (st.regime())
       k.push_back({"Stress: regime", "Sv " + lab(st.sv_gradient) + "; SHmax/Sv " + lab(st.shmax_ratio) + "; Shmin/Sv " + lab(st.shmin_ratio) +
                                          "; SHmax azimuth " + lab(st.shmax_azimuth)});
     else
       k.push_back({"Stress: tensor gradient (xx, yy, zz, xy, xz, yz; east, north, up)", lab(st.tensor_gradient)});
-    k.push_back({"Stress: pore pressure gradient", lab(st.pore_pressure_gradient)});
+    if (st.from_mem.empty()) k.push_back({"Stress: pore pressure gradient", lab(st.pore_pressure_gradient)});
     k.push_back({"Stress: friction", lab(st.friction)});
     k.push_back({"Stress: cohesion", st.cohesion.present ? lab(st.cohesion) : "0 (not given)"});
   }
@@ -927,6 +930,9 @@ BuildOutcome run_build(const std::filesystem::path& description, const std::file
   auto d = desc::load_description(description);
   ensure_new_output_dir(out_dir);
   BuildOutcome o = build_only(d, opt);
+  // release 2026.5 (STX-TN-18): the 1D MEM; its stress profile drives stress.from_mem
+  MemBuild mb = mem_build(d, *o.model);
+  if (mb.present && !d.stress.from_mem.empty()) d.stress.mem_profile = mb.profile;
   write_file(out_dir / "model_summary.txt", summary_text(d, *o.model, o.log));
   if (auto mc = data_misfit_csv(*o.model); !mc.empty()) write_file(out_dir / "data_misfit.csv", mc);
   // stage 3A: fitted parameters and the data that control them (STX-TN-11 section 6)
@@ -1342,6 +1348,11 @@ BuildOutcome run_build(const std::filesystem::path& description, const std::file
     write_file(out_dir / "well_data_report.txt", wdb.report);
     for (auto& [name, text] : wdb.csv) write_file(out_dir / name, text);
   }
+  // release 2026.5 (STX-TN-18): the 1D MEM's files and check inputs (C41 to C43)
+  if (mb.present) {
+    ctx.mem = &mb.results;
+    for (auto& [name, text] : mb.files) write_file(out_dir / name, text);
+  }
   // stage 4D (STX-TN-17 section 1): geostatistical properties, conditioned to the upscaled logs
   GeostatBuild gsb;
   CheckContext::GeostatResults gsr;
@@ -1466,6 +1477,23 @@ BuildOutcome run_build(const std::filesystem::path& description, const std::file
         fig::write_figure(fig::correlation_figure(c, wdb.corr), out_dir / "figures", fig::figure_basename(c, "well_correlation", "wells"),
                           c.model_name + " - well correlation", "Wells side by side with the correlation lines and what each rests on.",
                           "Correlation by age where the horizon is dated and the wells have age data, else by tops, else by the model.");
+    }
+    if (opt.figures && mb.present) {
+      // release 2026.5: the 1D MEM, the mud-weight window and the stability against orientation
+      auto c = figure_context(d, *o.model, keys);
+      fig::write_figure(fig::mem_figure(c, mb.panel), out_dir / "figures", fig::figure_basename(c, "mem", mb.well),
+                        c.model_name + " - 1D mechanical earth model of " + mb.well,
+                        "Logs, elastic properties, strength, pressures and stresses along " + mb.well + " with the calibration points and the mud-weight window.",
+                        "Methods and calibration in mem/mem_report.txt (STX-TN-18).");
+      fig::write_figure(fig::mud_window_figure(c, mb.panel), out_dir / "figures", fig::figure_basename(c, "mud_weight_window", mb.well),
+                        c.model_name + " - mud-weight window of " + mb.well,
+                        "Equivalent mud weight against TVD: kick, breakout, stable, losses and breakdown, with the drilled mud weight and recorded events.",
+                        "EMW referred to the well's datum; see mem/mem_report.txt.");
+      if (mb.polar)
+        fig::write_figure(fig::stability_polar_figure(c, mb.polar_panel), out_dir / "figures", fig::figure_basename(c, "stability_polar", mb.well),
+                          c.model_name + " - wellbore stability against hole orientation",
+                          "Collapse and breakdown EMW for every inclination and azimuth at one depth of " + mb.well + ".",
+                          "Lower-hemisphere equal-area projections; see mem/mem_report.txt.");
     }
     if (opt.figures && gsb.present) {
       // stage 4D: variograms per property and direction, histograms against the wells

@@ -140,6 +140,23 @@ class CheckContext {
     std::size_t cells = 0, fallback = 0;
   };
   const GeostatResults* geostat = nullptr;
+  /// Release 2026.5 (STX-TN-18 section 14): the 1D MEM - physical consistency (C41), calibration
+  /// (C42) and the mud-weight window against drilling (C43), set by the pipeline.
+  struct MemResults {
+    std::string well;
+    std::size_t samples = 0, violating = 0;  ///< samples with stresses; samples outside any bound
+    struct Bound { std::string what; std::size_t count = 0; };
+    std::vector<Bound> bounds;
+    double allowed = 0.02;                    ///< fraction of samples allowed outside the bounds
+    std::string allowed_source;
+    struct Point { std::string quantity, kind; double md = 0, measured = 0, computed = 0, tolerance = 0; bool lower_bound = false, passed = false; };
+    std::vector<Point> points;
+    std::string tolerance_source;
+    bool drilling = false;                    ///< mud weights or events given
+    struct Finding { std::string what; bool consistent = true; };
+    std::vector<Finding> findings;
+  };
+  const MemResults* mem = nullptr;
   /// Stage 4A: the contact graph (C26, topology.json), computed once at topology_spacing().
   const ContactGraph& contact_graph();
   /// outputs.voxel_spacing (x) when given, else max(surface spacing, largest extent / 64).

@@ -29,6 +29,11 @@ struct StressInput {
   bool lateral = false;
   std::vector<std::array<double, 3>> unit_mech;
   double e_h = 0, e_H = 0, azimuth = 0;
+  /// release 2026.5 (STX-TN-18 section 10): the stress profile of a 1D MEM in depth below the
+  /// model datum (ascending, m; Pa); when not empty it gives Sv, Sh, SH and Pp at every depth, with
+  /// SHmax along `azimuth`, and the deep gradients below the deepest sample.
+  std::vector<double> prof_z, prof_sv, prof_sh, prof_sH, prof_pp;
+  double prof_deep[4] = {0, 0, 0, 0};
 };
 /// Stress tensor (Pa; xx, yy, zz, xy, xz, yz) and pore pressure at depth z (m) in a model unit.
 void stress_at(const StressInput& s, int unit, double z, double S6[6], double& pp);

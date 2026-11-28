@@ -41,6 +41,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Stage 4C: time-depth ties after conversion (C36), set by the pipeline.
 - `struct GeostatResults`  
   Stage 4D: geostatistical properties (C39 conditioning, C40 statistics), set by the pipeline.
+- `struct MemResults`  
+  Release 2026.5 (STX-TN-18 section 14): the 1D MEM - physical consistency (C41), calibration (C42) and the mud-weight window against drilling (C43), set by the pipeline.
 - `const ContactGraph& contact_graph();`  
   Stage 4A: the contact graph (C26, topology.json), computed once at topology_spacing().
 - `double topology_spacing() const;`  
@@ -162,7 +164,7 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 
 - `(file)`  
   Units accepted in model descriptions and their conversion to SI.
-- `enum class Dimension { Length, Angle, Dimensionless, Ordinal, Flag, Area, InverseLength, Time, Pressure, PressureGradient, Permeability, Density, Acceleration, MagneticField,  ///< stage 4A: kg/m3, mGal, nT Temperature, ThermalConductivity, HeatFlow, HeatProduction, Viscosity,  ///< stage 4B: degC, W/m/K, mW/m2, uW/m3, mPa.s Velocity, VelocityGradient, TravelTime,  ///< stage 4C: m/s, 1/s, ms (seismic travel time, not geological age) Any };`  
+- `enum class Dimension { Length, Angle, Dimensionless, Ordinal, Flag, Area, InverseLength, Time, Pressure, PressureGradient, Permeability, Density, Acceleration, MagneticField,  ///< stage 4A: kg/m3, mGal, nT Temperature, ThermalConductivity, HeatFlow, HeatProduction, Viscosity,  ///< stage 4B: degC, W/m/K, mW/m2, uW/m3, mPa.s Velocity, VelocityGradient, TravelTime,  ///< stage 4C: m/s, 1/s, ms (seismic travel time, not geological age) Slowness, Resistivity,  ///< release 2026.5 (STX-TN-18): us/ft, ohm.m Any };`  
   Physical dimension of a parameter.
 - `std::optional<UnitDef> find_unit(std::string_view name);`  
   Look up a unit by name ("m", "km", "ft", "deg", "rad", "fraction", "ratio", "percent", "ordinal", "flag"). Returns nullopt if unknown.
@@ -247,6 +249,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Event of the timeline (STX-TN-09 section 1).
 - `struct FaultRockDesc`  
   Fault rock and stress (STX-TN-10).
+- `struct MemProfileData`  
+  Release 2026.5 (STX-TN-18 section 10): the stress profile of the 1D MEM in depth below the model datum, set by the build when `stress.from_mem` is given (empty until then).
 - `struct SaltBodyDesc`  
   Salt (STX-TN-08 section 1).
 - `struct CompactionUnitDesc`  
@@ -281,6 +285,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Heat (STX-TN-15 section 6.1).
 - `struct PressureUnitDesc { std::string unit, law; Param k0, b, phi0; };  ///< exponential: k0 exp(b (phi - phi0)); kozeny_carman: k0 (phi/phi0)^3 ((1-phi0)/(1-phi))^2 struct PressureDesc { bool present = false; Param viscosity, rho_water, rho_grain; std::vector<PressureUnitDesc> units; };`  
   Overpressure from disequilibrium compaction (STX-TN-15 section 6.2).
+- `struct MemMethodDesc`  
+  Release 2026.5 (STX-TN-18): the one-dimensional mechanical earth model along one well.
 - `struct GeobodyDesc`  
   Geobodies (stage 4B, STX-TN-15 section 3.3): channel belts and lobes placed inside a unit in geological-time coordinates, so they follow the unit's deformation.
 - `struct BodyDesc`  
@@ -673,6 +679,51 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `ModelPtr build_implicit_model(const desc::Description& d, const BuildInputs& in, BuildLog& log);`  
   Build an implicit model (also available as the "implicit-rbf" structure-builder plugin).
 
+## include/stratonix/engines/mem.hpp
+
+- `(file)`  
+  Release 2026.5 (STX-TN-18): the one-dimensional mechanical earth model - overburden, pore pressure, elastic properties, rock strength, horizontal stresses, the fit of the tectonic strains, and the stresses and failure at the borehole wall. Plain values in SI units (Pa, m, kg/m3, s/m, rad); no description types.
+- `std::vector<double> overburden(const std::vector<double>& tvd, const std::vector<double>& rho, double z_surface, double sv_surface, double fill_density);`  
+  Vertical stress at each TVD (ascending, m below the datum) from densities (kg/m3, finite) by the trapezoidal rule from the surface at TVD `z_surface`, where it is `sv_surface`; above the first sample the column has `fill_density`.
+- `double gardner_density(double vp);`  
+  Gardner et al. (1974): rho = 0.31 V^0.25 (g/cm3, V in m/s); returns kg/m3.
+- `double eaton(double sv, double ph, double ratio, double n);`  
+  Eaton (1975): Pp = Sv - (Sv - Ph) ratio^n; ratio = dt_n/dt (sonic) or R/R_n (resistivity).
+- `double eaton_ratio(double sv, double ph, double pp, double n);`  
+  The ratio Eaton needs for a stated Pp (inverse, for tests and synthetic logs).
+- `double normal_slowness(double dt0, double dtm, double c, double d);`  
+  Normal-compaction slowness dt_m + (dt_0 - dt_m) exp(-c d), d below the surface (m).
+- `double bowers(double sv, double vp, double v0, double a, double b);`  
+  Bowers (1995): V = V0 + A s^B with V in ft/s and s in psi; returns Pp (Pa) = Sv - s. V at or below V0 gives Pp = Sv (no effective stress).
+- `Dynamic dynamic_moduli(double rho, double vp, double vs);`  
+  Dynamic moduli from density (kg/m3) and velocities (m/s); invalid when Vp/Vs < sqrt(2).
+- `double castagna_vs(double vp);`  
+  Castagna et al. (1985) mudrock line: Vp = 1.16 Vs + 1.36 (km/s); returns Vs (m/s).
+- `double eissa_kazi(double young_dynamic);`  
+  Eissa and Kazi (1988): E_s = 0.74 E_d - 0.82 GPa (Pa in, Pa out).
+- `Horizontal poroelastic(double sv, double pp, double young, double poisson, double biot, double e_h, double e_H);`  
+  Thiercelin and Plumb (1994): poroelastic horizontal stresses with tectonic strains.
+- `double frictional_limit(double mu);`  
+  Largest effective-stress ratio in frictional equilibrium: (sqrt(mu^2+1) + mu)^2.
+- `struct StrainPoint { bool shmax = false; double measured = 0, b = 0, c = 0, poisson = 0; };`  
+  One calibration point of the strain fit: measured stress, and B and C of section 8 at it.
+- `StrainFit fit_strains(const std::vector<StrainPoint>& pts, bool fit_h, bool fit_H, double e_h, double e_H);`  
+  Least squares for the strains that are fitted (`fit_h`, `fit_H`); the others keep `e_h`, `e_H`.
+- `void borehole_stresses(const Wall& w, double s[6]);`  
+  Far-field stresses in the borehole frame (Peška and Zoback 1995): s11, s22, s33, s12, s13, s23.
+- `void wall_principal(const Wall& w, const double s[6], double pw, double theta, double p[3]);`  
+  Effective principal stresses in the wall at angle theta (rad from the borehole x axis), Pw in Pa: p[0] >= p[1] >= p[2].
+- `double wall_tangential_min(const Wall& w, const double s[6], double pw, double theta);`  
+  Smaller effective principal stress in the plane of the wall (theta, z) - the one that opens a tensile fracture.
+- `bool shear_fails(const double p[3], double ucs, double phi, Criterion c);`  
+  True when the effective principal stresses fail in shear.
+- `double failed_width(const Wall& w, double pw, Criterion c);`  
+  Width (rad, 0 to pi) of the arc of the wall failing in shear at mud pressure pw, in the breakout mode (the radial stress is the smallest principal stress).
+- `double collapse_pressure(const Wall& w, Criterion c, double allowed, double upper);`  
+  Lowest mud pressure with a failed arc no wider than `allowed` (rad), searched in [0, upper]. Returns 0 when the wall is intact at zero pressure and `upper` when the arc stays too wide.
+- `double breakdown_pressure(const Wall& w);`  
+  Lowest mud pressure at which the smallest effective principal stress in the wall reaches -T0.
+
 ## include/stratonix/engines/parametric.hpp
 
 - `(file)`  
@@ -918,6 +969,14 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Burial-history curves at one location (stage 2D).
 - `struct WellPanel`  
   Stage 4C (STX-TN-16 section 1.6): a well log panel - tracks of curves by depth with tops, age data and the model's units along the well.
+- `struct MemPanel`  
+  Release 2026.5 (STX-TN-18 section 11): the 1D MEM along a well - tracks of curves by MD with the calibration points and a reference profile, and the mud-weight window.
+- `std::vector<double> kick, collapse, loss, breakdown;`  
+  window (EMW, g/cm3) per sample: NaN where missing
+- `Figure mud_window_figure(const FigureContext& c, const MemPanel& p);`  
+  EMW against TVD coloured by zone (kick, breakout, stable, losses, breakdown) with the drilled mud weight and the recorded events.
+- `struct PolarPanel`  
+  Collapse and breakdown EMW against the hole's inclination and azimuth at one depth, on lower-hemisphere equal-area projections.
 - `struct CorrelationPanel`  
   Wells side by side by TVD below the model datum with the correlation lines, each labelled with the age and rule (or the tops) it rests on.
 - `Figure seismic_section_figure(const FigureContext& c, const repr::Section& s, const std::vector<float>& amp, const std::string& how);`  
@@ -1224,6 +1283,13 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `GeostatBuild geostat_properties(const desc::Description& d, const Model& m, const repr::CornerPointGrid& g, const repr::PropertySet& existing);`  
   Simulate every grid.geostatistics entry on the grid; `existing` holds the properties already on the grid (upscaled logs for conditioning, transforms for trends).
 
+## include/stratonix/package/mem.hpp
+
+- `(file)`  
+  Release 2026.5 (STX-TN-18): the one-dimensional mechanical earth model of a build - read from the well's logs, calibrated, with the mud-weight window, the check results (C41 to C43), the panels, the files and the stress profile that drives the 3D stress field.
+- `MemBuild mem_build(const desc::Description& d, const Model& m);`  
+  Runs the MEM of the description's `mem` block on the built model (for the units along the well). Throws a validation error (rule F51) for a curve that is missing or has a unit the MEM cannot use, or a unit along the well with no strength or elastic method.
+
 ## include/stratonix/package/pipeline.hpp
 
 - `(file)`  
@@ -1342,6 +1408,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 
 - `bool lateral = false;`  
   stage 4B (STX-TN-15 section 5.3, I-033): mechanical stratigraphy. Per model unit (E Pa, nu, Biot alpha; NaN = the regime ratios), the horizontal stresses follow the uniaxial-strain relation plus the tectonic strains e_h, e_H (e_H along `azimuth`, rad) (Thiercelin and Plumb 1994).
+- `std::vector<double> prof_z, prof_sv, prof_sh, prof_sH, prof_pp;`  
+  release 2026.5 (STX-TN-18 section 10): the stress profile of a 1D MEM in depth below the model datum (ascending, m; Pa); when not empty it gives Sv, Sh, SH and Pp at every depth, with SHmax along `azimuth`, and the deep gradients below the deepest sample.
 - `void stress_at(const StressInput& s, int unit, double z, double S6[6], double& pp);`  
   Stress tensor (Pa; xx, yy, zz, xy, xz, yz) and pore pressure at depth z (m) in a model unit.
 - `struct FaultRockPoint`  

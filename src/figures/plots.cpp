@@ -2819,4 +2819,316 @@ Figure seismic_section_figure(const FigureContext& c, const repr::Section& s, co
   return f;
 }
 
+
+// ---- release 2026.5 (STX-TN-18 section 11): the 1D MEM ------------------------------------------
+namespace {
+Color mem_color(int k) {
+  if (k == 6) return rgb(120, 120, 120);
+  if (k == 7) return rgb(20, 20, 20);
+  return track_color(static_cast<std::size_t>(std::max(0, k)));
+}
+const Color kKick = rgb(230, 120, 120), kBreakout = rgb(250, 220, 120), kStable = rgb(235, 245, 235), kLoss = rgb(150, 190, 235), kBreak = rgb(170, 130, 200);
+/// Draw the zones of the mud-weight window for one sample row between y0 and y1.
+void window_row(Figure& f, double x, double w, double y0, double y1, double v0, double v1, double kick, double coll, double loss, double brk) {
+  auto X = [&](double v) { return x + std::clamp((v - v0) / (v1 - v0), 0.0, 1.0) * w; };
+  if (!std::isfinite(kick) || !std::isfinite(loss)) return;
+  const double lo = std::isfinite(coll) ? std::max(kick, coll) : kick;
+  const double hi = std::isfinite(brk) ? std::min(loss, brk) : loss;
+  const double h = std::max(0.4, y1 - y0);
+  f.rect(X(v0), y0, X(kick) - X(v0), h, kKick, none());
+  if (std::isfinite(coll) && coll > kick) f.rect(X(kick), y0, X(coll) - X(kick), h, kBreakout, none());
+  if (hi > lo) f.rect(X(lo), y0, X(hi) - X(lo), h, kStable, none());
+  else f.rect(X(hi), y0, X(lo) - X(hi), h, rgb(200, 60, 60), none());
+  if (std::isfinite(brk) && brk > loss) f.rect(X(loss), y0, X(brk) - X(loss), h, kLoss, none());
+  const double top = std::isfinite(brk) ? std::max(brk, loss) : loss;
+  f.rect(X(top), y0, X(v1) - X(top), h, std::isfinite(brk) ? kBreak : kLoss, none());
+}
+std::pair<double, double> window_range(const MemPanel& p) {
+  // from the 2nd to the 98th percentile of the limits, so single-sample spikes do not set the scale
+  std::vector<double> all;
+  for (const auto* v : {&p.kick, &p.collapse, &p.loss, &p.breakdown})
+    for (double x : *v)
+      if (std::isfinite(x)) all.push_back(x);
+  double lo = 1e300, hi = -1e300;
+  if (!all.empty()) {
+    std::sort(all.begin(), all.end());
+    lo = all[static_cast<std::size_t>(0.02 * static_cast<double>(all.size() - 1))];
+    hi = all[static_cast<std::size_t>(0.98 * static_cast<double>(all.size() - 1))];
+  }
+  for (auto& m : p.mud) { lo = std::min(lo, m.value); hi = std::max(hi, m.value); }
+  if (!(hi > lo)) return {0.8, 2.6};
+  lo = std::max(0.0, lo - 0.1);
+  hi = std::min(hi + 0.1, std::max(lo + 0.5, 4.0));
+  return {std::floor(lo * 10) / 10, std::ceil(hi * 10) / 10};
+}
+void window_legend(std::vector<LegendEntry>& es) {
+  es.push_back({"Mud-weight window", "Kick", kKick});
+  es.push_back({"Mud-weight window", "Breakout", kBreakout});
+  es.push_back({"Mud-weight window", "Stable", kStable});
+  es.push_back({"Mud-weight window", "Closed", rgb(200, 60, 60)});
+  es.push_back({"Mud-weight window", "Losses", kLoss});
+  es.push_back({"Mud-weight window", "Breakdown", kBreak});
+  es.push_back({"Mud-weight window", "Drilled", none(), true, kInk, 1.4});
+}
+}  // namespace
+
+Figure mem_figure(const FigureContext& c, const MemPanel& p) {
+  Figure f(842, 595);
+  title(f, (c.title.empty() ? c.model_name : c.title) + " - 1D mechanical earth model of " + p.well,
+        "Logs, elastic properties, strength, pressures and stresses by measured depth, with calibration points and the mud-weight window (" + p.note + ")");
+  double d0 = 1e300, d1 = -1e300;
+  for (double v : p.md)
+    if (std::isfinite(v)) { d0 = std::min(d0, v); d1 = std::max(d1, v); }
+  if (!(d1 > d0)) { d0 = 0; d1 = 1; }
+  const double pad = 0.01 * (d1 - d0);
+  d0 -= pad;
+  d1 += pad;
+  const double py = 100, ph = 595 - 100 - 58, px = 58, lw = 150;
+  const std::size_t nt = p.tracks.size() + 1;
+  const double gap = 5, tw = (842 - px - 16 - lw - 20 - gap * static_cast<double>(nt)) / static_cast<double>(nt);
+  auto Y = [&](double d) { return py + (d - d0) / (d1 - d0) * ph; };
+  f.rect(px, py, 12, ph, none(), kInk, 0.5);
+  for (auto& u : p.units) {
+    const double a = std::max(d0, u.top), b = std::min(d1, u.base);
+    if (b > a) f.rect(px, Y(a), 12, Y(b) - Y(a), unit_color(c, static_cast<std::size_t>(std::max(0, u.unit))), none());
+  }
+  for (double t : nice_ticks(d0, d1, 10)) {
+    f.line({px - 3, Y(t)}, {px, Y(t)}, kInk, 0.5);
+    f.text({px - 5, Y(t) + 2.5}, fmt_fixed(t, 0), 6.5, Anchor::End, false, kInk);
+  }
+  f.text({px - 40, py + ph / 2}, "MD (m)", 7.5, Anchor::Middle, false, kInk, -90);
+  std::vector<LegendEntry> es;
+  double x = px + 12 + gap + 4;
+  for (std::size_t k = 0; k < p.tracks.size(); ++k) {
+    const auto& t = p.tracks[k];
+    double lo = 1e300, hi = -1e300;
+    for (auto& cv : t.curves)
+      for (std::size_t i = 0; i < cv.v.size() && i < p.md.size(); ++i)
+        if (std::isfinite(cv.v[i]) && p.md[i] >= d0 && p.md[i] <= d1) { lo = std::min(lo, cv.v[i]); hi = std::max(hi, cv.v[i]); }
+    for (auto& mk : p.markers)
+      if (mk.track == static_cast<int>(k)) { lo = std::min(lo, mk.value); hi = std::max(hi, mk.value); }
+    if (!(hi > lo)) { lo = std::isfinite(lo) && lo < 1e300 ? lo - 1 : 0; hi = lo + 2; }
+    if (k == 6) lo = std::min(lo, 0.0);
+    {
+      const double padk = 0.06 * (hi - lo);
+      lo = k == 6 ? lo : lo - padk;
+      hi += padk;
+    }
+    const auto ticks = nice_ticks(lo, hi, 3);
+    const double tstep = ticks.size() >= 2 ? ticks[1] - ticks[0] : 1.0;
+    auto tick_label = [&](double v) { return fmt_fixed(v, std::max(0, static_cast<int>(-std::floor(std::log10(tstep) + 1e-9)))); };
+    f.rect(x, py, tw, ph, rgb(252, 252, 252), kInk, 0.5);
+    for (double tk : ticks) {
+      const double xx = x + (tk - lo) / (hi - lo) * tw;
+      f.line({xx, py}, {xx, py + ph}, kGrid, 0.3);
+      f.text({xx, py + ph + 9}, tick_label(tk), 5.5, Anchor::Middle, false, kInk);
+    }
+    for (double tk : nice_ticks(d0, d1, 10)) f.line({x, Y(tk)}, {x + tw, Y(tk)}, kGrid, 0.25);
+    f.text({x + tw / 2, py - 16}, t.title, 6.5, Anchor::Middle, true, kInk);
+    f.text({x + tw / 2, py - 7}, t.unit.empty() ? "(ratio)" : t.unit, 5.8, Anchor::Middle, false, kInk);
+    f.clip(x, py, tw, ph);
+    for (auto& cv : t.curves) {
+      std::vector<Pt> seg;
+      const Color col = mem_color(cv.color);
+      auto flush = [&]() {
+        if (seg.size() >= 2) f.path(seg, false, none(), col, cv.dashed ? 0.6 : 0.7, cv.dashed ? std::vector<double>{3, 2} : std::vector<double>{});
+        seg.clear();
+      };
+      for (std::size_t i = 0; i < cv.v.size() && i < p.md.size(); ++i) {
+        if (!std::isfinite(cv.v[i])) { flush(); continue; }
+        seg.push_back({x + (cv.v[i] - lo) / (hi - lo) * tw, Y(p.md[i])});
+      }
+      flush();
+      es.push_back({t.title, cv.name, none(), true, col, cv.dashed ? 0.6 : 1.0});
+    }
+    for (auto& mk : p.markers)
+      if (mk.track == static_cast<int>(k)) {
+        const double mx = x + (mk.value - lo) / (hi - lo) * tw, my = Y(mk.md);
+        const Color col = mem_color(mk.color);
+        if (mk.lower_bound) f.path({{mx, my - 3.5}, {mx + 3.5, my + 2.5}, {mx - 3.5, my + 2.5}}, true, none(), col, 0.9);
+        else f.path({{mx, my - 3.5}, {mx + 3.5, my}, {mx, my + 3.5}, {mx - 3.5, my}}, true, col, kInk, 0.5);
+      }
+    f.unclip();
+    x += tw + gap;
+  }
+  bool any_marker = false;
+  for (auto& mk : p.markers) any_marker = any_marker || !mk.lower_bound;
+  if (any_marker) es.push_back({"Calibration", "Measured", rgb(120, 120, 120), false, none(), 1, 1});
+  for (auto& mk : p.markers)
+    if (mk.lower_bound) { es.push_back({"Calibration", "FIT (bound)", rgb(120, 120, 120), false, none(), 1, 2}); break; }
+  // the window track
+  {
+    const auto vr = window_range(p);
+    const double v0 = vr.first, v1 = vr.second;
+    f.rect(x, py, tw, ph, none(), kInk, 0.5);
+    f.clip(x, py, tw, ph);
+    for (std::size_t i = 0; i < p.md.size(); ++i) {
+      const double a = i ? 0.5 * (p.md[i - 1] + p.md[i]) : p.md[i], b = i + 1 < p.md.size() ? 0.5 * (p.md[i] + p.md[i + 1]) : p.md[i];
+      window_row(f, x, tw, Y(a), Y(b), v0, v1, p.kick[i], p.collapse[i], p.loss[i], p.breakdown[i]);
+    }
+    for (auto& m : p.mud) {
+      const double xx = x + (m.value - v0) / (v1 - v0) * tw;
+      f.line({xx, Y(std::max(d0, m.top))}, {xx, Y(std::min(d1, m.base))}, kInk, 1.4);
+    }
+    f.unclip();
+    for (double tk : nice_ticks(v0, v1, 3)) f.text({x + (tk - v0) / (v1 - v0) * tw, py + ph + 9}, fmt_fixed(tk, 1), 5.5, Anchor::Middle, false, kInk);
+    f.text({x + tw / 2, py - 16}, "Mud-weight window", 6.5, Anchor::Middle, true, kInk);
+    f.text({x + tw / 2, py - 7}, "EMW g/cm3", 5.8, Anchor::Middle, false, kInk);
+    for (auto& e : p.events) {
+      const double a = std::max(d0, e.top), b = std::min(d1, e.base);
+      if (b < a) continue;
+      f.rect(x + tw + 1, Y(a), 3, std::max(1.0, Y(b) - Y(a)), kInk, none());
+      f.text({x + tw + 5, Y(a) + 4}, e.kind, 5, Anchor::Start, false, kInk);
+    }
+    window_legend(es);
+  }
+  std::vector<int> seen;
+  for (auto& u : p.units)
+    if (u.unit >= 0 && std::find(seen.begin(), seen.end(), u.unit) == seen.end()) {
+      seen.push_back(u.unit);
+      const auto& inf = c.model->info();
+      es.push_back({"Model units", static_cast<std::size_t>(u.unit) < inf.units.size() ? inf.units[static_cast<std::size_t>(u.unit)].name : "unit",
+                    unit_color(c, static_cast<std::size_t>(u.unit))});
+    }
+  double ly = legend(f, 842 - lw - 10, py - 10, lw, es, 595.0 - 30 - key_box_height(c) - 8) + 8;
+  key_box(f, c, 842 - lw - 10, ly, lw);
+  footer(f, c);
+  return f;
+}
+
+Figure mud_window_figure(const FigureContext& c, const MemPanel& p) {
+  Figure f(842, 595);
+  title(f, (c.title.empty() ? c.model_name : c.title) + " - mud-weight window of " + p.well,
+        "Equivalent mud weight (referred to the well's datum) against true vertical depth (" + p.note + ")");
+  double d0 = 1e300, d1 = -1e300;
+  for (double v : p.tvd)
+    if (std::isfinite(v)) { d0 = std::min(d0, v); d1 = std::max(d1, v); }
+  if (!(d1 > d0)) { d0 = 0; d1 = 1; }
+  const double pad = 0.01 * (d1 - d0);
+  d0 -= pad;
+  d1 += pad;
+  const auto vr = window_range(p);
+    const double v0 = vr.first, v1 = vr.second;
+  const double py = 90, ph = 595 - 90 - 70, px = 80, pw = 842 - px - 240;
+  auto Y = [&](double d) { return py + (d - d0) / (d1 - d0) * ph; };
+  auto X = [&](double v) { return px + (v - v0) / (v1 - v0) * pw; };
+  f.clip(px, py, pw, ph);
+  for (std::size_t i = 0; i < p.tvd.size(); ++i) {
+    const double a = i ? 0.5 * (p.tvd[i - 1] + p.tvd[i]) : p.tvd[i], b = i + 1 < p.tvd.size() ? 0.5 * (p.tvd[i] + p.tvd[i + 1]) : p.tvd[i];
+    window_row(f, px, pw, Y(a), Y(b), v0, v1, p.kick[i], p.collapse[i], p.loss[i], p.breakdown[i]);
+  }
+  auto curve = [&](const std::vector<double>& v, Color col, double w) {
+    std::vector<Pt> seg;
+    auto flush = [&]() { if (seg.size() >= 2) f.path(seg, false, none(), col, w); seg.clear(); };
+    for (std::size_t i = 0; i < v.size() && i < p.tvd.size(); ++i) {
+      if (!std::isfinite(v[i])) { flush(); continue; }
+      seg.push_back({X(v[i]), Y(p.tvd[i])});
+    }
+    flush();
+  };
+  curve(p.kick, rgb(170, 30, 30), 0.6);
+  curve(p.collapse, rgb(190, 140, 0), 0.6);
+  curve(p.loss, rgb(30, 80, 170), 0.6);
+  curve(p.breakdown, rgb(110, 50, 150), 0.6);
+  // drilled mud weight (MD intervals drawn at the TVD of their samples)
+  for (auto& m : p.mud) {
+    double a = 1e300, b = -1e300;
+    for (std::size_t i = 0; i < p.md.size(); ++i)
+      if (p.md[i] >= m.top && p.md[i] <= m.base) { a = std::min(a, p.tvd[i]); b = std::max(b, p.tvd[i]); }
+    if (b > a) f.line({X(m.value), Y(a)}, {X(m.value), Y(b)}, kInk, 1.6);
+  }
+  f.unclip();
+  f.rect(px, py, pw, ph, none(), kInk, 0.6);
+  for (double t : nice_ticks(v0, v1, 8)) {
+    f.line({X(t), py + ph}, {X(t), py + ph + 3}, kInk, 0.5);
+    f.text({X(t), py + ph + 12}, fmt_shortest(t), 7, Anchor::Middle, false, kInk);
+  }
+  f.text({px + pw / 2, py + ph + 26}, "Equivalent mud weight (g/cm3)", 8, Anchor::Middle, false, kInk);
+  for (double t : nice_ticks(d0, d1, 10)) {
+    f.line({px - 3, Y(t)}, {px, Y(t)}, kInk, 0.5);
+    f.text({px - 5, Y(t) + 2.5}, fmt_fixed(t, 0), 7, Anchor::End, false, kInk);
+  }
+  f.text({px - 48, py + ph / 2}, "TVD below the datum (m)", 8, Anchor::Middle, false, kInk, -90);
+  for (auto& e : p.events) {
+    double a = 1e300, b = -1e300;
+    for (std::size_t i = 0; i < p.md.size(); ++i)
+      if (p.md[i] >= e.top && p.md[i] <= e.base) { a = std::min(a, p.tvd[i]); b = std::max(b, p.tvd[i]); }
+    if (!(b >= a)) continue;
+    f.rect(px + pw + 2, Y(a), 4, std::max(1.5, Y(b) - Y(a)), kInk, none());
+    f.text({px + pw + 8, Y(a) + 4}, e.kind, 6.5, Anchor::Start, false, kInk);
+  }
+  std::vector<LegendEntry> es;
+  window_legend(es);
+  es.push_back({"Limits", "Pore pressure (kick)", none(), true, rgb(170, 30, 30), 0.8});
+  es.push_back({"Limits", "Collapse", none(), true, rgb(190, 140, 0), 0.8});
+  es.push_back({"Limits", "Shmin (losses)", none(), true, rgb(30, 80, 170), 0.8});
+  es.push_back({"Limits", "Breakdown", none(), true, rgb(110, 50, 150), 0.8});
+  double ly = legend(f, 842 - 200, py, 190, es, 595.0 - 30 - key_box_height(c) - 8) + 8;
+  key_box(f, c, 842 - 200, ly, 190);
+  footer(f, c);
+  return f;
+}
+
+Figure stability_polar_figure(const FigureContext& c, const PolarPanel& p) {
+  Figure f(842, 595);
+  title(f, (c.title.empty() ? c.model_name : c.title) + " - wellbore stability against hole orientation, " + p.well,
+        "Collapse and breakdown EMW (g/cm3) at " + fmt_fixed(p.md, 0) + " m MD (" + fmt_fixed(p.tvd, 0) + " m TVD) for every inclination and azimuth; " + p.criterion +
+            "; lower hemisphere, equal area; SHmax marked");
+  const std::size_t nr = p.inclination.size(), nc = p.azimuth.size();
+  const double R = 150, cy = 95 + R + 25;
+  for (int panel = 0; panel < 2; ++panel) {
+    const auto& v = panel == 0 ? p.collapse : p.breakdown;
+    double lo = 1e300, hi = -1e300;
+    for (double x : v)
+      if (std::isfinite(x)) { lo = std::min(lo, x); hi = std::max(hi, x); }
+    if (!(hi > lo)) { lo = std::isfinite(lo) && lo < 1e300 ? lo - 0.05 : 0; hi = lo + 0.1; }
+    const double cx = 40 + R + panel * (2 * R + 60);
+    auto P = [&](double inc, double azi) {
+      const double r = R * std::sin(0.5 * inc * kPi / 180) / std::sin(kPi / 4);
+      return Pt{cx + r * std::sin(azi * kPi / 180), cy - r * std::cos(azi * kPi / 180)};
+    };
+    const double di = nr > 1 ? p.inclination[1] - p.inclination[0] : 5, da = nc > 1 ? p.azimuth[1] - p.azimuth[0] : 10;
+    for (std::size_t i = 0; i < nr; ++i)
+      for (std::size_t j = 0; j < nc; ++j) {
+        const double val = v[i * nc + j];
+        if (!std::isfinite(val)) continue;
+        const double i0 = std::max(0.0, p.inclination[i] - di / 2), i1 = std::min(90.0, p.inclination[i] + di / 2);
+        const double a0 = p.azimuth[j] - da / 2, a1 = p.azimuth[j] + da / 2;
+        std::vector<Pt> poly;
+        for (int k = 0; k <= 4; ++k) poly.push_back(P(i1, a0 + (a1 - a0) * k / 4));
+        for (int k = 4; k >= 0; --k) poly.push_back(P(i0, a0 + (a1 - a0) * k / 4));
+        const Color col = viridis_like((val - lo) / (hi - lo));
+        f.path(poly, true, col, col, 0.2);
+      }
+    std::vector<Pt> circ;
+    for (int k = 0; k <= 120; ++k) circ.push_back(P(90, 3.0 * k));
+    f.path(circ, true, none(), kInk, 0.8);
+    for (double inc : {30.0, 60.0}) {
+      std::vector<Pt> ring;
+      for (int k = 0; k <= 120; ++k) ring.push_back(P(inc, 3.0 * k));
+      f.path(ring, false, none(), rgb(255, 255, 255), 0.4, {2, 2});
+    }
+    f.text({cx, cy - R - 6}, "N", 8, Anchor::Middle, true, kInk);
+    const double az = p.shmax_azimuth * 180 / kPi;
+    for (double a : {az, az + 180}) {
+      const Pt q0 = P(90, a), q1 = P(98, a);
+      f.line(q0, q1, rgb(200, 30, 30), 2);
+    }
+    f.text({cx, cy + R + 16}, panel == 0 ? "Collapse EMW" : "Breakdown EMW", 9, Anchor::Middle, true, kInk);
+    // colour bar
+    const double bx = cx - 80, by = cy + R + 26;
+    for (int k = 0; k < 100; ++k) f.rect(bx + 1.6 * k, by, 1.7, 8, viridis_like(k / 99.0), none());
+    f.text({bx, by + 17}, fmt_fixed(lo, 2), 6.5, Anchor::Middle, false, kInk);
+    f.text({bx + 160, by + 17}, fmt_fixed(hi, 2), 6.5, Anchor::Middle, false, kInk);
+    f.text({bx + 80, by + 17}, "g/cm3", 6.5, Anchor::Middle, false, kInk);
+  }
+  std::vector<LegendEntry> es;
+  es.push_back({"Markers", "SHmax azimuth", none(), true, rgb(200, 30, 30), 2});
+  es.push_back({"Markers", "Inclination 30 and 60 deg (dashed)", none(), true, rgb(160, 160, 160), 0.6});
+  double ly = legend(f, 842 - 150, 100, 140, es, 595.0 - 30 - key_box_height(c) - 8) + 8;
+  key_box(f, c, 842 - 150, ly, 140);
+  footer(f, c);
+  return f;
+}
+
 }  // namespace stratonix::fig

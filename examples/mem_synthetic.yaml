@@ -1,0 +1,127 @@
+# Release 2026.5 example (STX-TN-18 section 15): a one-dimensional mechanical earth model with
+# known answers, and its stress profile driving the 3D stress field of a faulted model.
+# - W1: vertical well, datum 25 m above the ground; synthetic logs (tools/make_mem_example.py):
+#   gamma ray, density, compressional and shear slowness.
+# - Overburden from the density log with a 2.0 g/cm3 fill above it; pore pressure by Eaton from
+#   the sonic (the logs are written so that Eaton returns hydrostatic pressure down to 2000 m and an
+#   overpressure ramp below); static Young's modulus 0.6 of the dynamic; Horsrud and McNally
+#   strength; poroelastic horizontal stresses with the tectonic strains fitted to an XLOT and an
+#   SHmax estimate (the fit recovers the strains the logs were written with).
+# - Mud-weight window with Mogi-Coulomb, drilled mud weights, and the stability against hole
+#   orientation at 2450 m. Breakouts recorded in Shale_A, drilled at 1.12 sg, agree with the window.
+# - stress.from_mem: the fault's slip and dilation tendencies use the MEM's stress profile.
+# DESIGN model; every parameter carries value, unit, evidence and source.
+stratonix_schema: 1
+model: {name: mem_synthetic, version: "1.0.0", status: DESIGN,
+        title: "One-dimensional mechanical earth model with known answers"}
+crs: {name: "local engineering frame", epsg: 0, vertical_datum: "ground level, z = 0", length_unit: m}
+domain:
+  origin: "[0, 0] m | user_instruction | worked example"
+  size:   "[6000, 4000] m | user_instruction | worked example"
+  depth_range: "[0, 3000] m | user_instruction | worked example"
+  grid_spacing: "100 m | user_instruction | worked example"
+wells:
+  - name: W1
+    role: control
+    head: "[1500, 2000] m | user_instruction | worked example"
+    datum_elevation: "25 m | user_instruction | worked example: rig floor 25 m above the ground"
+    total_depth: "2810 m | user_instruction | worked example: measured depth below the datum"
+    tops:
+      H0: "100 m | user_instruction | worked example"
+      H1: "1200 m | user_instruction | worked example"
+      H2: "1500 m | user_instruction | worked example"
+      H3: "2800 m | user_instruction | worked example"
+    logs: [{file: data/mem_synthetic/W1.las, index: md, curves: [GR, RHOB, DTC, DTS]}]
+stratigraphy:
+  reference: {well: W1}
+  horizons: [{name: H0}, {name: H1, intended_offset: true}, {name: H2, intended_offset: true}, {name: H3}]
+  units:
+    - {name: Shale_A, top: H0, base: H1}
+    - {name: Sand, top: H1, base: H2}
+    - {name: Shale_B, top: H2, base: H3}
+structure:
+  regional: {type: flat}
+faults:
+  - name: F1
+    age: "1 ordinal | user_instruction | worked example"
+    geometry:
+      type: planar
+      reference_point: "[4000, 2000] m | user_instruction | worked example"
+      reference_depth: "1500 m | user_instruction | worked example"
+      strike: "20 deg | user_instruction | worked example: 6 deg from SHmax"
+      dip: "60 deg | user_instruction | worked example"
+    extent:
+      upper_tip: {rule: horizon, horizon: H1, offset: "-150 m | user_instruction | worked example: tip 150 m above H1"}
+      lower_tip: {rule: horizon, horizon: H2, offset: "400 m | user_instruction | worked example: tip 400 m below H2"}
+      length: "3000 m | user_instruction | worked example"
+      tip_line_shape: elliptical
+    throw:
+      max: "60 m | user_instruction | worked example"
+      profile_dip: {type: flat_topped, taper: "0.3 fraction | user_instruction | worked example"}
+      profile_strike: {type: elliptical}
+    slip_mode: dip_slip
+    hanging_wall: {type: rigid}
+frame: {fixed: {well: W1}}
+mem:
+  well: W1
+  interval: "[150, 2800] m | user_instruction | worked example: the logged interval"
+  curves: {density: RHOB, compressional: DTC, shear: DTS, gamma_ray: GR}
+  air_gap: "25 m | user_instruction | worked example: the ground 25 m below the rig floor"
+  water_density: "1.03 g/cm3 | assumed | worked example: formation brine"
+  overburden:
+    fill_density: "2.0 g/cm3 | assumed | worked example: unconsolidated sediment above the log"
+    gaps: interpolate
+  pore_pressure:
+    method: eaton_sonic
+    exponent: "3 ratio | literature_derived | Eaton (1975)"
+    normal_trend:
+      surface: "190 us/ft | assumed | worked example: the trend the logs were written with"
+      matrix: "55 us/ft | assumed | worked example"
+      decay: "0.0007 1/m | assumed | worked example"
+  elastic:
+    shear: log
+    static_young: {method: linear, a: "0.6 ratio | assumed | worked example: static/dynamic ratio", b: "0 GPa | assumed | worked example"}
+    poisson_factor: "1 ratio | assumed | worked example: static Poisson's ratio equal to the dynamic"
+    biot: "1 ratio | assumed | worked example"
+  strength:
+    ucs: {method: horsrud}
+    friction_angle: {method: lal}
+    tensile: {method: ratio, value: "0.1 ratio | literature_derived | worked example: tensile strength about a tenth of the UCS"}
+  units:
+    - unit: Sand
+      ucs: {method: mcnally}
+      friction_angle: {method: constant, value: "32 deg | assumed | worked example: sandstone"}
+  stress:
+    shmax_azimuth: "14 deg | assumed | worked example"
+    fit: [strain_min, strain_max]
+  friction: "0.6 ratio | literature_derived | Byerlee (1978)"
+  calibration:
+    pore_pressure:
+      - {depth: "1402.5 m | measured | worked example: synthetic MDT in the sand", value: "13.9139 MPa | measured | worked example: hydrostatic", kind: MDT}
+      - {depth: "2452.5 m | measured | worked example: synthetic MDT", value: "27.9398 MPa | measured | worked example: overpressured", kind: MDT}
+    shmin:
+      - {depth: "1402.5 m | measured | worked example: synthetic XLOT", value: "21.2702 MPa | measured | worked example: closure pressure", kind: XLOT}
+      - {depth: "2452.5 m | measured | worked example: synthetic minifrac", value: "45.7573 MPa | measured | worked example: closure pressure", kind: minifrac}
+      - {depth: "1302.5 m | measured | worked example: synthetic FIT below a casing shoe", value: "24 MPa | measured | worked example: held", kind: FIT}
+    shmax:
+      - {depth: "2452.5 m | interpreted | worked example: synthetic estimate", value: "49.4449 MPa | interpreted | worked example: from breakout widths", kind: estimate}
+    mud_weight:
+      - {top: "150 m | measured | worked example", base: "1250 m | measured | worked example", value: "1.12 sg | measured | worked example: drilled"}
+      - {top: "1250 m | measured | worked example", base: "2000 m | measured | worked example", value: "1.15 sg | measured | worked example: drilled"}
+      - {top: "2000 m | measured | worked example", base: "2800 m | measured | worked example", value: "1.45 sg | measured | worked example: drilled"}
+    events:
+      - {top: "300 m | measured | worked example: synthetic caliper enlargement", base: "1200 m | measured | worked example", kind: breakout}
+  tolerance: "0.5 MPa | user_instruction | worked example"
+  wellbore:
+    criterion: mogi_coulomb
+    breakout_width: "0 deg | user_instruction | worked example: no breakout allowed"
+    polar_depth: "2452.5 m | user_instruction | worked example"
+stress:
+  from_mem: profile
+  friction: "0.6 ratio | literature_derived | Byerlee (1978)"
+outputs:
+  sections:
+    - name: XS_1
+      polyline: "[[500, 2000], [5500, 2000]] m | user_instruction | worked example: through W1 and the fault"
+  vertical_exaggeration: "1 ratio | user_instruction | worked example"
+  exports: [csv]

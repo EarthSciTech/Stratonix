@@ -110,11 +110,25 @@ struct FaultRockDesc {
   Param shale_threshold, thickness_ratio, seal_a, seal_c;
   std::string seal_type;           ///< "" or sgr_power
 };
+/// Release 2026.5 (STX-TN-18 section 10): the stress profile of the 1D MEM in depth below the
+/// model datum, set by the build when `stress.from_mem` is given (empty until then).
+struct MemProfileData {
+  bool computed = false;
+  std::vector<double> depth, sv, sh, sH, pp;  ///< m below the model datum (ascending); Pa
+  double shmax_azimuth = 0;                   ///< rad from north
+  double deep_g[4] = {0, 0, 0, 0};            ///< Pa/m below the deepest sample: sv, sh, sH, pp
+  bool gradients = false;                     ///< from_mem: gradients (one gradient per quantity)
+  double g[4] = {0, 0, 0, 0};                 ///< the fitted gradients (Pa/m through model depth 0)
+  std::string note;                           ///< what the profile rests on (report)
+};
 struct StressDesc {
   bool present = false;
   Param sv_gradient, shmax_ratio, shmin_ratio, shmax_azimuth;  ///< regime
   Param tensor_gradient;           ///< xx, yy, zz, xy, xz, yz (east, north, up)
   Param pore_pressure_gradient, friction, cohesion;
+  std::string from_mem;            ///< release 2026.5: "", "profile" or "gradients" (rule F52)
+  Param from_mem_smoothing;        ///< running mean in TVD before the link (m), optional
+  MemProfileData mem_profile;      ///< filled by the build
   bool regime() const { return sv_gradient.present || shmax_ratio.present; }
 };
 /// Salt (STX-TN-08 section 1).
@@ -345,6 +359,45 @@ struct HeatDesc {
 /// Overpressure from disequilibrium compaction (STX-TN-15 section 6.2).
 struct PressureUnitDesc { std::string unit, law; Param k0, b, phi0; };  ///< exponential: k0 exp(b (phi - phi0)); kozeny_carman: k0 (phi/phi0)^3 ((1-phi0)/(1-phi))^2
 struct PressureDesc { bool present = false; Param viscosity, rho_water, rho_grain; std::vector<PressureUnitDesc> units; };
+/// Release 2026.5 (STX-TN-18): the one-dimensional mechanical earth model along one well.
+struct MemMethodDesc {
+  std::string method;              ///< see STX-TN-18 sections 4 and 5
+  Param value, a, b;
+  bool present() const { return !method.empty(); }
+};
+struct MemUnitDesc {
+  std::string unit;
+  MemMethodDesc ucs, friction_angle, tensile, static_young;
+  Param poisson_factor, biot;
+};
+struct MemPointDesc { Param depth, value; std::string kind; };          ///< depth: MD below the well's datum
+struct MemIntervalDesc { Param top, base, value; std::string kind; };   ///< MD; value: mud density
+struct MemDesc {
+  bool present = false;
+  std::string well;
+  Param interval;                  ///< [top, base] MD, optional
+  std::string c_density, c_compressional, c_shear, c_resistivity, c_gamma, c_caliper;
+  Param air_gap, water_depth, water_table, water_density;
+  Param fill_density, ignore_above;
+  std::string gaps = "interpolate";  ///< interpolate | gardner
+  std::string pp_method;           ///< hydrostatic | gradient | eaton_sonic | eaton_resistivity | bowers
+  Param pp_gradient, pp_exponent, nct_surface, nct_matrix, nct_decay, shale_cutoff, bowers_a, bowers_b, bowers_v0;
+  std::string shear = "log";       ///< log | castagna
+  MemMethodDesc static_young;
+  Param poisson_factor, biot;
+  MemMethodDesc ucs, friction_angle, tensile;
+  std::vector<MemUnitDesc> units;
+  Param shmax_azimuth, strain_min, strain_max;
+  bool fit_min = false, fit_max = false;
+  Param friction;
+  std::vector<MemPointDesc> cal_pp, cal_shmin, cal_shmax;
+  std::vector<MemIntervalDesc> events, mud_weights;
+  Param tolerance;
+  std::string criterion = "mohr_coulomb";
+  Param breakout_width, polar_depth;
+  std::string reference_file;
+  std::filesystem::path reference_resolved;
+};
 /// Geobodies (stage 4B, STX-TN-15 section 3.3): channel belts and lobes placed inside a unit in
 /// geological-time coordinates, so they follow the unit's deformation.
 struct GeobodyDesc {
@@ -462,6 +515,7 @@ struct Description {
   HeatDesc heat;                   ///< stage 4B
   PressureDesc pressure;           ///< stage 4B
   StressDesc stress;               ///< stage 2F
+  MemDesc mem;                     ///< release 2026.5 (STX-TN-18)
   std::vector<std::string> curvature_horizons;  ///< stage 2F: outputs.curvature.horizons
   Param fracture_threshold;        ///< stage 2F: outputs.curvature.fracture_threshold (1/m)
   SaltDesc salt;                   ///< stage 2D
@@ -477,7 +531,8 @@ struct Description {
   // checks
   Param tol_thickness_min, tol_crossing, tol_offset_outside_tips, tol_throw, tol_wells, tol_unoffset, tol_rollover, tol_area,
       tol_salt_volume, tol_solid_thickness, tol_restoration, tol_balance,
-      tol_watertight;  ///< stage 4A (C27)
+      tol_watertight,  ///< stage 4A (C27)
+      tol_mem_violations;  ///< release 2026.5 (C41): fraction of MEM samples allowed outside the bounds
   Param scaling_min_ratio, scaling_max_ratio;  ///< checks.fault_scaling (C10)
   std::string closure_horizon;
   Param closure_faults_seal, target_closure, target_area, target_spill_depth, target_tolerance;

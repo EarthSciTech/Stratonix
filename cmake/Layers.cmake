@@ -23,6 +23,7 @@ add_library(stratonix_engines STATIC
   src/engines/timedepth.cpp
   src/engines/geostat.cpp
   src/engines/wells.cpp
+  src/engines/mem.cpp
   src/engines/register.cpp)
 target_link_libraries(stratonix_engines PUBLIC stratonix_model stratonix_desc stratonix_registry)
 stx_layer(stratonix_engines 3)
@@ -100,6 +101,7 @@ add_library(stratonix_package STATIC
   src/package/delivery.cpp
   src/package/uncertainty.cpp
   src/package/welldata.cpp
+  src/package/mem.cpp
   src/package/geostat_props.cpp)
 target_link_libraries(stratonix_package PUBLIC stratonix_checks stratonix_io stratonix_figures)
 stx_layer(stratonix_package 6)
