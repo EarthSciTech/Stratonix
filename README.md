@@ -175,4 +175,4 @@ Amirsaman Rezaeyan
 
 How to cite:
 
-Amirsaman Rezaeyan, 2026, Stratonix v.2026.4.1. https://github.com/EarthSciTech/Stratonix
+Amirsaman Rezaeyan, 2026, Stratonix v.2026.5. https://github.com/EarthSciTech/Stratonix
