@@ -86,6 +86,9 @@ struct FaultSurface {
   std::vector<Vec3> nodes;          ///< lattice nodes on the fault surface (na x nb, a fastest)
   std::vector<double> extent;       ///< extent coordinate per node (<= 1 inside)
   std::vector<double> a, b;         ///< plane coordinates per lattice column / row
+  /// Where the tip line or the domain crosses the down-dip lattice edge from node k to k + na:
+  /// the fraction of that edge from node k (NaN where both ends lie on the same side).
+  std::vector<double> t_down;
 };
 /// Fault surface located by root-finding the fault distance along the approximate normal.
 /// `extend` enlarges the lattice beyond the tip line (fraction of the extent) so callers can

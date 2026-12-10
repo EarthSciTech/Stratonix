@@ -1,5 +1,7 @@
 // Representation layer (Prompt 5): extracted surfaces, meshes, voxels, wells and sections agree
 // with point evaluation on the synthetic models.
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <random>
 
@@ -112,6 +114,66 @@ TEST_CASE("P5 horizon meshes and fault meshes are well formed") {
     CHECK(worst < 1e-3);
     auto sticks = repr::fault_sticks(fm, 250);
     CHECK(sticks.size() >= 5);
+  }
+}
+
+TEST_CASE("P5b finite fault meshes end on the tip lines, with no slivers") {
+  // A finite fault with a rectangular tip line: at its strike ends the mesh must span exactly
+  // from the upper to the lower tip (no corner running above or below the tips), every vertex
+  // must lie inside the tip line, and no triangle may be a sliver. Earlier the strike-end
+  // column counted as inside at every depth and the crossings were interpolated linearly
+  // through the kink of the extent coordinate.
+  register_all_plugins();
+  for (std::string shape : {"rectangular", "elliptical"}) {
+    auto d = desc::load_description(std::string(stxtest::source_dir()) + "/examples/dome_blind_fault.yaml");
+    d.faults[0].tip_line_shape = shape;
+    BuildOptions o;
+    auto m = build_only(d, o).model;
+    const auto& fi = m->info().faults[0];
+    auto ext = [&](double a, double b) {
+      std::vector<Vec3> p{fi.ref_point + fi.strike_dir * a + fi.dip_dir * b};
+      FaultEval e;
+      m->evaluate_fault(0, p, e);
+      return e.extent[0];
+    };
+    for (double sp : {100.0, 50.0, 37.0, 25.0}) {
+      auto fs = repr::fault_surface(*m, 0, sp);
+      auto q = mesh_quality(fs.mesh, 1e-6);
+      CHECK(q.degenerate == 0);
+      CHECK(q.nonmanifold_edges == 0);
+      FaultEval e;
+      m->evaluate_fault(0, fs.mesh.v, e);
+      double emax = 0, worst_ar = 0;
+      for (double x : e.extent) emax = std::max(emax, x);
+      CHECK(emax <= 1 + 1e-6);
+      for (const auto& t : fs.mesh.t) {
+        Vec3 a = fs.mesh.v[t[0]], b = fs.mesh.v[t[1]], c = fs.mesh.v[t[2]];
+        double area = 0.5 * norm(cross(b - a, c - a));
+        double l = std::max({norm(b - a), norm(c - b), norm(a - c)});
+        worst_ar = std::max(worst_ar, l * l * std::sqrt(3.0) / (4 * area));
+      }
+      CHECK(worst_ar < 20);
+      if (shape != "rectangular") continue;
+      // Both strike ends: the mesh's end vertices reach the tips found on the model, within 1 m.
+      for (double side : {-1.0, 1.0}) {
+        double aend = side * fi.half_length, bmin = 1e300, bmax = -1e300;
+        for (const auto& v : fs.mesh.v) {
+          double a = dot(v - fi.ref_point, fi.strike_dir), b = dot(v - fi.ref_point, fi.dip_dir);
+          if (std::fabs(a - aend) < 1e-6) { bmin = std::min(bmin, b); bmax = std::max(bmax, b); }
+        }
+        double bmid = 0.5 * (fi.b_min + fi.b_max);
+        auto tip = [&](double lo, double hi) {  // lo inside, hi outside
+          for (int i = 0; i < 60; ++i) {
+            double c = 0.5 * (lo + hi);
+            (ext(aend, c) <= 1 ? lo : hi) = c;
+          }
+          return 0.5 * (lo + hi);
+        };
+        double bu = tip(bmid, fi.b_min - 500), bl = tip(bmid, fi.b_max + 500);
+        CHECK(std::fabs(bmin - bu) < 1.0);
+        CHECK(std::fabs(bmax - bl) < 1.0);
+      }
+    }
   }
 }
 

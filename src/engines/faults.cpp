@@ -380,9 +380,13 @@ double Fault::layer_b(double s, double a) const {
 double Fault::extent_coord(double a, double b) const {
   double L2 = 0.5 * length;
   double ra = std::fabs(a) / L2;
-  if (ra >= 1) return ra;
+  // Beyond the strike ends the point is outside. At the ends themselves (ra == 1, within
+  // rounding) the tip lines still bound the fault: testing them there keeps the end column of a
+  // fault-surface lattice between the tips instead of running it to the lattice's top and bottom.
+  if (ra > 1 + 1e-9) return ra;
+  ra = std::min(ra, 1.0);
   double bu, bl;
-  tips(a, bu, bl);
+  tips(std::clamp(a, -L2, L2), bu, bl);
   if (!(bl > bu)) return 1.0 + 1e-9 + ra;
   double eta = (b - bu) / (bl - bu);
   if (upper_free() && eta < 0.5) eta = 0.5;

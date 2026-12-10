@@ -6,6 +6,18 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 
 ## [Unreleased]
 
+### Fixed
+- Fault surfaces of finite faults no longer have spiky corners. `Fault::extent_coord` counted the
+  strike ends (|a| = L/2) as inside the fault at every depth, so the end column of a fault-surface
+  lattice ran above the upper tip and below the lower one; it now tests the tip lines there. The
+  tip line and the domain edge are located on each lattice edge by bisection on the model instead
+  of linear interpolation of the extent (which has a kink near the fault ends and misplaced the tip
+  line by up to half a lattice step), crossings within 5 % of a step are snapped to the node, and
+  each marching-squares cell is fanned from its best-shaped vertex: no sliver triangles (aspect
+  ratio below 20 in the tests). Affects fault TSurf/VTK exports, sticks, fault polygons, 3D views,
+  fault-plane figures and the C3/C7 sample counts; horizons and grids are unchanged. `FaultSurface`
+  gains `t_down` (the crossing on each down-dip lattice edge), used by `fault_sticks`.
+
 ## [2026.5] - 2026-11-28 - One-dimensional mechanical earth model
 
 Version 5 opens with a one-dimensional mechanical earth model (1D MEM) along a well, its

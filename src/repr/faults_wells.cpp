@@ -1,6 +1,7 @@
 // Fault surfaces, sticks, cut-off lines, throw tables, well intersections, sections, voxels.
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 
 #include "repr_internal.hpp"
@@ -117,33 +118,98 @@ FaultSurface fault_surface(const Model& m, int f, double spacing, double extend)
   fs.extent.resize(N);
   // Combine the tip-line extent with the domain box (<= 1 inside both).
   double cx = d.x0 + d.sx / 2, cy = d.y0 + d.sy / 2, cz = 0.5 * (d.z_top + d.z_base);
+  auto dom_extent = [&](const Vec3& p) {
+    return std::max({std::fabs(p.x - cx) / (d.sx / 2), std::fabs(p.y - cy) / (d.sy / 2),
+                     std::fabs(p.z - cz) / (0.5 * (d.z_top - d.z_base))});
+  };
   for (std::size_t k = 0; k < N; ++k) {
-    const Vec3& p = fs.nodes[k];
-    double dom = std::max({std::fabs(p.x - cx) / (d.sx / 2), std::fabs(p.y - cy) / (d.sy / 2),
-                           std::fabs(p.z - cz) / (0.5 * (d.z_top - d.z_base))});
-    fs.extent[k] = std::max(fe.extent[k], dom);
+    fs.extent[k] = std::max(fe.extent[k], dom_extent(fs.nodes[k]));
     if (std::fabs(fe.distance[k]) > 1e-3) fs.extent[k] = std::max(fs.extent[k], 2.0);  // not converged
   }
+  auto inside = [&](std::size_t k) { return fs.extent[k] <= 1; };
+  // Boundary crossings on the lattice edges, located by bisection on the model's extent. The
+  // extent is the larger of the along-strike and the down-dip coordinates, so it has a kink where
+  // they are equal: interpolating it linearly between two nodes misplaces the tip line near the
+  // fault ends by up to half a lattice step.
+  struct Cross { std::size_t kin, kout; double lo = 0, hi = 1; };
+  std::vector<Cross> xs;
+  for (std::size_t j = 0; j < fs.nb; ++j)
+    for (std::size_t i = 0; i < fs.na; ++i) {
+      std::size_t k = i + fs.na * j;
+      for (std::size_t k2 : {i + 1 < fs.na ? k + 1 : k, j + 1 < fs.nb ? k + fs.na : k}) {
+        if (k2 == k || inside(k) == inside(k2)) continue;
+        xs.push_back(inside(k) ? Cross{k, k2} : Cross{k2, k});
+      }
+    }
+  for (int it = 0; it < 40 && !xs.empty(); ++it) {
+    std::vector<Vec3> p(xs.size());
+    for (std::size_t c = 0; c < xs.size(); ++c) {
+      double t = 0.5 * (xs[c].lo + xs[c].hi);
+      p[c] = fs.nodes[xs[c].kin] + (fs.nodes[xs[c].kout] - fs.nodes[xs[c].kin]) * t;
+    }
+    FaultEval ce;
+    m.evaluate_fault(f, p, ce);
+    for (std::size_t c = 0; c < xs.size(); ++c) {
+      double t = 0.5 * (xs[c].lo + xs[c].hi);
+      (std::max(ce.extent[c], dom_extent(p[c])) <= 1 ? xs[c].lo : xs[c].hi) = t;
+    }
+  }
+  std::map<std::pair<std::size_t, std::size_t>, double> cross_at;  // edge -> fraction from its inside node
+  fs.t_down.assign(N, std::numeric_limits<double>::quiet_NaN());
+  for (const auto& c : xs) {
+    double t = 0.5 * (c.lo + c.hi);
+    cross_at[std::make_pair(std::min(c.kin, c.kout), std::max(c.kin, c.kout))] = t;
+    std::size_t k1 = std::min(c.kin, c.kout), k2 = std::max(c.kin, c.kout);
+    if (k2 == k1 + fs.na) fs.t_down[k1] = k1 == c.kin ? t : 1 - t;
+  }
   // Triangulate the region extent <= 1 by marching squares on the lattice.
+  //
+  // A boundary crossing that falls very close to a lattice node would make a sliver triangle
+  // (two vertices almost on top of each other). Such crossings are snapped: an inside node within
+  // kSnap of a lattice step of a crossing is moved onto it (so the boundary stays on the tip line),
+  // and crossings that close to an outside node share one vertex at the first of them.
+  constexpr double kSnap = 0.05;
+  auto cross_t = [&](std::size_t kin, std::size_t kout) {  // fraction of the step from kin to kout
+    return cross_at.at(std::make_pair(std::min(kin, kout), std::max(kin, kout)));
+  };
+  const std::size_t kNone = static_cast<std::size_t>(-1);
+  std::vector<Vec3> pos(fs.nodes);
+  std::vector<std::size_t> snapped_to(N, kNone);  // inside node -> outside neighbour it was moved towards
+  for (std::size_t j = 0; j < fs.nb; ++j)
+    for (std::size_t i = 0; i < fs.na; ++i) {
+      std::size_t k = i + fs.na * j;
+      if (!inside(k)) continue;
+      double best = kSnap;
+      std::size_t nb[4] = {i > 0 ? k - 1 : kNone, i + 1 < fs.na ? k + 1 : kNone, j > 0 ? k - fs.na : kNone,
+                           j + 1 < fs.nb ? k + fs.na : kNone};
+      for (std::size_t kn : nb) {
+        if (kn == kNone || inside(kn)) continue;
+        double tt = cross_t(k, kn);
+        if (tt < best) { best = tt; snapped_to[k] = kn; }
+      }
+      if (snapped_to[k] != kNone) pos[k] = fs.nodes[k] + (fs.nodes[snapped_to[k]] - fs.nodes[k]) * best;
+    }
   std::map<std::pair<std::size_t, std::size_t>, std::uint32_t> vid;  // corner or edge -> vertex
-  auto corner = [&](std::size_t i, std::size_t j) {
-    std::size_t k = i + fs.na * j;
-    auto key = std::make_pair(k, k);
+  auto add_vertex = [&](std::pair<std::size_t, std::size_t> key, const Vec3& p) {
     auto it = vid.find(key);
     if (it != vid.end()) return it->second;
     std::uint32_t id = static_cast<std::uint32_t>(fs.mesh.v.size());
-    fs.mesh.v.push_back(fs.nodes[k]);
+    fs.mesh.v.push_back(p);
     vid[key] = id;
     return id;
   };
+  auto node_vertex = [&](std::size_t k) { return add_vertex(std::make_pair(k, k), pos[k]); };
+  auto corner = [&](std::size_t i, std::size_t j) { return node_vertex(i + fs.na * j); };
   auto edge = [&](std::size_t k1, std::size_t k2) {
+    std::size_t kin = inside(k1) ? k1 : k2, kout = inside(k1) ? k2 : k1;
     auto key = std::make_pair(std::min(k1, k2), std::max(k1, k2));
     auto it = vid.find(key);
     if (it != vid.end()) return it->second;
-    double e1 = fs.extent[k1] - 1, e2 = fs.extent[k2] - 1;
-    double tt = std::clamp(e1 / (e1 - e2), 0.0, 1.0);
-    std::uint32_t id = static_cast<std::uint32_t>(fs.mesh.v.size());
-    fs.mesh.v.push_back(fs.nodes[k1] + (fs.nodes[k2] - fs.nodes[k1]) * tt);
+    double tt = cross_t(kin, kout);
+    std::uint32_t id;
+    if (snapped_to[kin] == kout || tt < kSnap) id = node_vertex(kin);  // crossing at (or by) the moved inside node
+    else if (tt > 1 - kSnap) id = add_vertex(std::make_pair(kout, kNone), fs.nodes[kin] + (fs.nodes[kout] - fs.nodes[kin]) * tt);
+    else id = add_vertex(key, fs.nodes[kin] + (fs.nodes[kout] - fs.nodes[kin]) * tt);
     vid[key] = id;
     return id;
   };
@@ -161,8 +227,31 @@ FaultSurface fault_surface(const Model& m, int f, double spacing, double extend)
         if (in[c]) poly.push_back(corner(ci[c], cj[c]));
         if (in[c] != in[c2]) poly.push_back(edge(ks[c], ks[c2]));
       }
-      for (std::size_t k = 1; k + 1 < poly.size(); ++k) {
-        std::array<std::uint32_t, 3> tri{poly[0], poly[k], poly[k + 1]};
+      // Snapping can make neighbouring polygon vertices one vertex: drop the repeats.
+      poly.erase(std::unique(poly.begin(), poly.end()), poly.end());
+      while (poly.size() > 1 && poly.front() == poly.back()) poly.pop_back();
+      // Fan from the vertex whose triangles are best shaped: crossings on the tip line can be
+      // collinear with a neighbour, and a fan from that vertex would hold a zero-area triangle.
+      // Every candidate fan must keep the polygon's orientation, so it covers the cell exactly.
+      const std::size_t np = poly.size();
+      if (np < 3) continue;
+      Vec3 pn{0, 0, 0};
+      for (std::size_t k = 0; k < np; ++k) pn = pn + cross(fs.mesh.v[poly[k]], fs.mesh.v[poly[(k + 1) % np]]);
+      std::size_t apex = 0;
+      double best = -1;
+      for (std::size_t s0 = 0; s0 < np; ++s0) {
+        double worst = 1e300;
+        for (std::size_t k = 1; k + 1 < np; ++k) {
+          Vec3 a = fs.mesh.v[poly[s0]], b = fs.mesh.v[poly[(s0 + k) % np]], c = fs.mesh.v[poly[(s0 + k + 1) % np]];
+          Vec3 cr = cross(b - a, c - a);
+          double l2 = std::max({dot(b - a, b - a), dot(c - b, c - b), dot(a - c, a - c)});
+          double q = dot(cr, pn) <= 0 ? -1.0 : norm(cr) / (l2 > 0 ? l2 : 1.0);  // 2 x area / longest edge^2
+          worst = std::min(worst, q);
+        }
+        if (worst > best) { best = worst; apex = s0; }
+      }
+      for (std::size_t k = 1; k + 1 < np; ++k) {
+        std::array<std::uint32_t, 3> tri{poly[apex], poly[(apex + k) % np], poly[(apex + k + 1) % np]};
         Vec3 a = fs.mesh.v[tri[0]], b = fs.mesh.v[tri[1]], c = fs.mesh.v[tri[2]];
         if (0.5 * norm(cross(b - a, c - a)) > 1e-6) fs.mesh.t.push_back(tri);
       }
@@ -189,7 +278,7 @@ std::vector<Polyline> fault_sticks(const FaultSurface& fs, double spacing) {
         bool inp = fs.extent[kp] <= 1;
         if (in != inp) {
           double e1 = fs.extent[kp] - 1, e2 = fs.extent[k] - 1;
-          double tt = std::clamp(e1 / (e1 - e2), 0.0, 1.0);
+          double tt = kp < fs.t_down.size() && !std::isnan(fs.t_down[kp]) ? fs.t_down[kp] : std::clamp(e1 / (e1 - e2), 0.0, 1.0);
           pl.push_back(fs.nodes[kp] + (fs.nodes[k] - fs.nodes[kp]) * tt);
           if (!in) { if (pl.size() >= 2) out.push_back(pl); pl.clear(); }
         }
