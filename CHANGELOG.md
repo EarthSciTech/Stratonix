@@ -17,6 +17,9 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   ratio below 20 in the tests). Affects fault TSurf/VTK exports, sticks, fault polygons, 3D views,
   fault-plane figures and the C3/C7 sample counts; horizons and grids are unchanged. `FaultSurface`
   gains `t_down` (the crossing on each down-dip lattice edge), used by `fault_sticks`.
+- The fault points of the GemPy and LoopStructural exports are taken every stick separation along
+  each stick (about evenly spaced over the fault) instead of every quarter of the stick's lattice
+  nodes, which after the fault-surface fix left five points per stick at the lattice rows.
 
 ## [2026.5] - 2026-11-28 - One-dimensional mechanical earth model
 

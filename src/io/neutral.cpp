@@ -592,6 +592,38 @@ Samples sample_horizons(ExportContext& c, int d) {
   return s;
 }
 
+/// Fault points for the interpolator exports: each stick resampled so that its points lie at most
+/// `spacing` apart along it (the lattice nodes of a fault surface can be far apart down dip).
+double stick_separation(const std::vector<std::vector<Vec3>>& sticks, double fallback) {
+  std::vector<double> d;
+  for (std::size_t i = 1; i < sticks.size(); ++i)
+    if (!sticks[i].empty() && !sticks[i - 1].empty()) d.push_back(norm(sticks[i].front() - sticks[i - 1].front()));
+  if (d.empty()) return fallback;
+  std::nth_element(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(d.size() / 2), d.end());
+  return d[d.size() / 2] > 0 ? d[d.size() / 2] : fallback;
+}
+
+std::vector<Vec3> stick_points(const std::vector<Vec3>& st, double spacing) {
+  // points every `spacing` of arc length along the stick (the sticks' own separation along
+  // strike, so the fault's points are about evenly spaced), and its end
+  std::vector<Vec3> out;
+  if (st.empty()) return out;
+  out.push_back(st.front());
+  const double h = std::max(spacing, 1e-9);
+  double next = h, run = 0;
+  for (std::size_t i = 1; i < st.size(); ++i) {
+    const double len = norm(st[i] - st[i - 1]);
+    while (len > 0 && run + len >= next - 1e-9) {
+      out.push_back(st[i - 1] + (st[i] - st[i - 1]) * ((next - run) / len));
+      next += h;
+    }
+    run += len;
+  }
+  if (norm(st.back() - out.back()) > 0.25 * h) out.push_back(st.back());
+  else out.back() = st.back();
+  return out;
+}
+
 class GemPyExporter final : public Exporter {
  public:
   std::string id() const override { return "gempy"; }
@@ -603,8 +635,7 @@ class GemPyExporter final : public Exporter {
       auto sticks = repr::fault_sticks(c.fault_surface(static_cast<int>(f)), std::max(c.sample_spacing, c.stick_spacing()));
       std::string fn = petrel_name(inf.faults[f].name);
       for (auto& st : sticks)
-        for (std::size_t i = 0; i < st.size(); i += std::max<std::size_t>(1, st.size() / 4))
-          s.points.rows.push_back({num(st[i].x, 2), num(st[i].y, 2), num(st[i].z, c.decimals), fn, "-1"});
+        for (auto& q : stick_points(st, stick_separation(sticks, c.sample_spacing))) s.points.rows.push_back({num(q.x, 2), num(q.y, 2), num(q.z, c.decimals), fn, "-1"});
       // one orientation at the middle of the middle stick: the plane normal, pointing up
       if (!sticks.empty()) {
         auto& st = sticks[sticks.size() / 2];
@@ -663,8 +694,8 @@ class LoopExporter final : public Exporter {
       Vec3 n{0, 0, 1};
       if (sticks.size() > 1) n = normalized(cross(sticks.front().back() - sticks.front().front(), sticks.back().front() - sticks.front().front()));
       for (auto& st : sticks)
-        for (std::size_t i = 0; i < st.size(); i += std::max<std::size_t>(1, st.size() / 4))
-          t.rows.push_back({num(st[i].x, 2), num(st[i].y, 2), num(st[i].z, c.decimals), fn, "0", num(n.x, 6), num(n.y, 6), num(n.z, 6), "0", "", "-1"});
+        for (auto& q : stick_points(st, stick_separation(sticks, c.sample_spacing)))
+          t.rows.push_back({num(q.x, 2), num(q.y, 2), num(q.z, c.decimals), fn, "0", num(n.x, 6), num(n.y, 6), num(n.z, 6), "0", "", "-1"});
       FaultEval fe;
       const auto& m = c.fault_surface(static_cast<int>(f)).mesh;
       c.model().evaluate_fault(static_cast<int>(f), m.v, fe);
