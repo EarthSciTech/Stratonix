@@ -1155,6 +1155,7 @@ for each file, the Petrel import option.
 | `vtk` | VTU surfaces and wells, VTI voxel grid, PVD collection, ParaView Python state |
 | `obj`, `stl`, `csv`, `geojson` | neutral surfaces, nodes with depth and block, outlines |
 | `gempy`, `loopstructural` | input sets sampled from the model for those modellers |
+| `fault_horizon_lines` | `faults/fault_horizon_lines.csv`: where each fault cuts each horizon, hanging wall and footwall apart, as open polylines on the fault surface (fault, horizon, side, part, point, x, y, depth positive down); not in the `petrel` set, ask for it by id |
 
 From 2026.2 the exports add, where the description asks for them:
 

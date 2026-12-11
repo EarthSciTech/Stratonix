@@ -248,7 +248,9 @@ FaultSurface fault_surface(const Model& m, int f, double spacing, double extend)
           double q = dot(cr, pn) <= 0 ? -1.0 : norm(cr) / (l2 > 0 ? l2 : 1.0);  // 2 x area / longest edge^2
           worst = std::min(worst, q);
         }
-        if (worst > best) { best = worst; apex = s0; }
+        // Ties (a lattice square splits as well along either diagonal) keep the first vertex, so
+        // rounding noise in the node positions cannot flip the diagonal from one build to the next.
+        if (worst > best + 1e-6) { best = worst; apex = s0; }
       }
       for (std::size_t k = 1; k + 1 < np; ++k) {
         std::array<std::uint32_t, 3> tri{poly[apex], poly[(apex + k) % np], poly[(apex + k + 1) % np]};
@@ -313,23 +315,54 @@ std::vector<CutoffLine> cutoff_lines(const Model& m, const FaultSurface& fs, int
     cl.horizon = h;
     cl.hanging_wall = side == 0;
     cl.by_column.assign(fs.na, kNaN3);
+    // A down-dip segment that the tip line crosses keeps its part inside the fault: its outer end
+    // moves onto the tip line (FaultSurface::t_down), sampled like the nodes. Without this, a
+    // horizon that meets the fault within one lattice row of a tip has no cut-off there.
+    const bool clip = fs.t_down.size() == N;
+    std::vector<std::size_t> clip_k;  // upper node of each clipped segment
+    std::vector<Vec3> clip_p;
+    if (clip)
+      for (std::size_t k = 0; k + fs.na < N; ++k)
+        if ((fs.extent[k] > 1) != (fs.extent[k + fs.na] > 1) && !std::isnan(fs.t_down[k])) {
+          clip_k.push_back(k);
+          clip_p.push_back(fs.nodes[k] + (fs.nodes[k + fs.na] - fs.nodes[k]) * fs.t_down[k] + fi.normal * (sg * eps));
+        }
+    EvalResult rc;
+    if (!clip_p.empty()) m.evaluate(clip_p, kEvalScalars | kEvalBlock, rc);
+    auto clip_index = [&](std::size_t k) {
+      auto it = std::lower_bound(clip_k.begin(), clip_k.end(), k);
+      return it != clip_k.end() && *it == k ? static_cast<long>(it - clip_k.begin()) : -1L;
+    };
     // Bracket the crossing between lattice nodes, then refine by bisection on the scalar.
     struct Seg { std::size_t col, k1, k2; double lo, hi; bool s1pos; };
     std::vector<Seg> segs;
     for (std::size_t i = 0; i < fs.na; ++i)
       for (std::size_t j = 0; j + 1 < fs.nb; ++j) {
         std::size_t k1 = i + fs.na * j, k2 = i + fs.na * (j + 1);
-        if (fs.extent[k1] > 1 || fs.extent[k2] > 1) continue;
-        const std::size_t r1 = pos[k1], r2 = pos[k2];
+        bool in1 = fs.extent[k1] <= 1, in2 = fs.extent[k2] <= 1;
+        if (!in1 && !in2) continue;
+        // Each end of the part inside the fault: a node, or the tip-line point of a clipped segment.
+        double t0 = 0, t1 = 1, s1, s2;
+        std::uint32_t b1, b2;
+        if (in1 && in2) {
+          s1 = r.s(static_cast<std::size_t>(h), pos[k1]), s2 = r.s(static_cast<std::size_t>(h), pos[k2]);
+          b1 = r.block[pos[k1]], b2 = r.block[pos[k2]];
+        } else {
+          long c = clip_index(k1);
+          if (c < 0) continue;
+          double sc = rc.s(static_cast<std::size_t>(h), static_cast<std::size_t>(c));
+          std::uint32_t bc = rc.block[static_cast<std::size_t>(c)];
+          if (in2) { t0 = fs.t_down[k1]; s1 = sc; b1 = bc; s2 = r.s(static_cast<std::size_t>(h), pos[k2]); b2 = r.block[pos[k2]]; }
+          else { t1 = fs.t_down[k1]; s1 = r.s(static_cast<std::size_t>(h), pos[k1]); b1 = r.block[pos[k1]]; s2 = sc; b2 = bc; }
+        }
         // A segment whose ends lie in different blocks crosses another fault: the fault surface
         // is offset between them, so no cut-off is interpolated there.
-        if (r.block[r1] != r.block[r2]) continue;
+        if (b1 != b2) continue;
         // Both samples must really lie on the intended wall (near offsets of a displaced fault
         // surface the side samples can fall on the other wall).
-        bool on_hw = ((r.block[r1] >> fs.fault) & 1u) != 0;
+        bool on_hw = ((b1 >> fs.fault) & 1u) != 0;
         if (on_hw != (side == 0)) continue;
-        double s1 = r.s(static_cast<std::size_t>(h), r1), s2 = r.s(static_cast<std::size_t>(h), r2);
-        if ((s1 >= 0) != (s2 >= 0)) { segs.push_back({i, k1, k2, 0.0, 1.0, s1 >= 0}); break; }
+        if ((s1 >= 0) != (s2 >= 0)) { segs.push_back({i, k1, k2, t0, t1, s1 >= 0}); break; }
       }
     // The side's scalar on the plane itself is extrapolated from eps and 2*eps off the plane,
     // so the cut-off lies where that wall's horizon meets the fault (no offset bias).
@@ -361,8 +394,11 @@ std::vector<CutoffLine> cutoff_lines(const Model& m, const FaultSurface& fs, int
     for (std::size_t k = 0; k < fin.size(); ++k) side_pts[k] = fin[k] + fi.normal * (sg * eps);
     EvalResult rf;
     m.evaluate(side_pts, kEvalBlock, rf);
-    for (std::size_t k = 0; k < segs.size(); ++k)
-      if (rf.block[k] == r.block[pos[segs[k].k1]]) cl.by_column[segs[k].col] = fin[k];
+    for (std::size_t k = 0; k < segs.size(); ++k) {
+      // clipped at the upper tip: the node below is the one inside the fault
+      std::size_t kin = fs.extent[segs[k].k1] > 1 ? segs[k].k2 : segs[k].k1;
+      if (rf.block[k] == r.block[pos[kin]]) cl.by_column[segs[k].col] = fin[k];
+    }
     Polyline cur;
     for (std::size_t i = 0; i < fs.na; ++i) {
       if (isnan3(cl.by_column[i])) { if (cur.size() >= 2) cl.parts.push_back(cur); cur.clear(); continue; }

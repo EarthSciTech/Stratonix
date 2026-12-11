@@ -256,3 +256,44 @@ TEST_CASE("E8 names are made safe for Petrel") {
 }
 
 STX_TEST_MAIN()
+
+TEST_CASE("E9 fault-horizon intersection lines: both walls, on the fault, depth positive down") {
+  auto& f = fx();
+  const auto& inf = f.m->info();
+  fs::path out = fs::path(STX_TMP_DIR) / "export_fault_horizon_lines";
+  fs::remove_all(out);
+  io::export_set(*f.c, {"fault_horizon_lines"}, out, "test");
+  auto t = io::read_csv(read_file(out / "faults/fault_horizon_lines.csv"));
+  const std::vector<std::string> want_header{"fault", "horizon", "side", "part", "point", "x", "y", "z_tvdss_m"};
+  REQUIRE(t.header == want_header);
+  // Every row is a cut-off point of the model, in order, with the right wall and depth = -elevation.
+  std::size_t row = 0;
+  for (std::size_t ff = 0; ff < inf.faults.size(); ++ff) {
+    std::set<std::string> sides;
+    std::vector<Vec3> pts;
+    for (std::size_t h = 0; h < inf.horizons.size(); ++h)
+      for (const auto& cl : f.c->cutoffs(static_cast<int>(ff), static_cast<int>(h)))
+        for (std::size_t part = 0; part < cl.parts.size(); ++part)
+          for (std::size_t i = 0; i < cl.parts[part].size(); ++i) {
+            REQUIRE(row < t.rows.size());
+            const auto& r = t.rows[row++];
+            const Vec3& q = cl.parts[part][i];
+            CHECK(r[0] == inf.faults[ff].name);
+            CHECK(r[1] == inf.horizons[h].name);
+            CHECK(r[2] == (cl.hanging_wall ? "hanging_wall" : "footwall"));
+            CHECK(std::stoul(r[3]) == part + 1);
+            CHECK(std::fabs(std::stod(r[5]) - q.x) < 0.01);
+            CHECK(std::fabs(std::stod(r[6]) - q.y) < 0.01);
+            CHECK(std::fabs(std::stod(r[7]) + q.z) < 0.01);
+            sides.insert(r[2]);
+            pts.push_back({std::stod(r[5]), std::stod(r[6]), -std::stod(r[7])});
+          }
+    CHECK(sides.size() == 2);  // each fault offsets at least one horizon: both walls present
+    FaultEval fe;
+    f.m->evaluate_fault(static_cast<int>(ff), pts, fe);
+    double worst = 0;
+    for (double dd : fe.distance) worst = std::max(worst, std::fabs(dd));
+    CHECK(worst < 0.05);  // the lines lie on the fault surface
+  }
+  CHECK(row == t.rows.size());
+}

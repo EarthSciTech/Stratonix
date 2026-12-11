@@ -1,6 +1,7 @@
 // Representation layer (Prompt 5): extracted surfaces, meshes, voxels, wells and sections agree
 // with point evaluation on the synthetic models.
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 #include <filesystem>
 #include <random>
@@ -175,6 +176,60 @@ TEST_CASE("P5b finite fault meshes end on the tip lines, with no slivers") {
       }
     }
   }
+}
+
+TEST_CASE("P5c cut-off lines reach the tip line: a horizon met within one lattice row of a tip is not missed") {
+  // For every lattice column, sample each wall densely between the tips (found on the model):
+  // where that wall's horizon crosses the column inside the fault, the cut-off line must have a
+  // point there. Earlier, a segment with one end beyond the tip line was skipped.
+  register_all_plugins();
+  auto d = desc::load_description(std::string(stxtest::source_dir()) + "/examples/dome_blind_fault.yaml");
+  d.faults[0].tip_line_shape = "rectangular";
+  BuildOptions o;
+  auto m = build_only(d, o).model;
+  const auto& fi = m->info().faults[0];
+  auto fs = repr::fault_surface(*m, 0, 400);  // coarse lattice: horizons meet the fault within one row of a tip
+  const double eps = 0.25;
+  std::size_t expected = 0, missed = 0;
+  for (std::size_t h = 0; h < m->info().horizons.size(); ++h) {
+    auto cls = repr::cutoff_lines(*m, fs, static_cast<int>(h), eps);
+    for (const auto& cl : cls) {
+      double sg = cl.hanging_wall ? 1.0 : -1.0;
+      for (std::size_t i = 1; i + 1 < fs.na; ++i) {  // strike ends excluded (throw is zero there)
+        double a = fs.a[i];
+        auto ext = [&](double b) {
+          std::vector<Vec3> p{fi.ref_point + fi.strike_dir * a + fi.dip_dir * b};
+          FaultEval e;
+          m->evaluate_fault(0, p, e);
+          return e.extent[0];
+        };
+        double bmid = 0.5 * (fi.b_min + fi.b_max);
+        auto tip = [&](double lo, double hi) {
+          for (int it = 0; it < 50; ++it) { double c = 0.5 * (lo + hi); (ext(c) <= 1 ? lo : hi) = c; }
+          return lo;
+        };
+        double bu = tip(bmid, fi.b_min - 500), bl = tip(bmid, fi.b_max + 500);
+        const int n = 400;
+        std::vector<Vec3> p(n);
+        for (int k = 0; k < n; ++k) {
+          double b = bu + (bl - bu) * (k + 0.5) / n;
+          p[k] = fi.ref_point + fi.strike_dir * a + fi.dip_dir * b + fi.normal * (sg * eps);
+        }
+        EvalResult r;
+        m->evaluate(p, kEvalScalars | kEvalBlock, r);
+        bool cross = false;
+        for (int k = 0; k + 1 < n && !cross; ++k)
+          if (r.block[k] == r.block[k + 1] && (((r.block[k] >> 0) & 1u) != 0) == cl.hanging_wall &&
+              (r.s(h, k) >= 0) != (r.s(h, k + 1) >= 0))
+            cross = true;
+        if (!cross) continue;
+        ++expected;
+        if (std::isnan(cl.by_column[i].x)) ++missed;
+      }
+    }
+  }
+  CHECK(expected > 0);
+  CHECK(missed == 0);
 }
 
 TEST_CASE("P5 well intersections along vertical and deviated wells") {

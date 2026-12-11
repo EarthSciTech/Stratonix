@@ -14,6 +14,7 @@ STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_vtk);
 STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_obj);
 STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_stl);
 STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_csv);
+STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_fault_horizon_lines);
 STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_geojson);
 STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_gempy);
 STRATONIX_DECLARE_PLUGIN_ANCHOR(exp_loop);
@@ -500,6 +501,39 @@ class CsvExporter final : public Exporter {
   }
 };
 
+// Where each fault cuts each horizon, on the hanging-wall and the footwall side: the cut-off lines
+// that the fault polygons are made of, kept apart and as open polylines, depth positive down.
+// For partners who build their own meshes (2026-12-11).
+class FaultHorizonLinesExporter final : public Exporter {
+ public:
+  std::string id() const override { return "fault_horizon_lines"; }
+  bool petrel() const override { return false; }
+  std::vector<ExportedFile> write(ExportContext& c, const fs::path& folder) const override {
+    const auto& inf = c.info();
+    CsvTable t{{"fault", "horizon", "side", "part", "point", "x", "y", "z_tvdss_m"}, {}};
+    std::size_t nlines = 0;
+    for (std::size_t f = 0; f < inf.faults.size(); ++f)
+      for (std::size_t h = 0; h < inf.horizons.size(); ++h)
+        for (const auto& cl : c.cutoffs(static_cast<int>(f), static_cast<int>(h)))
+          for (std::size_t part = 0; part < cl.parts.size(); ++part) {
+            ++nlines;
+            for (std::size_t i = 0; i < cl.parts[part].size(); ++i) {
+              const Vec3& q = cl.parts[part][i];
+              t.rows.push_back({petrel_name(inf.faults[f].name), petrel_name(inf.horizons[h].name), cl.hanging_wall ? "hanging_wall" : "footwall",
+                                std::to_string(part + 1), std::to_string(i + 1), num(q.x, 2), num(q.y, 2), num(-q.z, c.decimals)});
+            }
+          }
+    auto comments = c.comments();
+    comments[2] = "Units: m. x, y in the model frame; z_tvdss_m is depth below the vertical datum, positive down.";
+    comments.push_back("Fault-horizon intersection lines: where each fault cuts each horizon, on the hanging-wall and the footwall side.");
+    comments.push_back("One open polyline per (fault, horizon, side, part), points in order along strike, one per column of the fault-surface lattice;");
+    comments.push_back("each point lies on the fault surface (that wall's horizon extrapolated onto the plane). z_tvdss_m is depth, positive down.");
+    put(folder, "faults/fault_horizon_lines.csv", write_csv(t, comments));
+    return {{"faults/fault_horizon_lines.csv", "CSV", "-",
+             std::to_string(nlines) + " fault-horizon intersection lines (hanging wall and footwall): fault, horizon, side, part, point, x, y, depth (m TVDSS)"}};
+  }
+};
+
 class GeoJsonExporter final : public Exporter {
  public:
   std::string id() const override { return "geojson"; }
@@ -749,6 +783,9 @@ STRATONIX_REGISTER(exp_vtk, registry::Kind::Exporter, "vtk", "1.0.0", "VTK XML (
 STRATONIX_REGISTER(exp_obj, registry::Kind::Exporter, "obj", "1.0.0", "Wavefront OBJ surfaces", [] { return std::make_unique<ObjExporter>(); })
 STRATONIX_REGISTER(exp_stl, registry::Kind::Exporter, "stl", "1.0.0", "ASCII STL surfaces", [] { return std::make_unique<StlExporter>(); })
 STRATONIX_REGISTER(exp_csv, registry::Kind::Exporter, "csv", "1.0.0", "CSV and XYZ horizon nodes; CSV well tops", [] { return std::make_unique<CsvExporter>(); })
+STRATONIX_REGISTER(exp_fault_horizon_lines, registry::Kind::Exporter, "fault_horizon_lines", "1.0.0",
+                   "Fault-horizon intersection lines, hanging wall and footwall: CSV polylines (depth positive down)",
+                   [] { return std::make_unique<FaultHorizonLinesExporter>(); })
 STRATONIX_REGISTER(exp_geojson, registry::Kind::Exporter, "geojson", "1.0.0", "GeoJSON outlines: domain, fault polygons, wells",
                    [] { return std::make_unique<GeoJsonExporter>(); })
 STRATONIX_REGISTER(exp_gempy, registry::Kind::Exporter, "gempy", "1.0.0", "GemPy input set sampled from the model", [] { return std::make_unique<GemPyExporter>(); })
@@ -760,6 +797,7 @@ void register_neutral_exporters() {
   STRATONIX_PLUGIN_ANCHOR(exp_obj);
   STRATONIX_PLUGIN_ANCHOR(exp_stl);
   STRATONIX_PLUGIN_ANCHOR(exp_csv);
+  STRATONIX_PLUGIN_ANCHOR(exp_fault_horizon_lines);
   STRATONIX_PLUGIN_ANCHOR(exp_geojson);
   STRATONIX_PLUGIN_ANCHOR(exp_gempy);
   STRATONIX_PLUGIN_ANCHOR(exp_loop);
