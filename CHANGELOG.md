@@ -6,6 +6,8 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 
 ## [Unreleased]
 
+## [2026.5.1] - 2026-12-11 - Fault surfaces end on their tip lines
+
 ### Fixed
 - Fault surfaces of finite faults no longer have spiky corners. `Fault::extent_coord` counted the
   strike ends (|a| = L/2) as inside the fault at every depth, so the end column of a fault-surface

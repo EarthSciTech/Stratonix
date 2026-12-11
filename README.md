@@ -18,6 +18,11 @@ tendencies rest on a calibrated well. Cross-checked against Techlog on Utah FORG
 (within 0.001 ppg). Three examples: a synthetic well with known answers, two wells with an
 injection and an ensemble, and Utah FORGE well 58-32 from public data.
 
+Maintenance release 2026.5.1 fixes the fault surfaces of finite faults: they now end on their tip
+lines at the ends of the fault, with no spiky corners or sliver triangles, in the TSurf and VTK
+exports, the fault sticks, the 3D views and the fault-plane figures. Horizons and grids are
+unchanged.
+
 Release 2026.4 (version 4) added:
 
 - a geological engine: discrete implicit fields with free horizon values, fold frames, fault
@@ -175,4 +180,4 @@ Amirsaman Rezaeyan
 
 How to cite:
 
-Amirsaman Rezaeyan, 2026, Stratonix v.2026.5. https://github.com/EarthSciTech/Stratonix
+Amirsaman Rezaeyan, 2026, Stratonix v.2026.5.1. https://github.com/EarthSciTech/Stratonix
