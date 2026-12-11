@@ -459,11 +459,19 @@ SheetResult section_sheet(const FigureContext& c, const SheetSpec& sp) {
   pm.y0 = 62.9;
   pm.s0 = ms0; pm.s1 = ms1; pm.z0 = -d_top; pm.z1 = -d_bot;
   pm.y1 = pm.y0 + (pm.x1 - pm.x0) * (d_bot - d_top) / (ms1 - ms0) * sp.main.ve;
-  {  // keep the stated exaggeration: a panel too tall for the page is made narrower instead
+  // Keep the stated exaggeration. A panel too tall for the page is made narrower, or with
+  // fit: taller it keeps its full width and everything below it moves down on a taller page.
+  double extra = 0;
+  {
     const double max_h = (sp.detail.present ? 393.7 : 600.0) - pm.y0;
     if (pm.y1 - pm.y0 > max_h) {
-      pm.x1 = pm.x0 + (pm.x1 - pm.x0) * max_h / (pm.y1 - pm.y0);
-      pm.y1 = pm.y0 + max_h;
+      if (sp.main.fit == "taller") {
+        extra = (pm.y1 - pm.y0) - max_h;
+        f.set_height(f.height() + extra);
+      } else {
+        pm.x1 = pm.x0 + (pm.x1 - pm.x0) * max_h / (pm.y1 - pm.y0);
+        pm.y1 = pm.y0 + max_h;
+      }
     }
   }
 
@@ -966,18 +974,18 @@ SheetResult section_sheet(const FigureContext& c, const SheetSpec& sp) {
     Panel pd;
     pd.x0 = 61.4;
     pd.x1 = 337.9;
-    pd.y0 = 449.3;
+    pd.y0 = 449.3 + extra;
     pd.s0 = dp.s0; pd.s1 = dp.s1; pd.z0 = -dp.d0; pd.z1 = -dp.d1;
     pd.y1 = pd.y0 + (pd.x1 - pd.x0) * (dp.d1 - dp.d0) / (dp.s1 - dp.s0) * dp.ve;
-    if (pd.y1 > 650.0) {  // too tall: narrower, same exaggeration
-      pd.x1 = pd.x0 + (pd.x1 - pd.x0) * (650.0 - pd.y0) / (pd.y1 - pd.y0);
-      pd.y1 = 650.0;
+    if (pd.y1 > 650.0 + extra) {  // too tall: narrower, same exaggeration
+      pd.x1 = pd.x0 + (pd.x1 - pd.x0) * (650.0 + extra - pd.y0) / (pd.y1 - pd.y0);
+      pd.y1 = 650.0 + extra;
     }
     std::map<std::string, double> dv = tv;
     dv["ve"] = dp.ve;
     dv["s0_km"] = dp.s0 / 1000.0;
     dv["s1_km"] = dp.s1 / 1000.0;
-    f.text({pd.x0, 443.0}, fill(dp.title, dv, tw), 9.5, Anchor::Start, false, kTitle);
+    f.text({pd.x0, 443.0 + extra}, fill(dp.title, dv, tw), 9.5, Anchor::Start, false, kTitle);
     draw_panel(x, gd, pd, true);
     draw_axes(x, pd, nice_step(dp.s1 - dp.s0, 6), nice_step(dp.d1 - dp.d0, 9), 8);
     f.text({0.5 * (pd.x0 + pd.x1), pd.y1 + 24.5}, sp.along_label, 8, Anchor::Middle, false, kTitle);

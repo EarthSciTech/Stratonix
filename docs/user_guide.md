@@ -229,6 +229,9 @@ implicit builder.
   horizontal bar, and 3D views bars along the two horizontal model axes and the vertical at the
   corner nearest the viewer (the views are orthographic, so a bar parallel to an axis is a true
   scale for that axis).
+`fit` on `main` decides what happens when the main panel at its exaggeration is taller than the
+page allows: `narrower` (the default) keeps the page and narrows the panel; `taller` keeps the
+panel's full width and makes the page taller, moving the detail panel and key numbers down.
 
 ## 2.6 Curved faults and fault systems (2026.2)
 

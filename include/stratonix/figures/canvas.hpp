@@ -57,6 +57,7 @@ class Figure {
   Figure(double width_pt, double height_pt) : w_(width_pt), h_(height_pt) {}
   double width() const { return w_; }
   double height() const { return h_; }
+  void set_height(double height_pt) { h_ = height_pt; }
   const std::vector<Op>& ops() const { return ops_; }
 
   void path(const std::vector<Pt>& p, bool closed, Color fill, Color stroke, double width = 0.5,

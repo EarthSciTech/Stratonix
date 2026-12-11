@@ -1725,6 +1725,12 @@
                   "vertical_exaggeration": {
                     "$ref": "#/$defs/param"
                   },
+                  "fit": {
+                    "enum": [
+                      "narrower",
+                      "taller"
+                    ]
+                  },
                   "scale_bar": {
                     "enum": [
                       "bottom_left",

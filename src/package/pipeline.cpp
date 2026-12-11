@@ -307,6 +307,7 @@ fig::SheetSpec sheet_spec(const desc::Description& d, const Model& m, const desc
     }
     p.label_at = pd.label_at.present ? pd.label_at.si() : -1;
     p.scale_bar = pd.scale_bar;
+    p.fit = pd.fit;
     for (auto& u : pd.label_units)
       if (int k = unit_of(u); k >= 0) p.label_units.push_back(k);
     for (auto& a : pd.annotations) {

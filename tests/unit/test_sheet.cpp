@@ -1,6 +1,7 @@
 // Layer-rigid hanging walls, tips on the unfaulted stratigraphy, completions, unit labels,
 // outer units and section sheets (key numbers and the figure).
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -361,6 +362,38 @@ TEST_CASE("S5 fault strike, position and length as key numbers; scale bars on sh
   std::string svg = slurp(out / "figures" / "STX_example_layered_faults_v1.0.0_sheet_SN_sheet.svg");
   CHECK(svg.find("FB: strike / position / length") != std::string::npos);
   CHECK(svg.find(" km<") != std::string::npos);  // the horizontal bar's end label
+}
+
+TEST_CASE("S6 fit: taller keeps a deep main panel's full width; the page grows") {
+  register_all_plugins();
+  auto svg_size = [](const std::string& svg, double& w, double& h) {
+    auto num = [&](const char* key) {
+      std::size_t p = svg.find(key);
+      return p == std::string::npos ? -1.0 : std::stod(svg.substr(p + std::strlen(key)));
+    };
+    w = num("width=\""), h = num("height=\"");
+  };
+  double w[2], h[2];
+  for (int k = 0; k < 2; ++k) {
+    std::string t = slurp(kExample);
+    // 4x on a 2.5 km deep, 12 km long section: taller than the page allows
+    t = replace_all(t, "        vertical_exaggeration: \"2 ratio | user_instruction | worked example\"\n        unit_labels: {at: \"10500 m",
+                    std::string("        vertical_exaggeration: \"4 ratio | user_instruction | test\"\n") + (k ? "        fit: taller\n" : "") +
+                        "        unit_labels: {at: \"10500 m");
+    fs::path f = fs::path(STX_TMP_DIR) / ("sheet_fit_" + std::to_string(k) + ".yaml");
+    { std::ofstream(f) << t; }
+    fs::path out = fs::path(STX_TMP_DIR) / ("sheet_fit_" + std::to_string(k));
+    fs::remove_all(out);
+    BuildOptions opt;
+    run_build(f, out, opt, "test");
+    std::string svg = slurp(out / "figures" / "STX_example_layered_faults_v1.0.0_sheet_SN_sheet.svg");
+    svg_size(svg, w[k], h[k]);
+  }
+  CHECK(w[0] > 0);
+  CHECK(std::fabs(w[1] - w[0]) < 1e-6);  // same page width
+  CHECK(std::fabs(h[0] - 691.2) < 0.5);  // narrower: the page keeps its height
+  // taller: main panel 825.9 pt wide at 4x over 12 km x 2.5 km = 688.25 pt high, 330.8 pt allowed
+  CHECK(std::fabs(h[1] - (691.2 + 688.25 - 330.8)) < 1.0);
 }
 
 STX_TEST_MAIN()

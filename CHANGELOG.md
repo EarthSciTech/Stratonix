@@ -6,6 +6,39 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 
 ## [Unreleased]
 
+### Migration notes
+
+- Nothing to change in description files: `scale_bar`, `fit` and the new key-number kinds are
+  optional. Figures of an unchanged description now carry scale bars, so their pixels differ from
+  2026.5.1; models are the same. Fault polygons, cut-off lines and the diagonals of a few
+  fault-surface triangles change with the cut-off fix below.
+
+### Added
+
+- Export `fault_horizon_lines` (asked for by id; not in the `petrel` set): `faults/fault_horizon_lines.csv`
+  holds where each fault cuts each horizon, on the hanging-wall and the footwall side kept apart, as
+  open polylines on the fault surface (one point per fault-surface lattice column), with depth
+  positive down. These are the cut-off lines that the fault polygons are made of, for partners who
+  build their own meshes.
+- Section sheets: `fit: taller` on the main panel keeps its full width at the stated vertical
+  exaggeration when the section is deep, making the page taller instead of narrowing the panel
+  (default `narrower`, as before).
+- Section sheets: key-number kinds `fault_strike` (right-hand rule, with the trend), `fault_position`
+  (the fault's reference point, X and Y at its depth) and `fault_length` (length along strike and
+  its ends), and `fault_geometry`, the three in one entry.
+- Scale bars: segmented bars (lengths 1, 2, 2.5 or 5 x 10^k m) on both sheet panels (horizontal and
+  vertical joined at 0; corner set by the new panel key `scale_bar`, or `none`), on section
+  figures (horizontal and vertical, with the vertical exaggeration), on maps (replacing the plain
+  bar) and on 3D views (true-scale bars along the two horizontal model axes and the vertical, at the
+  corner nearest the viewer). `render_meshes` can return its orthographic camera (`View3`).
+
+### Fixed
+
+- Cut-off lines (and the fault polygons, fault-plane and map figures and the export
+  `fault_horizon_lines` built on them) no longer miss a horizon that meets a fault within one
+  fault-surface lattice row of its tip line: a down-dip lattice segment that the tip line crosses
+  is searched over its part inside the fault instead of being skipped.
+
 ## [2026.5.1] - 2026-12-11 - Fault surfaces end on their tip lines
 
 ### Fixed
@@ -322,22 +355,6 @@ Checks C26 to C40, rules F34 to F50 come with them. The C API stays 1.2.
 - Models with many faults take minutes to draw: the figures evaluate the fault surfaces and
   cut-off lines again (the thrust duplex example builds in 2 to 6 minutes, most of it in figures;
   I-051). The Windows Debug CI job leaves that example to the other builds.
-
-## [Unreleased]
-
-### Added
-- Section sheets: key-number kinds `fault_strike` (right-hand rule, with the trend), `fault_position`
-  (the fault's reference point, X and Y at its depth) and `fault_length` (length along strike and
-  its ends), and `fault_geometry`, the three in one entry.
-- Scale bars: segmented bars (lengths 1, 2, 2.5 or 5 x 10^k m) on both sheet panels (horizontal and
-  vertical joined at 0; corner set by the new panel key `scale_bar`, or `none`), on section
-  figures (horizontal and vertical, with the vertical exaggeration), on maps (replacing the plain
-  bar) and on 3D views (true-scale bars along the two horizontal model axes and the vertical, at the
-  corner nearest the viewer). `render_meshes` can return its orthographic camera (`View3`).
-
-### Migration notes for description files
-- Nothing to change; `scale_bar` and the new kinds are optional. Figures of an unchanged
-  description now carry scale bars, so their pixels differ from 2026.3; models and exports do not.
 
 ## [2026.3] - 2026-11-15 - Version 3: data, grids and uncertainty
 

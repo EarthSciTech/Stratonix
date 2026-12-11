@@ -285,6 +285,9 @@ struct SheetPanel {
   std::vector<int> label_units; ///< model unit indices labelled
   std::vector<SheetAnnotation> annotations;
   std::string scale_bar = "bottom_left";  ///< corner of the panel holding the scale bars, or "none"
+  /// Main panel taller than the page allows at its exaggeration: "narrower" keeps the page and
+  /// narrows the panel; "taller" keeps the panel's full width and makes the page taller.
+  std::string fit = "narrower";
 };
 struct SheetKey {
   /// horizon_at_well, horizon_highest, block_offset, fault_tips, fault_throw, well_fault_distance,

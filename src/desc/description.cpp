@@ -1116,6 +1116,7 @@ struct Typer {
             pd.window = P(pn, "window", bp, Dimension::Length, false, 4);
             pd.vertical_exaggeration = P(pn, "vertical_exaggeration", bp, Dimension::Dimensionless, false, 1);
             pd.scale_bar = S(pn, "scale_bar", "bottom_left");
+            pd.fit = S(pn, "fit", "narrower");
             if (const Node* ul = pn->get("unit_labels")) {
               pd.label_at = P(ul, "at", bp + ".unit_labels", Dimension::Length, true, 1);
               if (const Node* us = ul->get("units"))
@@ -3210,6 +3211,8 @@ struct Typer {
       if (sh.detail.window.present && sh.detail.window.values.size() == 4 &&
           (sh.detail.window.si(1) <= sh.detail.window.si(0) || sh.detail.window.si(3) <= sh.detail.window.si(2)))
         c.err(b + ".detail.window", "O2", "window must be [distance from, distance to, depth top, depth base] in increasing order");
+      if (sh.main.fit != "narrower" && sh.main.fit != "taller")
+        c.err(b + ".main.fit", "O1", "fit must be narrower or taller");
       for (auto* pd : {&sh.main, &sh.detail}) {
         static const std::set<std::string> corners{"bottom_left", "bottom_right", "top_left", "top_right", "none"};
         if (!corners.count(pd->scale_bar))
