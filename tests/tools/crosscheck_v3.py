@@ -16,7 +16,9 @@ For each implicit example, the script:
      the same rule for both;
   5. compares both models with the design model the example was sampled from: a horizon where
      the reference misses that source beyond the tolerance while Stratonix matches it is reported
-     as inconclusive (the reference's error), not as a Stratonix failure.
+     as inconclusive (the reference's error), not as a Stratonix failure; likewise a fault whose
+     throw in the reference misses the source's throw by more than the tolerance while
+     Stratonix's matches it.
 
 Tolerances (STX-TN-11 section 11):
   - away from faults: mean |dz| <= 10 m and 95th percentile <= 25 m;
@@ -351,12 +353,14 @@ def main(argv):
             src = pathlib.Path(td) / "src"
             subprocess.run([exe, "export", str(exdir / f"{SOURCES[ex]}.yaml"), "-o", str(src), "--formats", "irap_ascii"], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            truth = {}
+            truth, truth_full = {}, {}
             for h in horizons:
                 f_ = src / "exports" / "horizons" / f"{h}_faulted.irap"
                 if f_.exists():
-                    Xs, Ys, zs_, _ = read_irap(f_)
+                    Xs, Ys, zs_, dxs = read_irap(f_)
                     truth[h] = zs_[::STRIDE, ::STRIDE] if zs_.shape == full[h][2].shape else None
+                    truth_full[h] = (Xs, Ys, zs_, dxs)
+            tzf = grid_sampler(truth_full, {h: truth_full[h][2] for h in truth_full})
             ok = True
             feet = {}
             for h in horizons:
@@ -395,8 +399,15 @@ def main(argv):
                 t_oth = fault_throws(rows, horizons, ozf, fn, f.get("abuts"))
                 rel = abs(t_oth - t_stx) / max(abs(t_stx), 1e-9) if np.isfinite(t_stx) and np.isfinite(t_oth) else float("nan")
                 passed = bool(np.isfinite(rel) and rel <= TOL["throw_rel"])
-                ok &= passed
-                ftable.append([ex, fn, t_stx, t_oth, rel, "pass" if passed else "FAIL"])
+                # the source model's throw at the same stations: when the reference misses it and
+                # Stratonix does not, the disagreement is the reference's (as for the horizons)
+                t_src = fault_throws(rows, [h for h in horizons if h in truth_full], tzf, fn, f.get("abuts")) if truth_full else float("nan")
+
+                def near_src(t):
+                    return bool(np.isfinite(t) and np.isfinite(t_src) and abs(t - t_src) <= TOL["throw_rel"] * max(abs(t_src), 1e-9))
+                verdict = "pass" if passed else ("inconclusive" if near_src(t_stx) and not near_src(t_oth) else "FAIL")
+                ok &= verdict != "FAIL"
+                ftable.append([ex, fn, t_stx, t_oth, rel, verdict, t_src])
             verdicts.append((ex, ok))
     with open(report / "crosscheck_horizons.csv", "w", newline="\n") as fh:
         w = csv.writer(fh, lineterminator="\n")
@@ -406,9 +417,9 @@ def main(argv):
             w.writerow([r[0], r[1], r[2]] + [f"{v:.3f}" for v in r[3:6]] + [r[6]] + [f"{v:.3f}" for v in r[7:10]] + [r[10]] + [f"{v:.3f}" for v in r[11:15]])
     with open(report / "crosscheck_faults.csv", "w", newline="\n") as fh:
         w = csv.writer(fh, lineterminator="\n")
-        w.writerow(["example", "fault", "throw_stratonix_m", "throw_other_m", "relative_difference", "verdict"])
+        w.writerow(["example", "fault", "throw_stratonix_m", "throw_other_m", "relative_difference", "verdict", "throw_source_m"])
         for r in ftable:
-            w.writerow([r[0], r[1], f"{r[2]:.2f}", f"{r[3]:.2f}", f"{r[4]:.3f}", r[5]])
+            w.writerow([r[0], r[1], f"{r[2]:.2f}", f"{r[3]:.2f}", f"{r[4]:.3f}", r[5], f"{r[6]:.2f}"])
     # Stage 4A (STX-TN-14 section 10): the examples that declare isochore horizons, rebuilt by
     # Stratonix with free horizon values instead, against the source model (open item I-040)
     free_rows = []
@@ -453,7 +464,7 @@ def main(argv):
              "Acceptance: " + ("yes (LoopStructural)" if have_ls else "NO - substitute interpolator, not the acceptance"),
              f"Tolerances: away mean <= {TOL['away_mean']} m and p95 <= {TOL['away_p95']} m; near p95 <= {TOL['near_p95']} m; throws within {TOL['throw_rel']:.0%}", ""]
     lines += [f"{ex}: {'within tolerance' if ok else 'OUTSIDE tolerance'}" for ex, ok in verdicts]
-    inc = [f"{r[0]} {r[1]}" for r in table if r[10] == "inconclusive"]
+    inc = [f"{r[0]} {r[1]}" for r in table if r[10] == "inconclusive"] + [f"{r[0]} {r[1]} (throw)" for r in ftable if r[5] == "inconclusive"]
     if inc:
         lines += ["", "Inconclusive (the reference misses the source model beyond tolerance while Stratonix matches it): " + ", ".join(inc)]
     (report / "crosscheck_report.txt").write_text("\n".join(lines) + "\n")

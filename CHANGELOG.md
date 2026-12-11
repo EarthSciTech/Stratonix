@@ -20,6 +20,10 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 - The fault points of the GemPy and LoopStructural exports are taken every stick separation along
   each stick (about evenly spaced over the fault) instead of every quarter of the stick's lattice
   nodes, which after the fault-surface fix left five points per stick at the lattice rows.
+- External cross-check (`tests/tools/crosscheck_v3.py`): fault throws are also measured on the
+  source design model at the same stations; a throw where LoopStructural misses the source by more
+  than 20 % while Stratonix matches it is reported as inconclusive (the reference's error), as the
+  horizons already were. The faults table gains `throw_source_m`.
 
 ## [2026.5] - 2026-11-28 - One-dimensional mechanical earth model
 
