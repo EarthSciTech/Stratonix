@@ -93,8 +93,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build libyaml-dev libcairo2-dev zlib1g-dev
       - name: Build the command-line tool
         run: cmake --preset linux-gcc-release && cmake --build build/linux-gcc-release --target stratonix
+      # Fixed version: LoopStructural 1.13.0 fails inside its own fault code on these examples
       - name: Install LoopStructural
-        run: python3 -m pip install --upgrade pip && python3 -m pip install "LoopStructural>=1.5,<2" pandas scipy numpy pyamg
+        run: python3 -m pip install --upgrade pip && python3 -m pip install "LoopStructural==1.12.0" pandas scipy numpy pyamg
       - name: Cross-check
         run: python3 tests/tools/crosscheck_v3.py build/linux-gcc-release/apps/stratonix/stratonix examples crosscheck_report --require-loopstructural
       # Stage 4A (STX-TN-14 section 10): LoopStructural's single-fold example, predicted by both codes
