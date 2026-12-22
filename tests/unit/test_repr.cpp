@@ -232,6 +232,43 @@ TEST_CASE("P5c cut-off lines reach the tip line: a horizon met within one lattic
   CHECK(missed == 0);
 }
 
+TEST_CASE("P5d cut-off lines of faults beyond the 32nd lie on the right wall (64-bit block codes)") {
+  // The polygonal system has more than 32 faults, so its block codes need more than 32 bits. Every
+  // cut-off point must lie on the wall its line is named for, and each such fault must cut the
+  // intra-shale marker on both walls.
+  register_all_plugins();
+  auto d = desc::load_description(std::string(stxtest::source_dir()) + "/examples/polygonal_faults.yaml");
+  BuildOptions o;
+  auto m = build_only(d, o).model;
+  const auto& hs = m->info().horizons;
+  int marker = -1;
+  for (std::size_t h = 0; h < hs.size(); ++h)
+    if (hs[h].name == "H2m") marker = static_cast<int>(h);
+  REQUIRE(marker >= 0);
+  const int nf = static_cast<int>(m->info().faults.size());
+  REQUIRE(nf > 32);
+  const double eps = 0.25;
+  for (int f = 32; f < nf; ++f) {
+    const auto& fi = m->info().faults[static_cast<std::size_t>(f)];
+    auto fs = repr::fault_surface(*m, f, 50);
+    std::size_t n[2] = {0, 0}, wrong = 0;
+    for (const auto& cl : repr::cutoff_lines(*m, fs, marker, eps)) {
+      std::vector<Vec3> p;
+      for (const auto& q : cl.by_column)
+        if (!std::isnan(q.x)) p.push_back(q + fi.normal * (cl.hanging_wall ? eps : -eps));
+      n[cl.hanging_wall ? 0 : 1] += p.size();
+      if (p.empty()) continue;
+      EvalResult r;
+      m->evaluate(p, kEvalBlock, r);
+      for (auto b : r.block)
+        if ((((b >> f) & 1u) != 0) != cl.hanging_wall) ++wrong;
+    }
+    CHECK(n[0] > 0);
+    CHECK(n[1] > 0);
+    CHECK(wrong == 0);
+  }
+}
+
 TEST_CASE("P5 well intersections along vertical and deviated wells") {
   desc::Description d;
   auto m = synthetic(&d);

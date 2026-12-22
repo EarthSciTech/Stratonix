@@ -343,7 +343,7 @@ std::vector<CutoffLine> cutoff_lines(const Model& m, const FaultSurface& fs, int
         if (!in1 && !in2) continue;
         // Each end of the part inside the fault: a node, or the tip-line point of a clipped segment.
         double t0 = 0, t1 = 1, s1, s2;
-        std::uint32_t b1, b2;
+        BlockCode b1, b2;
         if (in1 && in2) {
           s1 = r.s(static_cast<std::size_t>(h), pos[k1]), s2 = r.s(static_cast<std::size_t>(h), pos[k2]);
           b1 = r.block[pos[k1]], b2 = r.block[pos[k2]];
@@ -351,7 +351,7 @@ std::vector<CutoffLine> cutoff_lines(const Model& m, const FaultSurface& fs, int
           long c = clip_index(k1);
           if (c < 0) continue;
           double sc = rc.s(static_cast<std::size_t>(h), static_cast<std::size_t>(c));
-          std::uint32_t bc = rc.block[static_cast<std::size_t>(c)];
+          BlockCode bc = rc.block[static_cast<std::size_t>(c)];
           if (in2) { t0 = fs.t_down[k1]; s1 = sc; b1 = bc; s2 = r.s(static_cast<std::size_t>(h), pos[k2]); b2 = r.block[pos[k2]]; }
           else { t1 = fs.t_down[k1]; s1 = r.s(static_cast<std::size_t>(h), pos[k1]); b1 = r.block[pos[k1]]; s2 = sc; b2 = bc; }
         }
