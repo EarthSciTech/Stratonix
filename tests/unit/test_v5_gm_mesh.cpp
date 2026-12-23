@@ -466,7 +466,7 @@ TEST_CASE("M12c files that are damaged or do not fit the description are refused
   const fs::path dir = fs::path(stxtest::tmp_dir()) / "gm_mesh_bad";
   fs::remove_all(dir);
   fs::create_directories(dir);
-  auto text = [](const std::string& p) {
+  auto text = [](const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     std::stringstream s;
     s << f.rdbuf();
