@@ -194,6 +194,59 @@ VolumeMesh unsplit() {
   l.faults = {{"F1", true, 0, 0, 100}, {"F2", true, 0, 0, 110}};
   return io::link_mesh(io::read_volume_mesh(data("import_unsplit.msh")), l);
 }
+/// C46 for a planar fault, which may end inside the mesh.
+struct PlanarCheck {
+  double off = 0;                         ///< largest distance of a wall node from the plane of the fault
+  int beyond = 0, across = 0, wrong = 0;  ///< cells that cross the plane beyond the tip; the fault itself; cells on the wrong side of their wall
+};
+PlanarCheck planar_fault_kept(const VolumeMesh& m, int fault) {
+  auto node = [&](int k) { return m.nodes[static_cast<std::size_t>(k)]; };
+  PlanarCheck r;
+  Vec3 n, at;
+  double largest = 0;
+  for (auto& w : m.walls) {  // the plane of the largest face
+    if (w.fault != fault) continue;
+    const Vec3 v = cross(node(w.node[1]) - node(w.node[0]), node(w.node[2]) - node(w.node[0]));
+    if (norm(v) > largest) { largest = norm(v); n = normalized(v); at = node(w.node[0]); }
+  }
+  if (n.z < 0) n = n * -1.0;
+  std::map<int, int> side;  // cell -> wall
+  for (auto& w : m.walls) {
+    if (w.fault != fault) continue;
+    side[w.cell] = w.wall;
+    for (int k : w.node)
+      if (k >= 0) r.off = std::max(r.off, std::fabs(dot(node(k) - at, n)));
+  }
+  auto on_fault = [&](const Vec3& p) {  // inside a face of the footwall (triangles here)
+    for (auto& w : m.walls) {
+      if (w.fault != fault || w.wall != 0) continue;
+      bool in = true;
+      const Vec3 a = node(w.node[0]), b = node(w.node[1]), c = node(w.node[2]), t = cross(b - a, c - a);
+      for (auto [q, s] : {std::pair{a, b}, {b, c}, {c, a}}) in = in && dot(cross(s - q, p - q), t) > 0;
+      if (in) return true;
+    }
+    return false;
+  };
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    std::vector<std::pair<Vec3, double>> k;
+    double lo = 0, hi = 0;
+    for (std::size_t q = m.start[c]; q < m.start[c + 1]; ++q) {
+      k.push_back({node(m.cell_nodes[q]), dot(node(m.cell_nodes[q]) - at, n)});
+      lo = std::min(lo, k.back().second);
+      hi = std::max(hi, k.back().second);
+    }
+    const auto it = side.find(static_cast<int>(c));
+    if (it != side.end() && (it->second == 1) != (hi > -lo)) ++r.wrong;
+    if (std::min(-lo, hi) <= 1e-6) continue;
+    Vec3 mid;  // middle of the part of the plane inside the cell
+    int cuts = 0;
+    for (auto& [p, dp] : k)
+      for (auto& [q, dq] : k)
+        if (dp < 0 && dq > 0) { mid += p + (q - p) * (dp / (dp - dq)); ++cuts; }
+    ++(on_fault(mid / static_cast<double>(cuts)) ? r.across : r.beyond);
+  }
+  return r;
+}
 /// The same mesh: nodes, cells, units and walls.
 bool same(const VolumeMesh& a, const VolumeMesh& b, double tol) {
   if (a.nodes.size() != b.nodes.size() || a.cell_nodes != b.cell_nodes || a.type != b.type || a.walls.size() != b.walls.size()) return false;
@@ -260,6 +313,11 @@ TEST_CASE("M6 file with two walls: C46 to C48") {
   double uncovered = 0;
   const auto ov = join(nullptr, m, uncovered);
   std::printf("  %zu nodes, %zu cells, %zu overlaps, uncovered share %.3g\n", m.nodes.size(), m.cells(), ov.size(), uncovered);
+  const auto k = planar_fault_kept(m, 0);  // this fault ends inside the mesh
+  std::printf("  largest distance from the fault %.3g m, %d cells across it, %d across its plane beyond the tip\n", k.off, k.across, k.beyond);
+  CHECK(k.off <= 1e-6);
+  CHECK(k.across == 0);
+  CHECK(k.wrong == 0);
   CHECK(m.unit_names.size() == 6);
   CHECK(q.min_volume > 0);
   CHECK(std::fabs(q.volume / Box(m).volume() - 1) <= 1e-9);
@@ -290,6 +348,13 @@ TEST_CASE("M7 file without walls, crossing faults: opened walls, four copies on 
     if (c == 2) { ++line; wrong += copies[key(raw.mesh.nodes[static_cast<std::size_t>(n)])] != 4; }
   std::printf("  %zu nodes in the file, %zu after opening; %d on the crossing line, %d without four copies; %zu overlaps, uncovered share %.3g\n",
               raw.mesh.nodes.size(), m.nodes.size(), line, wrong, ov.size(), uncovered);
+  for (int f : {0, 1}) {
+    const auto k = planar_fault_kept(m, f);
+    std::printf("  F%d: largest distance from the fault %.3g m, %d cells across it\n", f + 1, k.off, k.across);
+    CHECK(k.off <= 1e-6);
+    CHECK(k.across + k.beyond == 0);
+    CHECK(k.wrong == 0);
+  }
   CHECK(line > 0);
   CHECK(wrong == 0);
   CHECK(uncovered <= 1e-6);
@@ -336,6 +401,112 @@ TEST_CASE("M12a unlinked tags in a file are refused, by name") {
   why.clear();
   try { io::link_mesh(t, l); } catch (const Error& e) { why = e.what(); }
   CHECK(why.find("tag 100") != std::string::npos);
+}
+TEST_CASE("M12b files written by Gmsh, VTK and meshio") {
+  // a box cut by one inclined surface, in both versions of the format
+  io::MeshLinks l;
+  l.units = {{"U1", 1}, {"U2", 2}};
+  l.faults = {{"F1", true, 0, 0, 100}};
+  std::vector<VolumeMesh> box;
+  for (const char* f : {"gmsh_shared_2.2.msh", "gmsh_shared_4.1.msh"}) {
+    const auto m = io::link_mesh(io::read_volume_mesh(data(f)), l);
+    const auto q = volume_mesh_quality(m);
+    double uncovered = 0;
+    CHECK(!join(nullptr, m, uncovered).empty());
+    CHECK(uncovered <= 1e-6);
+    CHECK(q.open_faces == 0);
+    CHECK(q.min_volume > 0);
+    CHECK(std::fabs(q.volume / (1000.0 * 600 * 400) - 1) <= 1e-9);
+    box.push_back(m);
+  }
+  CHECK(same(box[0], box[1], 1e-9));
+  // one hexahedron against wedges, a pyramid and tetrahedra; kilometres, depth positive; the walls lie apart
+  l = {};
+  l.to_metres = 1000;
+  l.z_is_depth = true;
+  l.units = {{"west", 7}, {"east", 3}};
+  l.faults = {{"F1", false, 100, 101, 0}};
+  const auto a = io::link_mesh(io::read_volume_mesh(data("vtk_ascii.vtu")), l);
+  const auto q = volume_mesh_quality(a);
+  double uncovered = 0;
+  const auto ov = join(nullptr, a, uncovered);
+  CHECK(a.cells() == 8);
+  CHECK(a.walls.size() == 2);
+  CHECK(q.min_volume > 0);
+  CHECK(q.min_jacobian > 0);
+  CHECK(q.open_faces == 0);
+  CHECK(std::fabs(q.volume / 3e9 - 1) <= 1e-12);
+  CHECK(ov.size() == 1);
+  CHECK(uncovered <= 1e-12);
+  CHECK(std::fabs(ov[0].normal.x - 1) <= 1e-12);
+  CHECK(Box(a).lo.z == -1000);
+  CHECK(Box(a).hi.z == 0);
+  for (const char* f : {"vtk_binary", "vtk_binary_zlib", "vtk_raw", "vtk_raw_zlib", "vtk_base64", "vtk_base64_zlib", "meshio"})
+    CHECK(same(a, io::link_mesh(io::read_volume_mesh(data(std::string(f) + ".vtu")), l), 0));
+  // all four cell types, written and read back
+  const fs::path dir = fs::path(stxtest::tmp_dir()) / "gm_mesh_types";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  io::write_msh(a, dir / "a2.2.msh", "2.2");
+  io::write_msh(a, dir / "a4.1.msh", "4.1");
+  io::write_vtu(a, dir / "a.vtu");
+  l = {};
+  l.units = {{"west", 1}, {"east", 2}};
+  l.faults = {{"F1", false, 100, 101, 0}};
+  for (const char* f : {"a2.2.msh", "a4.1.msh", "a.vtu"}) CHECK(same(a, io::link_mesh(io::read_volume_mesh(dir / f), l), 0));
+  // what cannot be read says so
+  auto why = [&](const char* f) -> std::string {
+    try { io::read_volume_mesh(data(f)); } catch (const Error& e) { return e.what(); }
+    return "";
+  };
+  CHECK(why("gmsh_binary.msh").find("ASCII") != std::string::npos);
+  CHECK(why("vtk_lz4.vtu").find("LZ4") != std::string::npos);
+}
+TEST_CASE("M12c files that are damaged or do not fit the description are refused") {
+  const fs::path dir = fs::path(stxtest::tmp_dir()) / "gm_mesh_bad";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  auto text = [](const std::string& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+  };
+  auto refused = [&](const std::string& name, const std::string& s) {
+    const fs::path p = dir / name;
+    std::ofstream(p, std::ios::binary) << s;
+    try { io::read_volume_mesh(p); } catch (const Error& e) { return e.code() == ErrorCode::Parse; }
+    return false;
+  };
+  // every file cut short at many places: refused, or read when only the end tags are missing; never a crash
+  for (const char* f : {"gmsh_shared_2.2.msh", "gmsh_shared_4.1.msh", "vtk_ascii.vtu", "vtk_binary.vtu", "vtk_binary_zlib.vtu", "vtk_raw.vtu", "vtk_raw_zlib.vtu", "vtk_base64_zlib.vtu"}) {
+    const std::string s = text(data(f));
+    const std::string ext = fs::path(f).extension().string();
+    for (int k = 1; k < 40; ++k) {
+      const auto n = s.size() * static_cast<std::size_t>(k) / 40;
+      if (ext == ".msh" ? s.substr(0, n).find("$Elements") != std::string::npos : k < 20) CHECK(refused("cut" + ext, s.substr(0, n)));
+    }
+  }
+  const std::string s = text(data("gmsh_shared_2.2.msh"));
+  auto swap = [](std::string t, const std::string& a, const std::string& b) { return t.replace(t.find(a), a.size(), b); };
+  CHECK(refused("a.msh", swap(s, "2.2 0 8", "2.2 1 8")));
+  CHECK(refused("b.msh", swap(s, "2.2 0 8", "1.0 0 8")));
+  CHECK(refused("c.msh", swap(s, "$Nodes\n", "$Nodes\n9")));
+  CHECK(refused("d.msh", swap(s, "$Elements\n", "$Elements\nx")));
+  CHECK(refused("e.txt", s));
+  // two walls named where the file has one shared surface
+  io::MeshLinks l;
+  l.units = {{"U1", 1}, {"U2", 2}};
+  std::string w;
+  const auto t = io::read_volume_mesh(data("gmsh_shared_2.2.msh"));
+  l.faults = {{"F1", false, 100, 101, 0}};
+  try { io::link_mesh(t, l); } catch (const Error& e) { w = e.what(); }
+  CHECK(w.find("tag 101") != std::string::npos);
+  auto t2 = t;
+  t2.faces[101] = t2.faces[100];
+  w.clear();
+  try { io::link_mesh(t2, l); } catch (const Error& e) { w = e.what(); }
+  CHECK(w.find("shared surface") != std::string::npos);
 }
 
 // ------------------------------------------------------------------ pressure across walls (GM-5) and stress through them (GM-6)

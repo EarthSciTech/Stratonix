@@ -68,7 +68,7 @@ add_library(stratonix_io STATIC
   src/io/velocity.cpp
   src/io/volume_mesh.cpp
   src/io/register.cpp)
-target_link_libraries(stratonix_io PUBLIC stratonix_engines stratonix_repr)
+target_link_libraries(stratonix_io PUBLIC stratonix_engines stratonix_repr PRIVATE stx::zlib)
 if(STRATONIX_WITH_SQLITE)
   find_package(SQLite3)
   if(SQLite3_FOUND)

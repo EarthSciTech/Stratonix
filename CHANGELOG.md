@@ -19,6 +19,11 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   for injection and depletion, the margin left after a given change, and friction and cohesion per
   fault (`stress.faults`). New columns, VTK arrays, figures (`fault-dp-path`, `fault-margin`), summary
   rows and key numbers for sweeps; check C45; example `fault_stability_injection`.
+- Unstructured meshes (part GM-2): a mesh type for tetrahedra, pyramids, prisms and hexahedra with both
+  walls of every fault; reading and writing Gmsh `.msh` (2.2 and 4.1, ASCII) and `.vtu` (reading also
+  binary, appended and zlib-compressed files); opening of a fault given as one shared surface, also
+  where faults cross; overlap polygons between the two walls; quality measures. Not used by any
+  command yet.
 
 ### Changed
 

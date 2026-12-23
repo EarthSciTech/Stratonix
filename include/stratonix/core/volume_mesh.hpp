@@ -49,6 +49,22 @@ struct Overlap {
   Vec3 normal;                                 ///< unit normal from wall 0 to wall 1
 };
 
+/// Faces of a cell type as local node numbers, outward for a cell of positive volume.
+const std::vector<std::vector<int>>& cell_faces(CellType t);
+
+/// Shape functions and their derivatives by the local coordinates at one integration point: one point
+/// for tetrahedra, 3 x 2 for prisms, 2 x 2 x 2 for hexahedra and pyramids.
+struct ShapePoint { double weight = 0; std::vector<double> n; std::vector<Vec3> d; };
+const std::vector<ShapePoint>& cell_quadrature(CellType t);
+/// Determinant of the Jacobian of a cell at an integration point.
+double jacobian(const VolumeMesh& m, std::size_t cell, const ShapePoint& q);
+double cell_volume(const VolumeMesh& m, std::size_t cell);
+
+/// One face of one cell; `key` holds its node numbers in ascending order (first entry -1 for a triangle).
+struct CellFace { std::array<int, 4> key; int cell = -1, face = -1; };
+/// Every face of every cell, sorted by key and then by cell.
+std::vector<CellFace> all_cell_faces(const VolumeMesh& m);
+
 /// Quality and consistency of a mesh (checks C46 to C48).
 struct VolumeMeshQuality {
   double volume = 0;            ///< sum of the cell volumes (m3)

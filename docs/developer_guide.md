@@ -196,6 +196,23 @@ written first (`test_v5_gm`, `test_v5_gm_mesh`), one `ctest` entry each (`gm_...
 is not built yet passes only when it stops with "not implemented until part GM-n"; the part that
 builds the feature removes that condition in `tests/StageTests.cmake`.
 
+Unstructured meshes (part GM-2) are plain values, without a model:
+
+- `core/volume_mesh.hpp`: the mesh (`VolumeMesh`), faces, integration points, volumes and quality.
+  Cells have positive volume; a prism carries one triangle, then the other. This is also the order VTK
+  computes with, although its documentation describes wedges the other way round.
+- `io/volume_mesh.hpp`: `read_volume_mesh` gives the file as it is, with tags; `link_mesh` turns tags
+  into units and faults, converts length and axes, turns cells of negative volume, leaves out unused
+  nodes, and refuses every tag that is not linked. `write_msh` and `write_vtu` tag units from 1 and
+  the walls of fault f (from 0) 100 + 10 f (footwall) and 101 + 10 f (hanging wall).
+- `repr/mesher.hpp`: `open_walls` splits the nodes of shared fault surfaces, one copy per group of
+  cells that can be reached around the node without crossing a fault, so a node on the line where two
+  faults cross gets four copies and a node on a fault tip stays single. `overlap_polygons` cuts the
+  faces of the two walls against each other in fault coordinates.
+
+The small files in `tests/data/geomechanics` were written by Gmsh, VTK and meshio (`gmsh_*`, `vtk_*`,
+`meshio.vtu`), and the two large ones by the note's reference script.
+
 ### Grids and properties (2026.3)
 
 `repr/grid.hpp` takes plain inputs (`GridOptions`, `PropertyInputs`, `FaultRockInput`).

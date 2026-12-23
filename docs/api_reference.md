@@ -229,6 +229,16 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   One face of a fault wall: wall 0 is the footwall, wall 1 the hanging wall. node[3] is -1 for a triangle.
 - `struct Overlap`  
   Part of the fault surface where one face of wall 0 meets one face of wall 1.
+- `const std::vector<std::vector<int>>& cell_faces(CellType t);`  
+  Faces of a cell type as local node numbers, outward for a cell of positive volume.
+- `struct ShapePoint { double weight = 0; std::vector<double> n; std::vector<Vec3> d; };`  
+  Shape functions and their derivatives by the local coordinates at one integration point: one point for tetrahedra, 3 x 2 for prisms, 2 x 2 x 2 for hexahedra and pyramids.
+- `double jacobian(const VolumeMesh& m, std::size_t cell, const ShapePoint& q);`  
+  Determinant of the Jacobian of a cell at an integration point.
+- `struct CellFace { std::array<int, 4> key; int cell = -1, face = -1; };`  
+  One face of one cell; `key` holds its node numbers in ascending order (first entry -1 for a triangle).
+- `std::vector<CellFace> all_cell_faces(const VolumeMesh& m);`  
+  Every face of every cell, sorted by key and then by cell.
 - `struct VolumeMeshQuality`  
   Quality and consistency of a mesh (checks C46 to C48).
 
