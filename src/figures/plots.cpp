@@ -1929,6 +1929,15 @@ std::vector<WrittenFigure> write_figure_set(const FigureContext& c, const std::v
                "Dilation tendency (Ferrill et al. 1999) on fault " + fname + " under the stress in the description.");
           attr("fault-dp", "Pressure to reactivate", "MPa", [](const repr::FaultRockPoint& p) { return p.dp; }, 1e-6, kNaN, kNaN,
                "Pore-pressure increase to reactivation (Mohr-Coulomb) on fault " + fname + ".");
+          if (c.stress.change) {  // geomechanics step 1 (STX-TN-19 section 4)
+            const std::string path = "stress path " + fmt_shortest(c.stress.stress_path);
+            attr("fault-dp-path", "Pressure change to slip or opening", "MPa", [](const repr::FaultRockPoint& p) { return p.dp_first; }, 1e-6, kNaN, kNaN,
+                 "Smallest pore-pressure change at which fault " + fname + " slips or opens, with the total horizontal stresses following the pressure (" + path +
+                     "); below zero: depletion.");
+            attr("fault-margin", "Margin after the pressure change", "MPa", [](const repr::FaultRockPoint& p) { return p.margin; }, 1e-6, kNaN, kNaN,
+                 "What is left of the pressure change to slip or opening on fault " + fname + " after a change of " + fmt_fixed(c.stress.delta * 1e-6, 2) + " MPa (" + path +
+                     "); below zero: the fault slips or opens.");
+          }
         }
       }
     }

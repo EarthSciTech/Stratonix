@@ -120,8 +120,33 @@ std::vector<std::pair<std::string, std::string>> key_numbers(const desc::Descrip
     for (auto* x : ctx.mem_more)
       for (auto& kv : x->keys) k.push_back(kv);
   }
+  // geomechanics step 1 (STX-TN-19 section 4): the least stable point of every fault, for sweeps
+  // and ensembles; both treatments of the total stress, since neither is always the cautious one
+  if (d.stress.pressure_change.present) {
+    const auto in = fault_rock_input(d, m);
+    const auto st = stress_input(d, m);
+    const double spacing = std::max(inf.domain.spacing * 2, 50.0);
+    for (std::size_t f = 0; f < inf.faults.size() && st.present; ++f) {
+      double path = kNaN, held = kNaN, margin = kNaN;
+      std::size_t n = 0, past = 0;
+      for (auto& p : repr::fault_rock_surface(m, ctx.surfaces()->fault_surface(static_cast<int>(f), spacing), in, st)) {
+        if (!p.valid || std::isnan(p.dp)) continue;
+        ++n;
+        past += p.margin <= 0;
+        if (std::isfinite(p.dp_first) && !(std::fabs(path) <= std::fabs(p.dp_first))) path = p.dp_first;
+        if (std::isfinite(p.dp_held) && !(std::fabs(held) <= std::fabs(p.dp_held))) held = p.dp_held;
+        if (std::isfinite(p.margin) && !(margin <= p.margin)) margin = p.margin;
+      }
+      if (!n) continue;
+      const std::string fn = "Stability " + inf.faults[f].name + ": ";
+      auto mpa = [](double v) { return std::isfinite(v) ? fmt_fixed(v * 1e-6, 2) + " MPa" : std::string("never reached"); };
+      k.push_back({fn + "smallest change to slip or opening, along the stress path", mpa(path)});
+      k.push_back({fn + "smallest change to slip or opening, total stress held", mpa(held)});
+      k.push_back({fn + "smallest margin after the change", mpa(margin)});
+      k.push_back({fn + "share past slip or opening after the change", fmt_fixed(100.0 * static_cast<double>(past) / static_cast<double>(n), 1) + " %"});
+    }
+  }
   k.push_back({"Checks", std::to_string(rep.results.size()) + " run, " + std::to_string(rep.failures()) + " failed"});
-  (void)d;
   return k;
 }
 
@@ -210,7 +235,7 @@ fig::FigureContext figure_context(const desc::Description& d, const Model& m, co
   c.wells = make_well_paths(d);
   // the 1D MEM's key numbers stay in the summary table (the figures have their own panels)
   for (auto& kv : keys)
-    if (kv.first.rfind("MEM ", 0) != 0) c.key_numbers.push_back(kv);
+    if (kv.first.rfind("MEM ", 0) != 0 && kv.first.rfind("Stability ", 0) != 0) c.key_numbers.push_back(kv);
   c.vertical_exaggeration = d.vertical_exaggeration.present ? d.vertical_exaggeration.si() : 1.0;
   c.grid_spacing = d.grid_spacing.si();
   c.closure_horizon = d.closure_horizon.empty() ? -1 : d.horizon_index(d.closure_horizon);
@@ -561,6 +586,12 @@ std::vector<std::pair<std::string, std::string>> fault_rock_rows(const desc::Des
     if (st.from_mem.empty()) k.push_back({"Stress: pore pressure gradient", lab(st.pore_pressure_gradient)});
     k.push_back({"Stress: friction", lab(st.friction)});
     k.push_back({"Stress: cohesion", st.cohesion.present ? lab(st.cohesion) : "0 (not given)"});
+    for (auto& f : st.faults)  // geomechanics step 1 (STX-TN-19 section 4)
+      k.push_back({"Stress: fault " + f.fault, "friction " + lab(f.friction) + "; cohesion " + (f.cohesion.present ? lab(f.cohesion) : std::string("as for the model"))});
+    if (st.pressure_change.present)
+      k.push_back({"Stress: pressure change", fmt_shortest(st.pressure_change.delta.si() * 1e-6) + " MPa, " + (st.pressure_change.delta.si() < 0 ? "depletion" : "injection") + " (" +
+                                                  desc::evidence_name(st.pressure_change.delta.evidence) + ", " + st.pressure_change.delta.source + ")" +
+                                                  "; stress path dSh/dp = dSH/dp " + lab(st.pressure_change.stress_path) + ", Sv unchanged"});
   }
   const auto in = fault_rock_input(d, m);
   const auto sin = stress_input(d, m);
@@ -597,6 +628,15 @@ std::vector<std::pair<std::string, std::string>> fault_rock_rows(const desc::Des
       k.push_back({fn + "slip tendency", range([](const repr::FaultRockPoint& p) { return p.ts; }, 1.0, 3, "")});
       k.push_back({fn + "dilation tendency", range([](const repr::FaultRockPoint& p) { return p.td; }, 1.0, 3, "")});
       k.push_back({fn + "pressure to reactivate", range([](const repr::FaultRockPoint& p) { return p.dp; }, 1e-6, 2, "MPa")});
+      if (sin.change) {
+        std::size_t n = 0, never = 0;
+        for (auto& p : pts)
+          if (p.valid && !std::isnan(p.dp)) { ++n; never += p.first == 0; }
+        const std::string rest = never ? "; never reached on " + fmt_fixed(100.0 * static_cast<double>(never) / static_cast<double>(n), 1) + " % of the nodes" : std::string();
+        k.push_back({fn + "pressure change to slip or opening, along the stress path", range([](const repr::FaultRockPoint& p) { return p.dp_first; }, 1e-6, 2, "MPa") + rest});
+        k.push_back({fn + "pressure change to slip or opening, total stress held", range([](const repr::FaultRockPoint& p) { return p.dp_held; }, 1e-6, 2, "MPa")});
+        k.push_back({fn + "margin after the pressure change", range([](const repr::FaultRockPoint& p) { return p.margin; }, 1e-6, 2, "MPa") + rest});
+      }
     }
   }
   return k;

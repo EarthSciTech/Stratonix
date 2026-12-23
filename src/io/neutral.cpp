@@ -333,6 +333,13 @@ class VtkExporter final : public Exporter {
           add("slip_tendency", [](const repr::FaultRockPoint& r) { return r.ts; }, 1.0);
           add("dilation_tendency", [](const repr::FaultRockPoint& r) { return r.td; }, 1.0);
           add("reactivation_dp_MPa", [](const repr::FaultRockPoint& r) { return r.dp; }, 1e-6);
+          if (c.stress.change) {  // geomechanics step 1 (STX-TN-19 section 4)
+            add("slip_dp_path_MPa", [](const repr::FaultRockPoint& r) { return r.dp_slip; }, 1e-6);
+            add("opening_dp_path_MPa", [](const repr::FaultRockPoint& r) { return r.dp_open; }, 1e-6);
+            add("first_reached", [](const repr::FaultRockPoint& r) { return static_cast<double>(r.first); }, 1.0);
+            add("margin_MPa", [](const repr::FaultRockPoint& r) { return r.margin; }, 1e-6);
+            add("held_dp_MPa", [](const repr::FaultRockPoint& r) { return r.dp_held; }, 1e-6);
+          }
         }
       }
       put(folder, p, write_vtu(vd, c.decimals));
@@ -482,6 +489,8 @@ class CsvExporter final : public Exporter {
         CsvTable t{{"x", "y", "elevation_m", "footwall_unit", "hanging_wall_unit", "d_fw_m", "d_hw_m", "sgr", "csp", "thickness_m",
                     "seal_capacity_bar", "sigma_n_MPa", "tau_MPa", "slip_tendency", "dilation_tendency", "reactivation_dp_MPa", "missing"},
                    {}};
+        const bool change = c.stress.change;  // geomechanics step 1: further columns before `missing`
+        if (change) t.header.insert(t.header.end() - 1, {"slip_dp_path_MPa", "opening_dp_path_MPa", "first_reached", "margin_MPa", "held_dp_MPa"});
         auto nm = [&](double v, int dec) { return std::isfinite(v) ? num(v, dec) : std::string(); };
         auto un = [&](int u) { return u >= 0 && static_cast<std::size_t>(u) < inf.units.size() ? petrel_name(inf.units[static_cast<std::size_t>(u)].name) : std::string(); };
         for (std::size_t k = 0; k < pr.size(); ++k) {
@@ -491,6 +500,9 @@ class CsvExporter final : public Exporter {
           t.rows.push_back({num(q.x, 2), num(q.y, 2), num(q.z, 2), un(r.fw_unit), un(r.hw_unit), nm(r.d_fw, 2), nm(r.d_hw, 2), nm(r.sgr, 4),
                             nm(r.csp, 3), nm(r.thickness, 4), nm(r.seal_bar, 3), nm(r.sigma_n * 1e-6, 4), nm(r.tau * 1e-6, 4), nm(r.ts, 4),
                             nm(r.td, 4), nm(r.dp * 1e-6, 4), r.missing});
+          if (change)
+            t.rows.back().insert(t.rows.back().end() - 1, {nm(r.dp_slip * 1e-6, 4), nm(r.dp_open * 1e-6, 4), r.first == 1 ? "slip" : r.first == 2 ? "opening" : "never",
+                                                           nm(r.margin * 1e-6, 4), nm(r.dp_held * 1e-6, 4)});
         }
         const std::string fn = petrel_name(inf.faults[f].name);
         put(folder, fs::path("csv") / (fn + "_fault_attributes.csv"), write_csv(t, c.comments()));

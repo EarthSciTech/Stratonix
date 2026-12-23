@@ -1167,6 +1167,51 @@ class C20 final : public Check {
   }
 };
 
+/// C45: the exact critical pressure (STX-TN-19 sections 4 and 11). With a zero stress path it equals the
+/// present pressure to reactivate wherever that is above zero, and is zero where the fault already
+/// slips; the pressure reported never exceeds the pressure to opening. Only with stress.pressure_change.
+class C45 final : public Check {
+  std::vector<CheckResult> run(CheckContext& c) const override {
+    std::vector<CheckResult> out;
+    const auto& d = c.description();
+    if (!d.stress.pressure_change.present || c.model().info().faults.empty()) return out;
+    auto held = stress_input(d, c.model());
+    held.stress_path = 0;
+    held.delta = std::fabs(held.delta);
+    const auto in = fault_rock_input(d, c.model());
+    const auto nodes = fault_rock_nodes(c, 1.0);  // along the description's stress path
+    const double spacing = std::max(c.model().info().domain.spacing * 2, 50.0);
+    for (std::size_t f = 0; f < nodes.size(); ++f) {
+      const auto zero = repr::fault_rock_surface(c.model(), c.surfaces()->fault_surface(static_cast<int>(f), spacing), in, held, 1.0);
+      std::size_t n = 0, bad = 0, slips = 0;
+      double worst = 0;
+      for (std::size_t k = 0; k < zero.size(); ++k) {
+        const auto& p = zero[k];
+        if (!p.valid || std::isnan(p.dp)) continue;
+        ++n;
+        const double scale = std::max({std::fabs(p.sigma_n), p.tau, 1.0}), want = std::max(p.dp, 0.0);
+        slips += p.dp <= 0;
+        const double diff = std::fabs(p.dp_slip - want) / scale;
+        worst = std::max(worst, std::isfinite(diff) ? diff : 1.0);
+        bool ok = diff <= 1e-9;
+        for (const auto* q : {&p, &nodes[f][k]})
+          if (!std::isnan(q->dp_first) && !std::isnan(q->dp_open)) ok = ok && std::fabs(q->dp_first) <= std::fabs(q->dp_open) * (1 + 1e-12);
+        bad += !ok;
+      }
+      auto r = base(c, "C45", "critical pressure exact and below opening", c.model().info().faults[f].name);
+      r.unit = "count";
+      r.value = static_cast<double>(bad);
+      r.tolerance = 0;
+      r.tolerance_source = "Stratonix rule: equal to rounding (1e-9 of the stress)";
+      r.passed = bad == 0 && n > 0;
+      r.detail = std::to_string(n) + " nodes, " + std::to_string(slips) + " already slipping; largest difference from the present formula " + fmt_shortest(std::round(worst * 1e14) / 1e14) +
+                 " of the stress";
+      out.push_back(r);
+    }
+    return out;
+  }
+};
+
 /// C21: data misfit within the stated uncertainty (STX-TN-11 section 7).
 class C21 final : public Check {
   std::vector<CheckResult> run(CheckContext& c) const override {
@@ -1795,6 +1840,8 @@ STRATONIX_REGISTER(check_c35, registry::Kind::Check, "C35_well_data", "1.0.0", "
                    [] { return std::make_unique<C35>(); })
 STRATONIX_REGISTER(check_c36, registry::Kind::Check, "C36_time_depth", "1.0.0", "Time-depth ties: well tops after depth conversion within the tolerance",
                    [] { return std::make_unique<C36>(); })
+STRATONIX_REGISTER(check_c45, registry::Kind::Check, "C45_critical_pressure", "1.0.0", "Fault stability with a stress path: exact critical pressure, never above the pressure to opening",
+                   [] { return std::make_unique<C45>(); })
 STRATONIX_REGISTER(check_c41, registry::Kind::Check, "C41_mem", "1.0.0", "1D MEM: physical consistency (C41), calibration (C42) and the mud-weight window against drilling (C43)",
                    [] { return std::make_unique<C41>(); })
 STRATONIX_REGISTER(check_c39, registry::Kind::Check, "C39_geostatistics", "1.0.0", "Geostatistical properties: conditioning at the well cells (C39) and reproduced statistics (C40)",
@@ -2012,6 +2059,17 @@ GridProducts make_grid_products(const desc::Description& d, const Model& m) {
 }
 repr::StressInput stress_input(const desc::Description& d, const Model& m) {
   repr::StressInput s = stress_input(d);
+  if (!d.stress.faults.empty()) {  // strength of single faults, by model fault
+    const auto& mf = m.info().faults;
+    s.fault_friction.assign(mf.size(), kNaN);
+    s.fault_cohesion.assign(mf.size(), kNaN);
+    for (auto& f : d.stress.faults)
+      for (std::size_t k = 0; k < mf.size(); ++k)
+        if (mf[k].name == f.fault) {
+          s.fault_friction[k] = f.friction.si();
+          if (f.cohesion.present) s.fault_cohesion[k] = f.cohesion.si();
+        }
+  }
   if (!s.present || !d.mechanics.present) return s;
   // stage 4B: mechanical stratigraphy per model unit
   s.lateral = true;
@@ -2032,8 +2090,11 @@ repr::StressInput stress_input(const desc::Description& d) {
   repr::StressInput s;
   const auto& st = d.stress;
   if (!st.present) return s;
-  if (!st.faults.empty() || st.pressure_change.present)
-    throw Error(ErrorCode::NotImplemented, "stress.faults and stress.pressure_change: not implemented until part GM-1 (STX-TN-19)", "stress");
+  if (st.pressure_change.present) {  // geomechanics step 1 (STX-TN-19 section 4)
+    s.change = true;
+    s.delta = st.pressure_change.delta.si();
+    s.stress_path = st.pressure_change.stress_path.si();
+  }
   if (!st.from_mem.empty()) {
     // release 2026.5 (STX-TN-18 section 10): the stress field from the 1D MEM, once the build has
     // computed its profile; until then (or when it could not be computed) the field is missing

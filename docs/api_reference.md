@@ -164,11 +164,24 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `template <class F> double expand_and_solve(F&& f, double x0, double step, double max_span, double xtol = 1e-9)`  
   Expand a bracket around x0 (step, doubling) until f changes sign, then solve. Returns NaN if no sign change is found within `max_span` of x0.
 
+## include/stratonix/core/sparse.hpp
+
+- `(file)`  
+  Compressed-row matrices and iterative solvers for the finite elements (STX-TN-19 section 12). Results do not depend on the number of threads: dot products are summed per fixed chunk and the chunk sums are added in order.
+- `struct CsrMatrix`  
+  Square or rectangular matrix in compressed-row form; columns ascending within a row.
+- `struct Triplets`  
+  Entries in any order; entries of the same place are added in the order given.
+- `void multiply(const CsrMatrix& A, const std::vector<double>& x, std::vector<double>& y);`  
+  y = A x.
+- `LinearReport solve_cg(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {});`  
+  Reference solvers with a diagonal preconditioner, single-threaded: conjugate gradients for a symmetric positive definite matrix, BiCGStab for a non-symmetric one. x holds the start vector.
+
 ## include/stratonix/core/units.hpp
 
 - `(file)`  
   Units accepted in model descriptions and their conversion to SI.
-- `enum class Dimension { Length, Angle, Dimensionless, Ordinal, Flag, Area, InverseLength, Time, Pressure, PressureGradient, Permeability, Density, Acceleration, MagneticField,  ///< stage 4A: kg/m3, mGal, nT Temperature, ThermalConductivity, HeatFlow, HeatProduction, Viscosity,  ///< stage 4B: degC, W/m/K, mW/m2, uW/m3, mPa.s Velocity, VelocityGradient, TravelTime,  ///< stage 4C: m/s, 1/s, ms (seismic travel time, not geological age) Slowness, Resistivity,  ///< release 2026.5 (STX-TN-18): us/ft, ohm.m Any };`  
+- `enum class Dimension { Length, Angle, Dimensionless, Ordinal, Flag, Area, InverseLength, Time, Pressure, PressureGradient, Permeability, Density, Acceleration, MagneticField,  ///< stage 4A: kg/m3, mGal, nT Temperature, ThermalConductivity, HeatFlow, HeatProduction, Viscosity,  ///< stage 4B: degC, W/m/K, mW/m2, uW/m3, mPa.s Velocity, VelocityGradient, TravelTime,  ///< stage 4C: m/s, 1/s, ms (seismic travel time, not geological age) Slowness, Resistivity,  ///< release 2026.5 (STX-TN-18): us/ft, ohm.m`  
   Physical dimension of a parameter.
 - `std::optional<UnitDef> find_unit(std::string_view name);`  
   Look up a unit by name ("m", "km", "ft", "deg", "rad", "fraction", "ratio", "percent", "ordinal", "flag"). Returns nullopt if unknown.
@@ -205,6 +218,19 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Escape for XML/SVG text and attributes.
 - `std::string json_escape(std::string_view s);`  
   Escape for JSON strings (without quotes).
+
+## include/stratonix/core/volume_mesh.hpp
+
+- `(file)`  
+  The unstructured volume mesh of the geomechanics (STX-TN-19 section 5): tetrahedra, pyramids, prisms and hexahedra, one unit per cell, and the faces of both walls of every fault.
+- `enum class CellType : std::uint8_t { Tetrahedron = 4, Pyramid = 5, Prism = 6, Hexahedron = 8 };`  
+  The value is the number of nodes. Node order as in VTK: prisms carry one triangle, then the other, so that the volume is positive.
+- `struct WallFace`  
+  One face of a fault wall: wall 0 is the footwall, wall 1 the hanging wall. node[3] is -1 for a triangle.
+- `struct Overlap`  
+  Part of the fault surface where one face of wall 0 meets one face of wall 1.
+- `struct VolumeMeshQuality`  
+  Quality and consistency of a mesh (checks C46 to C48).
 
 ## include/stratonix/core/well.hpp
 
@@ -255,6 +281,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Fault rock and stress (STX-TN-10).
 - `struct MemProfileData`  
   Release 2026.5 (STX-TN-18 section 10): the stress profile of the 1D MEM in depth below the model datum, set by the build when `stress.from_mem` is given (empty until then).
+- `struct FaultStrengthDesc { std::string fault; Param friction, cohesion; };`  
+  Geomechanics step 1 (STX-TN-19 section 4): strength of one fault, and a pressure change with its stress path.
 - `struct SaltBodyDesc`  
   Salt (STX-TN-08 section 1).
 - `struct CompactionUnitDesc`  
@@ -313,8 +341,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   stage 4C (STX-TN-16 section 3): pick and velocity uncertainty carried into depth
 - `struct Sensitivity { bool present = false; std::string method; Param base_samples, bootstrap, confidence; } sensitivity;`  
   stage 4D (STX-TN-17 section 3): total-effect sensitivity by a Saltelli design
-- `struct Description`  
-  A complete, validated model description.
+- `struct SimRockDesc`  
+  A complete, validated model description. Geomechanical simulation (STX-TN-19 section 15; rules F54 to F58). Run by `stratonix simulate`; a build ignores the block.
 - `struct VelocityPerturbation { bool present = false; Param v0_sigma, k_sigma, correlation_length; std::uint64_t seed = 0; };`  
   stage 4C (STX-TN-16 section 2.3, decision 23): layer-cake velocity model one realisation of a layer's velocity uncertainty (STX-TN-16 section 3; written by the ensemble)
 - `struct SeismicDesc { bool present = false; std::string input, domain; int il = 0, xl = 0, x = 0, y = 0; } seismic;`  
@@ -572,6 +600,21 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `std::vector<double> growth_thickness(const GrowthSpec& s);`  
   Thickness of each growth unit across the fault (hanging wall minus footwall).
 
+## include/stratonix/engines/fem.hpp
+
+- `(file)`  
+  Finite elements shared by pressure and mechanics (STX-TN-19 sections 6.1 and 7). Inside the elements tension is positive; stress components xx, yy, zz, xy, xz, yz.
+- `inline Stress6 flip_sign(const Stress6& s) { return {-s[0], -s[1], -s[2], -s[3], -s[4], -s[5]}; }`  
+  The one place where signs change: compression positive (files, reports, StressInput) to tension positive (elements), and back.
+- `std::vector<double> internal_force(const VolumeMesh& m, const std::vector<Stress6>& cell_stress);`  
+  Nodal forces (3 per node) that a stress per cell exerts: the integral of B^T sigma.
+- `std::vector<double> wall_force(const VolumeMesh& m, const std::vector<Overlap>& ov, const Stress6& s);`  
+  Nodal forces that a uniform stress exerts through the fault walls, on both sides.
+- `struct MohrCoulomb { double young = 0, poisson = 0, ucs = 0, friction_angle = 0, dilation_angle = 0, tensile = 0; };`  
+  Mohr-Coulomb rock with a tensile cut-off and a separate dilation angle (equation 20).
+- `Stress6 mohr_coulomb_step(const MohrCoulomb& r, const Stress6& stress, const Stress6& strain_step);`  
+  Stress after a strain step (engineering shear strains), returned to the yield surface.
+
 ## include/stratonix/engines/fields.hpp
 
 - `(file)`  
@@ -588,6 +631,15 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Rows written to the log: grid, levels, iterations, residual, values.
 - `std::string horizon_order_problem(const std::vector<double>& values, const std::vector<std::string>& names);`  
   Rule F34: horizon values must decrease from the youngest horizon (index 0) to the oldest. Returns "" when they do, else the first pair out of order, named.
+
+## include/stratonix/engines/flow.hpp
+
+- `(file)`  
+  Finite-element pressure solver (STX-TN-19 section 6): the pressure rise above the initial state, wells with rate and pressure control, and flow across faults.
+- `double equivalent_radius(const Input& in, std::size_t well);`  
+  Equivalent radius of a well's nodes in this mesh, by a local solve (m).
+- `struct Corey { double residual_water = 0, residual_gas = 0, exponent_water = 1, exponent_gas = 1, end_gas = 1; };`  
+  Two incompressible fluids (step 5.4, first form): node-centred control volumes, upstream mobility.
 
 ## include/stratonix/engines/foldframe.hpp
 
@@ -614,6 +666,21 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Realised P32 of disks (area of disk parts inside the box / box volume).
 - `std::pair<double, double> horizontal_stress(double sigma_v, double pore, double alpha, double young, double poisson, double e_h, double e_H);`  
   Horizontal stresses of a layer (Thiercelin and Plumb 1994): returns (sigma_h, sigma_H) in Pa.
+
+## include/stratonix/engines/geomech.hpp
+
+- `(file)`  
+  Three-dimensional mechanics on the volume mesh (STX-TN-19 sections 7 to 9): the change from a balanced start, faults that are bonded or frictional, and coupling with pressure. Inside: tension positive. Fault results: compression positive.
+- `struct TiedDofs { std::vector<int> nodes; int direction = 2; double force = 0; };`  
+  Nodes that move together in one direction and carry one force (N), as under a rigid plate.
+- `struct FaultPoint`  
+  A fault at one point. Bonded faults keep their two walls together with the stiffnesses.
+- `std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;`  
+  Extra traction through the walls, on the footwall by the hanging wall (tension positive, Pa); may be empty.
+- `struct State { std::vector<double> displacement; std::vector<Vec3> slip; };`  
+  Carried from one load step to the next.
+- `struct CoupledInput`  
+  Two-way coupling (section 9.1): one implicit step of pressure and mechanics together.
 
 ## include/stratonix/engines/geophysics.hpp
 
@@ -810,6 +877,19 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Bilinear value of a map at (x, y).
 - `double eroded_section(const std::vector<std::pair<double, double>>& log, double phi0, double c);`  
   Eroded section from a porosity log (depth below the unconformity, porosity) against the normal Athy trend phi0 exp(-c z): the maximum burial minus the present depth (m).
+
+## include/stratonix/engines/stability.hpp
+
+- `(file)`  
+  Fault stability with a stress path (STX-TN-19 section 4). Plain values in SI units; compression and pressure positive; stresses as xx, yy, zz, xy, xz, yz (east, north, up).
+- `Vec3 plane_normal(double strike, double dip);`  
+  Upward unit normal of a plane with strike (dip to the right of strike) and dip, in rad.
+- `struct PlaneStress { double sigma_n = 0, tau = 0, ts = 0, td = 0; };`  
+  Normal and shear stress on a plane, and the slip and dilation tendencies (equation 3).
+- `struct CriticalPressure`  
+  Pressure changes, signed: at or above zero for injection, at or below zero for depletion. Infinite when the state is never reached.
+- `CriticalPressure critical_pressure(const double S[6], const double A[6], double pp, const Vec3& n, double friction, double cohesion, int direction = 1);`  
+  Exact answer of equation 5 for total stress S + q A and pressure pp + q. `direction` +1 searches q >= 0 (injection), -1 searches q <= 0 (depletion).
 
 ## include/stratonix/engines/structure.hpp
 
@@ -1209,6 +1289,17 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `double depth_to_time_safe(const VelocityModel& m, double x, double y, double z);`  
   Two-way time at a depth; NaN where the velocity model is undefined (outside the time surfaces).
 
+## include/stratonix/io/volume_mesh.hpp
+
+- `(file)`  
+  Reading and writing unstructured meshes: Gmsh .msh (2.2 and 4.1, ASCII) and .vtu (STX-TN-19 section 5.4).
+- `struct TaggedMesh`  
+  A mesh as it is in the file: tags are not yet linked to units and faults.
+- `struct MeshLinks`  
+  What the description says about the file (simulate.mesh). Anything unlinked is refused.
+- `void write_msh(const VolumeMesh& m, const std::filesystem::path& p, const std::string& version = "2.2");`  
+  Units are tagged from 1; the walls of fault f (from 0) are tagged 100 + 10 f and 101 + 10 f.
+
 ## include/stratonix/io/welldata.hpp
 
 - `(file)`  
@@ -1373,6 +1464,13 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `void ensure_new_output_dir(const std::filesystem::path& out_dir);`  
   Refuse to write into an existing non-empty folder.
 
+## include/stratonix/package/simulate.hpp
+
+- `(file)`  
+  `stratonix simulate` (STX-TN-19): mesh, properties, schedule, coupling, restart and outputs.
+- `SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});`  
+  Run the description's `simulate` block into a new or empty folder.
+
 ## include/stratonix/package/uncertainty.hpp
 
 - `std::uint64_t member_seed(std::uint64_t seed, std::uint64_t member);`  
@@ -1452,6 +1550,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 
 ## include/stratonix/repr/faultrock.hpp
 
+- `std::vector<double> fault_friction, fault_cohesion;`  
+  geomechanics step 1 (STX-TN-19 section 4): friction and cohesion of single model faults (NaN or a short list: the values above), and a pressure change with the stress path dSh/dp = dSH/dp.
 - `bool lateral = false;`  
   stage 4B (STX-TN-15 section 5.3, I-033): mechanical stratigraphy. Per model unit (E Pa, nu, Biot alpha; NaN = the regime ratios), the horizontal stresses follow the uniaxial-strain relation plus the tectonic strains e_h, e_H (e_H along `azimuth`, rad) (Thiercelin and Plumb 1994).
 - `std::vector<double> prof_z, prof_sv, prof_sh, prof_sH, prof_pp;`  
@@ -1460,6 +1560,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Stress tensor (Pa; xx, yy, zz, xy, xz, yz) and pore pressure at depth z (m) in a model unit.
 - `struct FaultRockPoint`  
   Attributes at one point of a fault surface. Missing values are NaN, with the reasons in `missing`.
+- `double dp_slip = kNaN, dp_open = kNaN, dp_first = kNaN, margin = kNaN, dp_held = kNaN;`  
+  geomechanics step 1, with a pressure change (signed like it; NaN when never reached): change to slip and to opening along the stress path, which comes first (0 neither, 1 slip, 2 opening), what is left of the first one after the change (negative: exceeded), and the change to slip or opening with total stress held.
+- `double fault_friction(const StressInput& s, int fault);`  
+  Friction and cohesion that apply to a model fault.
 - `std::vector<FaultRockPoint> fault_rock_surface(const Model& m, const FaultSurface& fs, const FaultRockInput& in, const StressInput& s, double max_extent = 1.0);`  
   Attributes at every lattice node of a fault surface (invalid outside `max_extent` or the domain).
 - `struct CurvatureGrids`  
@@ -1532,6 +1636,23 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Extractor plugin returning a tetrahedral grid from a corner-point grid (built-in: "tetrahedral").
 - `class UpscalerPlugin : public registry::PluginBase, public Upscaler {};`  
   Upscaler plugin (built-in: "volume_weighted_mean").
+
+## include/stratonix/repr/mesher.hpp
+
+- `(file)`  
+  Unstructured meshes with clean faults (STX-TN-19 section 5): the two generators, the opening of fault walls, and the overlap polygons that join walls whose faces do not match.
+- `class Mesher : public registry::PluginBase`  
+  Plugin interface of kind Mesher.
+- `MeshResult generate_mesh(const Model& m, const MesherOptions& o);`  
+  Generate a mesh; throws Error(Build) with the place when rules 1 to 3 of section 5.1 cannot be met.
+- `using FaultCoordinates = std::function<std::array<double, 2>(const Vec3&)>;`  
+  Coordinates on a fault surface: along strike and depth.
+- `FaultCoordinates fitted_plane_coordinates(const VolumeMesh& m, int fault);`  
+  The same from a plane fitted to the walls of one fault, for a mesh without a model (planar faults only).
+- `std::vector<int> open_walls(VolumeMesh& m, const std::vector<WallFace>& faces);`  
+  Open faults given as shared surfaces: one copy of a node per group of cells that can be reached around it without crossing a fault. `faces` holds triangles or quads (node[3] = -1) with their fault; `wall` and `cell` are filled here. Returns, per node, the node it was copied from.
+- `struct CleanFaults { double max_distance = 0; std::size_t crossing_fault = 0, crossing_unit = 0; };`  
+  Largest distance of a wall node from its fault, and cells that cross a fault or a unit boundary (C46).
 
 ## include/stratonix/repr/repr.hpp
 

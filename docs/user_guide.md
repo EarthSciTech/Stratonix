@@ -355,6 +355,30 @@ fault_rock:
   - slip tendency;
   - dilation tendency;
   - the pore-pressure increase to reactivation (MPa).
+
+  `stress.faults` gives single faults their own strength, instead of the values for the whole model
+  (rule F53): `faults: [{fault: F2, friction: "0.5 ratio | ...", cohesion: "0.5 MPa | ..."}]`.
+- **Injection and depletion** (`stress.pressure_change`). The pressure to reactivate above assumes
+  that the total stress does not change. Injection and depletion change the horizontal stresses too.
+  Give the pressure change and how much of it both horizontal total stresses follow:
+
+  ```yaml
+  stress:
+    # regime, pore_pressure_gradient, friction as before
+    pressure_change:
+      delta: "5 MPa | assumed | injection; below zero for depletion"
+      stress_path: "0.6 ratio | assumed | biot (1 - 2 nu) / (1 - nu)"
+  ```
+
+  Every point of every fault then gets the exact pressure change at which it slips, the change at
+  which it opens, which of the two comes first, and the margin left after `delta`. The same is given
+  with the total stress held, because neither treatment is always the cautious one. The values are in
+  `csv/<fault>_fault_attributes.csv`, the fault's `.vtu` file, two figures per fault
+  (`fault-dp-path`, `fault-margin`) and the summary table. The smallest values per fault are key
+  numbers ("Stability ..."), so an `uncertainty` block that varies the SHmax direction, the stresses
+  or the friction reports their range over the members. The stress path is that of a wide, flat
+  reservoir; it does not hold at reservoir edges or where the reservoir is offset. Check C45
+  compares the result with the simple formula. Example: `fault_stability_injection`.
 - **Curvature** (`outputs.curvature: {horizons, fracture_threshold}`). Curvature maps with
   fracture-trend ticks, and nine curvature grids per horizon (`exports/curvature/`). Curvature is
   positive where the surface is convex upwards.
@@ -1137,6 +1161,7 @@ exports and figures.
 | C42 MEM calibration | a pressure or stress measurement differs from the MEM by more than the tolerance, or a FIT exceeds the breakdown pressure |
 | C43 mud-weight window | a drilled mud weight or recorded event disagrees with the window |
 | C44 fracture slip under the pressure change | information: samples where a fracture set is critically stressed before and after `mem.pressure_change` |
+| C45 critical pressure | with total stress held, the exact pressure to slip differs from the simple formula, or a reported pressure exceeds the pressure to opening (only with `stress.pressure_change`) |
 
 Targets are reported, never used to tune the model.
 

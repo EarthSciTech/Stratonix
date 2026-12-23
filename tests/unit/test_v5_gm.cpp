@@ -2,14 +2,19 @@
 // description block. Written first (part GM-0); each part of section 13 makes its tests pass. The
 // tolerances are those of the note and are never loosened.
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <random>
 
 #include "gm_fixture.hpp"
 #include "v2_fixture.hpp"
 #include "stratonix/engines/stability.hpp"
+#include "stratonix/package/uncertainty.hpp"
 
 using namespace stratonix;
 using namespace gmfx;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -367,10 +372,97 @@ TEST_CASE("T1.4 exact solution against a scan with bisection on 4000 random stat
       worst = std::max(worst, std::fabs(got - ref) / MPa);
     }
     std::printf("  %s: %d states reach slip within 80 MPa, largest difference %.3g MPa, %d states differ\n", dir > 0 ? "injection" : "depletion", found, worst, differ);
-    CHECK(found > 1000);
+    CHECK(found > (dir > 0 ? 1000 : 400));  // the comparison covers enough states (depletion reaches slip less often)
     CHECK(worst <= 1e-6);
     CHECK(differ == 0);
   }
+}
+
+namespace {
+/// One planar fault (strike 000, dip 60 east) in a flat model with a regime of stress gradients.
+std::string stability_text(const std::string& stress_extra, const std::string& friction = "0.6", const std::string& extra = "") {
+  using namespace v2fx;
+  std::string fault = planar_fault("F1", "1", "[5000, 5000] m", "1300 m", "0 deg", "60 deg", "100000 m", "max: " + q("100 m"), "dip_slip");
+  const std::string free = "upper_tip: {rule: free}";  // the fault stops at 900 m: at the surface every stress is zero
+  fault.replace(fault.find(free), free.size(), "upper_tip: {rule: depth, depth: " + q("900 m") + "}");
+  return model_yaml(fault, "", {1000, 1200, 1400, 1600},
+                    "stress:\n  regime: {sv_gradient: " + q("22.5 MPa/km") + ", shmax_ratio: " + q("0.85 ratio") + ", shmin_ratio: " + q("0.72 ratio") + ", shmax_azimuth: " +
+                        q("20 deg") + "}\n  pore_pressure_gradient: " + q("10 MPa/km") + "\n  friction: " + q(friction + " ratio") + "\n" + stress_extra + extra);
+}
+std::string change(double mpa, double path) {
+  return "  pressure_change: {delta: " + v2fx::q(fmt_fixed(mpa, 2) + " MPa") + ", stress_path: " + v2fx::q(fmt_fixed(path, 2) + " ratio") + "}\n";
+}
+}  // namespace
+TEST_CASE("T1.5 fault stability in a model: injection and depletion, strength per fault, check C45") {
+  using namespace v2fx;
+  const Vec3 n{std::sin(rad(60)), 0, std::cos(rad(60))};
+  const double z = 1300, sv = 22.5e3 * z, sH = 0.85 * sv, sh = 0.72 * sv, pp = 10e3 * z;
+  const auto S = tensor(sH, sh, sv, 20);
+  int reached = 0;
+  for (auto [delta, path] : {std::pair{5.0, 0.6}, {-8.0, 0.6}, {-8.0, 0.98}}) {
+    desc::Description d;
+    auto m = build_text(stability_text(change(delta, path)), &d);
+    const auto p = repr::fault_rock_at(*m, 0, {5000, 5000, -z}, fault_rock_input(d, *m), stress_input(d, *m));
+    const double dir = delta < 0 ? -1 : 1;
+    const std::array<double, 6> A{path, path, 0, 0, 0, 0};
+    const double lim = delta < 0 ? pp : 100 * MPa;
+    auto reach = [&](const std::array<double, 6>& a) {
+      auto f = [&](double x) { return excess(S, a, pp, n, 0.6, 0, dir * x); };
+      for (int i = 1; i <= 4000; ++i)
+        if (f(lim * i / 4000) >= 0) return dir * root(f, lim * (i - 1) / 4000, lim * i / 4000);
+      return kNaN;
+    };
+    const double want = reach(A);
+    std::printf("  change %+.0f MPa, path %.2f: slip at %.4f MPa, opening at %.4f MPa, first %d, margin %.4f MPa, total stress held %.4f MPa\n", delta, path, p.dp_slip / MPa, p.dp_open / MPa,
+                p.first, p.margin / MPa, p.dp_held / MPa);
+    if (std::isfinite(want)) {
+      ++reached;
+      CHECK(relative("slip along the path", want, p.dp_slip, "Pa") <= 1e-9);
+      CHECK_NEAR(p.margin, std::fabs(p.dp_first) - std::fabs(delta) * MPa, 1e-3);
+      CHECK(p.first == 1);
+    } else {
+      CHECK(p.first == 0);
+      CHECK(p.missing.find("never reached") != std::string::npos);
+    }
+    if (delta > 0) CHECK(relative("total stress held", p.dp, p.dp_held, "Pa") <= 1e-9);
+    const auto r = checks_for(*m, d);
+    const auto* c = find_check(r, "C45", "F1");
+    REQUIRE(c != nullptr);
+    std::printf("  C45: %s\n", c->detail.c_str());
+    CHECK(c->passed);
+  }
+  CHECK(reached == 2);  // injection, and depletion with the steep path; the gentle one never slips
+  // the entry of a fault replaces the model's friction and cohesion
+  desc::Description d;
+  auto m = build_text(stability_text("  faults: [{fault: F1, friction: " + q("0.3 ratio") + ", cohesion: " + q("1 MPa") + "}]\n"), &d);
+  const auto p = repr::fault_rock_at(*m, 0, {5000, 5000, -z}, fault_rock_input(d, *m), stress_input(d, *m));
+  CHECK_NEAR(p.dp, p.sigma_n - pp - (p.tau - 1e6) / 0.3, 1e-3);
+  CHECK(find_check(checks_for(*m, d), "C45") == nullptr);
+}
+TEST_CASE("T1.6 a sweep of SHmax and friction reports the range and the worst case of every fault") {
+  using namespace v2fx;
+  const std::string key = "Stability F1: smallest change to slip or opening, along the stress path";
+  const fs::path dir = fs::path(stxtest::tmp_dir()) / "gm_sweep";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string text = stability_text(change(5, 0.6), "0.6",
+      "uncertainty:\n  members: " + q("24 ordinal") + "\n  seed: " + q("20261223 ordinal") + "\n  parameters:\n    - {path: stress.regime.shmax_azimuth, distribution: uniform, min: " +
+      q("0 deg") + ", max: " + q("180 deg") + "}\n    - {path: stress.friction, distribution: uniform, min: " + q("0.5 ratio") + ", max: " + q("0.7 ratio") + "}\n");
+  std::ofstream(dir / "model.yaml") << text;
+  unc::EnsembleOptions o;
+  o.figures = false;
+  const auto r = unc::run_ensemble(dir / "model.yaml", dir / "out", o);
+  const unc::KeyStats* s = nullptr;
+  for (auto& k : r.stats)
+    if (k.key == key) s = &k;
+  REQUIRE(s != nullptr);
+  double lo = 1e300, hi = -1e300;
+  for (auto& m : r.members)
+    for (auto& [k, v] : m.keys)
+      if (k == key) { lo = std::min(lo, v); hi = std::max(hi, v); }
+  std::printf("  smallest change to slip over the sweep: %.2f to %.2f MPa\n", lo, hi);
+  CHECK(lo > 0);
+  CHECK(hi > lo + 0.5);
 }
 
 // ------------------------------------------------------------------ T2 pressure (GM-5)

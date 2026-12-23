@@ -152,10 +152,12 @@ function(stx_gm_test exe name case part)
   endif()
 endfunction()
 stx_gm_test(test_v5_gm gm_description "D1 |D2 " "")
-stx_gm_test(test_v5_gm gm_T1_1 "T1.1 " "GM-1")
-stx_gm_test(test_v5_gm gm_T1_2 "T1.2 " "GM-1")
-stx_gm_test(test_v5_gm gm_T1_3 "T1.3 " "GM-1")
-stx_gm_test(test_v5_gm gm_T1_4 "T1.4 " "GM-1")
+stx_gm_test(test_v5_gm gm_T1_1 "T1.1 " "")
+stx_gm_test(test_v5_gm gm_T1_2 "T1.2 " "")
+stx_gm_test(test_v5_gm gm_T1_3 "T1.3 " "")
+stx_gm_test(test_v5_gm gm_T1_4 "T1.4 " "")
+stx_gm_test(test_v5_gm gm_T1_5 "T1.5 " "")
+stx_gm_test(test_v5_gm gm_T1_6 "T1.6 " "")
 stx_gm_test(test_v5_gm gm_T2_1 "T2.1 " "GM-5")
 stx_gm_test(test_v5_gm gm_T2_2_3 "T2.2 " "GM-5")
 stx_gm_test(test_v5_gm gm_T2_4 "T2.4 " "GM-2|GM-5")
@@ -199,7 +201,7 @@ add_test(NAME cli_build_example COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:str
          -DDESC=${PROJECT_SOURCE_DIR}/examples/synthetic_fold_two_faults.yaml -DOUT=${STX_TEST_TMP}/cli_build_example
          -P ${CMAKE_CURRENT_SOURCE_DIR}/RunBuild.cmake)
 # The worked examples of the user guide build with every check passing.
-foreach(ex one_fault dome_blind_fault implicit_from_samples layered_faults_sheet listric_rollover fault_system_relay_splay thrust_repeated_section strike_slip_offset oblique_fault trishear_fold fault_bend_fold detachment_folds unconformity_onlap_pinchout growth_fault prograding_wedge salt_pillow_withdrawal salt_diapir_crestal_faults compaction_drape rift_inversion_history implicit_unconformity_from_samples implicit_relay_splay_from_samples implicit_detachment_folds_from_samples implicit_faults_series_from_data hybrid_fault_fold_conditioning fault_system_uncertainty salt_sheet_drape saucer_sill_forced_fold injectite_complex negative_flower thrust_duplex breached_relay growth_fault_decay polygonal_faults tangential_clinoforms channels_and_lobes restoration_and_backstripping basin_heat_pressure_fractures wells_logs_ages time_depth_conversion geostat_properties fault_following_grid mem_synthetic forge_58-32_mem mem_multiwell)
+foreach(ex one_fault dome_blind_fault implicit_from_samples layered_faults_sheet listric_rollover fault_system_relay_splay thrust_repeated_section strike_slip_offset oblique_fault trishear_fold fault_bend_fold detachment_folds unconformity_onlap_pinchout growth_fault prograding_wedge salt_pillow_withdrawal salt_diapir_crestal_faults compaction_drape rift_inversion_history implicit_unconformity_from_samples implicit_relay_splay_from_samples implicit_detachment_folds_from_samples implicit_faults_series_from_data hybrid_fault_fold_conditioning fault_system_uncertainty salt_sheet_drape saucer_sill_forced_fold injectite_complex negative_flower thrust_duplex breached_relay growth_fault_decay polygonal_faults tangential_clinoforms channels_and_lobes restoration_and_backstripping basin_heat_pressure_fractures wells_logs_ages time_depth_conversion geostat_properties fault_following_grid mem_synthetic forge_58-32_mem mem_multiwell fault_stability_injection)
   add_test(NAME cli_build_${ex} COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:stratonix>
            -DDESC=${PROJECT_SOURCE_DIR}/examples/${ex}.yaml -DOUT=${STX_TEST_TMP}/cli_build_${ex}
            -P ${CMAKE_CURRENT_SOURCE_DIR}/RunBuild.cmake)

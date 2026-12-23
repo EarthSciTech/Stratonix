@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "stratonix/engines/stability.hpp"
 #include "stratonix/core/linalg.hpp"
 #include "stratonix/core/util.hpp"
 #include "stratonix/repr/repr.hpp"
@@ -70,6 +71,15 @@ void stress_at(const StressInput& s, int unit, double z, double S6[6], double& p
   S6[1] = sH * cs * cs + sh * sn * sn;
   S6[3] = (sH - sh) * sn * cs;
   S6[4] = S6[5] = 0;
+}
+
+double fault_friction(const StressInput& s, int fault) {
+  const auto f = static_cast<std::size_t>(fault);
+  return f < s.fault_friction.size() && !std::isnan(s.fault_friction[f]) ? s.fault_friction[f] : s.friction;
+}
+double fault_cohesion(const StressInput& s, int fault) {
+  const auto f = static_cast<std::size_t>(fault);
+  return f < s.fault_cohesion.size() && !std::isnan(s.fault_cohesion[f]) ? s.fault_cohesion[f] : s.cohesion;
 }
 
 FaultRockPoint fault_rock_at(const Model& m, int fault, const Vec3& p, const FaultRockInput& in, const StressInput& s) {
@@ -171,8 +181,24 @@ FaultRockPoint fault_rock_at(const Model& m, int fault, const Vec3& p, const Fau
     out.td = s1 > s3 ? (s1 - out.sigma_n) / (s1 - s3) : kNaN;
     const double s1e = s1 - pp, s3e = s3 - pp;
     out.ts_max = s3e > 0 ? (s1e - s3e) / (2 * std::sqrt(s1e * s3e)) : kNaN;
-    if (std::isnan(s.friction)) add_missing(out, "reactivation: no friction");
-    else out.dp = sne - (out.tau - s.cohesion) / s.friction;
+    const double mu = fault_friction(s, fault), co = fault_cohesion(s, fault);
+    if (std::isnan(mu)) add_missing(out, "reactivation: no friction");
+    else out.dp = sne - (out.tau - co) / mu;
+    if (s.change && !std::isnan(mu)) {
+      const int dir = s.delta < 0 ? -1 : 1;
+      const double A[6] = {s.stress_path, s.stress_path, 0, 0, 0, 0}, none[6] = {0, 0, 0, 0, 0, 0};
+      // a pressure below zero cannot be reached: a depletion larger than the pore pressure counts as never
+      auto reached = [&](double q) { return std::isfinite(q) && (dir > 0 || -q <= pp) ? q : kNaN; };
+      const auto c = stability::critical_pressure(S6, A, pp, n, mu, co, dir);
+      out.dp_slip = reached(c.slip);
+      out.dp_open = reached(c.opening);
+      out.dp_first = reached(c.value());
+      out.first = std::isnan(out.dp_first) ? 0 : c.first == stability::First::Slip ? 1 : 2;
+      if (out.first) out.margin = std::fabs(out.dp_first) - std::fabs(s.delta);
+      else add_missing(out, "slip along the stress path: never reached");
+      const auto h = stability::critical_pressure(S6, none, pp, n, mu, co, dir);
+      out.dp_held = reached(h.value());
+    }
   } else {
     add_missing(out, "tendencies: no stress");
   }

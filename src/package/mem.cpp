@@ -15,6 +15,7 @@
 #include "stratonix/core/units.hpp"
 #include "stratonix/core/util.hpp"
 #include "stratonix/engines/mem.hpp"
+#include "stratonix/engines/stability.hpp"
 #include "stratonix/engines/wells.hpp"
 #include "stratonix/io/welldata.hpp"
 
@@ -766,24 +767,15 @@ MemBuild mem_well(const desc::Description& d, const Model& m, std::size_t wk, Jo
       for (std::size_t k = 0; k < PC.fractures.size(); ++k) {
         s.ts0.push_back(tendency(s.sH, s.sh, s.sv, s.pp, k));
         s.ts1.push_back(tendency(s.sH2, s.sh2, s.sv, s.pp2, k));
-        // least change of the same sign as delta that makes the set slip
+        // least change of the same sign as delta that makes the set slip, down to zero pressure or up
+        // to the vertical stress (the exact answer of STX-TN-19 equation 5)
         auto g = [&](double x) { return slip_index(s.sH + A * x, s.sh + A * x, s.sv, s.pp + x, k); };
-        double least = kNaN;
-        if (g(0) > 0) least = 0;
-        else {
-          const double lim = dp < 0 ? -s.pp : std::max(s.sv, 1.0);
-          double prev = 0;
-          for (int it = 1; it <= 400; ++it) {
-            const double x = lim * it / 400.0;
-            if (g(x) > 0) {
-              double a = prev, b = x;
-              for (int j = 0; j < 80; ++j) { const double mid = 0.5 * (a + b); (g(mid) > 0 ? b : a) = mid; }
-              least = b;
-              break;
-            }
-            prev = x;
-          }
-        }
+        const double ca = std::cos(az), sa = std::sin(az);
+        const double S6[6] = {s.sH * ca * ca + s.sh * sa * sa, s.sH * sa * sa + s.sh * ca * ca, s.sv, (s.sH - s.sh) * ca * sa, 0, 0}, A6[6] = {A, A, 0, 0, 0, 0};
+        const auto& fr = PC.fractures[k];
+        const double x = stability::critical_pressure(S6, A6, s.pp, Vec3{fset_n[k][0], fset_n[k][1], fset_n[k][2]}, fr.friction.si(),
+                                                      fr.cohesion.present ? fr.cohesion.si() : 0.0, dp < 0 ? -1 : 1).slip;
+        const double least = std::isfinite(x) && std::fabs(x) <= (dp < 0 ? s.pp : std::max(s.sv, 1.0)) ? x : kNaN;
         s.slip.push_back(least);
         auto& fs = sets[k];
         ++fs.samples;

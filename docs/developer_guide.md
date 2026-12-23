@@ -182,6 +182,20 @@ reason in `missing` when an input is absent. A new attribute is:
 - a summary row in `fault_rock_rows`;
 - an analytical case in `test_v2_faultrock`.
 
+The slip condition itself is in `engines/stability.hpp` (geomechanics step 1, STX-TN-19): plain
+values in SI units, compression positive, stresses as xx, yy, zz, xy, xz, yz. `critical_pressure`
+gives the exact pressure change to slip and to opening for a total stress that changes in proportion
+to the pressure. `fault_rock_at` and the fracture sets of the earth model both call it, so there is
+one formula in the code. The representation layer links the engines for these plain-value functions
+only; anything about a model still goes through the `Model` interface and its capabilities.
+
+### Geomechanics (STX-TN-19, in progress)
+
+Section 13 of the note gives the order of work, parts GM-0 to GM-9. The tests with known answers were
+written first (`test_v5_gm`, `test_v5_gm_mesh`), one `ctest` entry each (`gm_...`). A test whose part
+is not built yet passes only when it stops with "not implemented until part GM-n"; the part that
+builds the feature removes that condition in `tests/StageTests.cmake`.
+
 ### Grids and properties (2026.3)
 
 `repr/grid.hpp` takes plain inputs (`GridOptions`, `PropertyInputs`, `FaultRockInput`).

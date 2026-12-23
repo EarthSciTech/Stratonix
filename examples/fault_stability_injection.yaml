@@ -1,0 +1,95 @@
+# Worked example: how close two faults are to slipping, and the pressure rise that makes them slip
+# (geomechanics step 1, STX-TN-19 section 4). The pore pressure rises by 5 MPa; the horizontal
+# total stresses follow it by 0.6 of the change. Fault F2 has its own friction and cohesion. The
+# ensemble turns SHmax and varies the friction. DESIGN model; every value is generic and assumed.
+stratonix_schema: 1
+model: {name: example_fault_stability, version: "1.0.0", status: DESIGN,
+        title: "Fault stability under injection"}
+crs: {name: "local engineering frame", epsg: 0, vertical_datum: "model datum, z = 0", length_unit: m}
+domain:
+  origin: "[0, 0] m | user_instruction | worked example"
+  size:   "[10000, 10000] m | user_instruction | worked example"
+  depth_range: "[0, 3000] m | user_instruction | worked example"
+  grid_spacing: "100 m | user_instruction | worked example"
+wells:
+  - name: W1
+    role: control
+    head: "[1000, 1000] m | user_instruction | worked example: control well, fixed block"
+    tops:
+      H1: "1400 m | user_instruction | worked example"
+      H2: "1600 m | user_instruction | worked example"
+      H3: "1800 m | user_instruction | worked example"
+      H4: "2000 m | user_instruction | worked example"
+stratigraphy:
+  reference: {well: W1}
+  horizons: [{name: H1, intended_offset: true}, {name: H2}, {name: H3}, {name: H4, intended_offset: true}]   # the faults cut top and base on purpose
+  units:
+    - {name: Unit_1, top: H1, base: H2}
+    - {name: Unit_2, top: H2, base: H3}
+    - {name: Unit_3, top: H3, base: H4}
+structure:
+  regional: {type: flat}
+faults:
+  - name: F1
+    age: "2 ordinal | user_instruction | worked example"
+    geometry:
+      type: planar
+      reference_point: "[4000, 5000] m | user_instruction | worked example"
+      reference_depth: "1700 m | user_instruction | worked example"
+      strike: "10 deg | user_instruction | worked example"
+      dip: "60 deg | user_instruction | worked example"
+    extent:
+      upper_tip: {rule: depth, depth: "1200 m | user_instruction | worked example"}
+      lower_tip: {rule: depth, depth: "2300 m | user_instruction | worked example"}
+      length: "5000 m | user_instruction | worked example"
+    throw:
+      max: "60 m | user_instruction | worked example"
+      profile_dip: {type: flat_topped, taper: "0.5 fraction | user_instruction | worked example"}
+      profile_strike: {type: flat_topped, taper: "0.5 fraction | user_instruction | worked example"}
+    slip_mode: dip_slip
+    hanging_wall: {type: rigid}
+  - name: F2
+    age: "1 ordinal | user_instruction | worked example"
+    geometry:
+      type: planar
+      reference_point: "[7500, 5000] m | user_instruction | worked example"
+      reference_depth: "1700 m | user_instruction | worked example"
+      strike: "80 deg | user_instruction | worked example"
+      dip: "70 deg | user_instruction | worked example"
+    extent:
+      upper_tip: {rule: depth, depth: "1200 m | user_instruction | worked example"}
+      lower_tip: {rule: depth, depth: "2300 m | user_instruction | worked example"}
+      length: "2500 m | user_instruction | worked example"
+    throw:
+      max: "40 m | user_instruction | worked example"
+      profile_dip: {type: flat_topped, taper: "0.5 fraction | user_instruction | worked example"}
+      profile_strike: {type: flat_topped, taper: "0.5 fraction | user_instruction | worked example"}
+    slip_mode: dip_slip
+    hanging_wall: {type: rigid}
+frame: {fixed: {well: W1}}
+stress:
+  regime:
+    sv_gradient: "22.5 MPa/km | assumed | worked example"
+    shmax_ratio: "0.85 ratio | assumed | worked example"
+    shmin_ratio: "0.72 ratio | assumed | worked example"
+    shmax_azimuth: "20 deg | assumed | worked example"
+  pore_pressure_gradient: "10 MPa/km | assumed | worked example"
+  friction: "0.6 ratio | assumed | worked example"
+  cohesion: "0 MPa | assumed | worked example"
+  faults:
+    - {fault: F2, friction: "0.5 ratio | assumed | worked example: clay-rich", cohesion: "0.5 MPa | assumed | worked example"}
+  pressure_change:
+    delta: "5 MPa | assumed | worked example: injection"
+    stress_path: "0.6 ratio | assumed | worked example: biot 0.9, Poisson's ratio 0.25"
+uncertainty:
+  members: "12 ordinal | user_instruction | worked example"
+  seed: "20261223 ordinal | user_instruction | worked example"
+  parameters:
+    - {path: stress.regime.shmax_azimuth, distribution: uniform, min: "0 deg | assumed | worked example", max: "90 deg | assumed | worked example"}
+    - {path: stress.friction, distribution: uniform, min: "0.5 ratio | assumed | worked example", max: "0.7 ratio | assumed | worked example"}
+outputs:
+  sections:
+    - name: XS_EW
+      polyline: "[[500, 5000], [9500, 5000]] m | user_instruction | worked example: across both faults"
+  vertical_exaggeration: "2 ratio | user_instruction | worked example"
+  exports: [petrel, vtk, csv]

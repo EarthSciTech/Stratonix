@@ -14,6 +14,16 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   `simulate` (rules F53 to F58), units `h`, `d`, `yr`, `kg/s`, `Mt/yr`, `m3/s`, `m3/d`, `1/Pa`,
   `1/bar`, `1/K` and `GPa/m`, the interfaces, and 42 tests with known answers, each expected to stop
   with "not implemented until part GM-n" until that part is built.
+- Fault stability with a stress path (part GM-1): the exact pressure change at which every point of a
+  fault slips or opens when the horizontal total stresses follow the pressure (`stress.pressure_change`),
+  for injection and depletion, the margin left after a given change, and friction and cohesion per
+  fault (`stress.faults`). New columns, VTK arrays, figures (`fault-dp-path`, `fault-margin`), summary
+  rows and key numbers for sweeps; check C45; example `fault_stability_injection`.
+
+### Changed
+
+- The fracture sets of the 1D mechanical earth model take their change to slip from the same exact
+  formula instead of a scan. Outputs of descriptions without the new keys keep their bytes.
 
 ## [2026.5.2] - 2026-12-23 - Cut-off lines reach the tip line; scale bars
 

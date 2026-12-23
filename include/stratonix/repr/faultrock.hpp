@@ -23,6 +23,12 @@ struct StressInput {
   double g[6] = {0, 0, 0, 0, 0, 0};  ///< total stress per metre of depth (Pa/m): xx, yy, zz, xy, xz, yz (east, north, up)
   double pp = 0;                     ///< pore pressure per metre of depth (Pa/m)
   double friction = kNaN, cohesion = 0;
+  /// geomechanics step 1 (STX-TN-19 section 4): friction and cohesion of single model faults (NaN or
+  /// a short list: the values above), and a pressure change with the stress path dSh/dp = dSH/dp.
+  std::vector<double> fault_friction, fault_cohesion;
+  bool change = false;
+  double delta = 0;        ///< Pa; above zero injection, below zero depletion
+  double stress_path = 0;
   /// stage 4B (STX-TN-15 section 5.3, I-033): mechanical stratigraphy. Per model unit (E Pa, nu,
   /// Biot alpha; NaN = the regime ratios), the horizontal stresses follow the uniaxial-strain
   /// relation plus the tectonic strains e_h, e_H (e_H along `azimuth`, rad) (Thiercelin and Plumb 1994).
@@ -44,11 +50,20 @@ struct FaultRockPoint {
   double sgr = kNaN, csp = kNaN, thickness = kNaN, seal_bar = kNaN;
   double sigma_n = kNaN, tau = kNaN, ts = kNaN, td = kNaN, dp = kNaN;  ///< Pa; tendencies dimensionless
   double ts_max = kNaN;
+  /// geomechanics step 1, with a pressure change (signed like it; NaN when never reached): change to
+  /// slip and to opening along the stress path, which comes first (0 neither, 1 slip, 2 opening),
+  /// what is left of the first one after the change (negative: exceeded), and the change to slip or
+  /// opening with total stress held.
+  double dp_slip = kNaN, dp_open = kNaN, dp_first = kNaN, margin = kNaN, dp_held = kNaN;
+  int first = 0;
   int fw_unit_col = -1, hw_unit_col = -1;  ///< units at d_fw, d_hw in the restored columns (C19)
   bool near_horizon = false;               ///< within 0.5 m of a horizon on either side (C19 skips)
   bool valid = true;                       ///< false for lattice nodes outside the tip line or the domain
   std::string missing;
 };
+/// Friction and cohesion that apply to a model fault.
+double fault_friction(const StressInput& s, int fault);
+double fault_cohesion(const StressInput& s, int fault);
 FaultRockPoint fault_rock_at(const Model& m, int fault, const Vec3& p, const FaultRockInput& in, const StressInput& s);
 
 struct FaultSurface;
