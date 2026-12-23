@@ -228,6 +228,28 @@ there acts. Always look at horizons from a point just inside the block, as `scal
 mesh is returned, `generate_mesh` checks it (`clean_faults`, `volume_mesh_quality`) and refuses it with
 the place when a cell crosses a fault or a unit boundary.
 
+The second generator, `cut_tetrahedra` (part GM-4), is in `repr/mesher_tetrahedra.cpp`:
+
+1. The block is filled with regular tetrahedra, made smaller near faults and wells by bisection. Where
+   layers must be thin, the cells are regular in stretched coordinates.
+2. Faults cut the cells one by one, the youngest first, because it offsets the older ones; a fault that
+   ends on another comes after that one. The walls are opened after each cut, so an older fault is cut
+   on each side on its own.
+3. Then each horizon cuts every block. Corners close to a surface are moved onto it before cutting.
+4. After every cut, `improve` works on cells with small angles: it swaps edges and faces, removes short
+   edges, and moves corners along the surfaces they lie on. `repair` puts corners that ended up just
+   beyond a curved horizon onto it.
+
+A corner carries the set of surfaces it lies on (`Surfaces`), and may only move within them; a well is
+two such planes. Values of a surface are always read from just inside the rock and carried back to the
+corner (`fault_value`). A corner must stay in its own fault block (`project`), because an older fault
+lies elsewhere beyond a younger one. The edge of an open fault is shared by both walls and stays where
+it is. Set the environment variable `STRATONIX_MESH_TRACE` to see the cells and the smallest angle after each
+step.
+
+Mesh generators are plug-ins of kind `Mesher` (`repr/mesher.hpp`). `generate_mesh` checks the result of
+every one of them.
+
 The small files in `tests/data/geomechanics` were written by Gmsh, VTK and meshio (`gmsh_*`, `vtk_*`,
 `meshio.vtu`), and the two large ones by the note's reference script.
 

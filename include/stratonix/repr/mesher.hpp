@@ -15,7 +15,7 @@
 namespace stratonix::repr {
 
 struct MesherOptions {
-  std::string mesher = "auto";               ///< auto | layered | cut_tetrahedra
+  std::string mesher = "auto";               ///< auto | layered | cut_tetrahedra | a plug-in
   double size_fault = 0, size_well = 0, size_far = 0;  ///< m
   double layer_default = 0;                  ///< thickest layer (m)
   std::vector<double> layer_unit;            ///< per model unit, 0: the default
@@ -28,13 +28,14 @@ struct MeshResult {
   std::string mesher, reason;                ///< which generator was used, and why
   double min_map_angle = 0;                  ///< smallest angle of the map triangles (deg; layered only), corners between two fault traces left out
 };
-/// Plugin interface of kind Mesher.
+/// Plugin interface of kind Mesher; built in: "layered" and "cut_tetrahedra".
 class Mesher : public registry::PluginBase {
  public:
   virtual MeshResult generate(const Model& m, const MesherOptions& o) const = 0;
 };
-/// Generate a mesh; throws Error(Build) with the place when rules 1 to 3 of section 5.1 cannot be met. Every
-/// mesh is checked against them before it is returned.
+/// Generate a mesh. `auto` takes layered prisms, and cut tetrahedra where faults cross or pillars cannot
+/// follow them; the result says why. Every mesh is checked before it is returned; one that does not keep
+/// rules 1 to 3 of section 5.1 is refused with Error(Build) and the place.
 MeshResult generate_mesh(const Model& m, const MesherOptions& o);
 
 /// Coordinates on a fault surface: along strike, and down the dip (depth plus horizontal distance, which

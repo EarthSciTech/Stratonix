@@ -29,6 +29,11 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   cells that grow away from faults and wells; rock added around and below the model; optionally
   tetrahedra only. Models with faults that cross, or that pillars cannot follow, are refused with the
   place. Every mesh is checked before it is returned. Not used by any command yet.
+- Cut tetrahedra (part GM-4) for faults that cross, that flatten or that pillars cannot follow: the
+  youngest fault cuts first, older faults are cut on each side of it, and each horizon in every fault
+  block; poor cells are improved afterwards. `mesher: auto` takes layered prisms where they fit and
+  cut tetrahedra otherwise, and says why. Both are plug-ins of the new kind `Mesher`. Overlap polygons
+  also serve faults that a younger fault has divided into shifted pieces.
 
 ### Changed
 

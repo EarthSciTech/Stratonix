@@ -35,5 +35,6 @@ struct Crossing { int a, b; Vec3 at; };
 std::optional<Crossing> crossing_faults(const Model& m);
 
 MeshResult layered_mesh(const Model& m, const MesherOptions& o);
+MeshResult cut_tetrahedra_mesh(const Model& m, const MesherOptions& o);
 
 }  // namespace stratonix::repr

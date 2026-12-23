@@ -1550,7 +1550,7 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 
 - `(file)`  
   Plugin registry. v1: compile-time self-registration. Later: run-time loading through the C ABI in plugin_abi.h.
-- `enum class Kind { StructureBuilder, Kinematics, HangingWall, Exporter, Importer, Extractor, Check, Upscaler };`  
+- `enum class Kind { StructureBuilder, Kinematics, HangingWall, Exporter, Importer, Extractor, Check, Upscaler, Mesher };`  
   Plugin kinds known to the registry.
 - `struct PluginBase`  
   Base class of every plugin object.
@@ -1665,9 +1665,9 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `(file)`  
   Unstructured meshes with clean faults (STX-TN-19 section 5): the two generators, the opening of fault walls, and the overlap polygons that join walls whose faces do not match.
 - `class Mesher : public registry::PluginBase`  
-  Plugin interface of kind Mesher.
+  Plugin interface of kind Mesher; built in: "layered" and "cut_tetrahedra".
 - `MeshResult generate_mesh(const Model& m, const MesherOptions& o);`  
-  Generate a mesh; throws Error(Build) with the place when rules 1 to 3 of section 5.1 cannot be met. Every mesh is checked against them before it is returned.
+  Generate a mesh. `auto` takes layered prisms, and cut tetrahedra where faults cross or pillars cannot follow them; the result says why. Every mesh is checked before it is returned; one that does not keep rules 1 to 3 of section 5.1 is refused with Error(Build) and the place.
 - `using FaultCoordinates = std::function<std::array<double, 2>(const Vec3&)>;`  
   Coordinates on a fault surface: along strike, and down the dip (depth plus horizontal distance, which also serves faults that flatten).
 - `FaultCoordinates fitted_plane_coordinates(const VolumeMesh& m, int fault);`  

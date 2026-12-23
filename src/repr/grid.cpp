@@ -1032,8 +1032,13 @@ STRATONIX_REGISTER(ups_vwm, ::stratonix::registry::Kind::Upscaler, "volume_weigh
                    "Volume-weighted mean of the fine cells whose centres fall in each coarse cell",
                    [] { return std::make_unique<stratonix::repr::VolumeWeightedMean>(); })
 
+STRATONIX_DECLARE_PLUGIN_ANCHOR(mesher_layered);
+STRATONIX_DECLARE_PLUGIN_ANCHOR(mesher_cut_tetrahedra);
+
 void stratonix::repr::register_grid_plugins() {
   STRATONIX_PLUGIN_ANCHOR(ext_corner_point);
   STRATONIX_PLUGIN_ANCHOR(ext_tetrahedral);
   STRATONIX_PLUGIN_ANCHOR(ups_vwm);
+  STRATONIX_PLUGIN_ANCHOR(mesher_layered);
+  STRATONIX_PLUGIN_ANCHOR(mesher_cut_tetrahedra);
 }

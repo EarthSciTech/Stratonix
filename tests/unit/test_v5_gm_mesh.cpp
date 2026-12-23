@@ -382,6 +382,54 @@ TEST_CASE("M5a mesher auto takes cut tetrahedra where faults cross, and says why
   CHECK(r.mesher == "layered");
 }
 
+TEST_CASE("M14 cut tetrahedra on other models: tip lines, flat and curved faults, splays, salt, domes") {
+  // each of these found an error while the generator was written
+  for (const char* n : {"dome_blind_fault", "listric_rollover", "fault_bend_fold", "fault_system_relay_splay", "synthetic_fold_two_faults", "salt_diapir_crestal_faults", "mem_multiwell"}) {
+    std::printf("  %s\n", n);
+    auto model = example(n);
+    const double size = std::max(model->info().domain.sx, model->info().domain.sy);
+    auto o = options("cut_tetrahedra", size / 40, size / 10, size / 40);
+    const auto m = mesh_checks(*model, o, true, nullptr, false);
+    CHECK(volume_mesh_quality(m).min_angle >= 1);
+  }
+}
+TEST_CASE("M14a auto takes cut tetrahedra where pillars cannot follow the faults") {
+  const auto r = repr::generate_mesh(*example("synthetic_fold_two_faults"), options("auto", 200, 800, 200));
+  std::printf("  %s: %s\n", r.mesher.c_str(), r.reason.c_str());
+  CHECK(r.mesher == "cut_tetrahedra");
+  CHECK(r.reason.find("pillars") != std::string::npos);
+}
+TEST_CASE("M14b cut tetrahedra: rock around the model, wells, threads, and what is refused") {
+  auto model = crossing_faults();
+  auto o = options("cut_tetrahedra", 300, 1200, 300);
+  o.sides = 2000;
+  o.below = 1000;
+  o.well_points = {{2000, 7000}};
+  set_thread_count(1);
+  const auto a = mesh_checks(*model, o, false, nullptr, false);
+  set_thread_count(4);
+  const auto b = repr::generate_mesh(*model, o).mesh;
+  set_thread_count(0);
+  CHECK(same(a, b, 0));
+  CHECK(Box(a).lo.x == -2000);
+  CHECK(Box(a).lo.z == -4000);
+  CHECK(Box(a).hi.z == 0);
+  std::vector<double> z;
+  for (auto& p : a.nodes)
+    if (std::hypot(p.x - 2000, p.y - 7000) < 1e-9) z.push_back(p.z);
+  std::sort(z.begin(), z.end());
+  std::printf("  %zu corners on the well\n", z.size());
+  CHECK(z.size() >= 8);
+  // faults that share one flat detachment cannot be told apart there
+  std::string why;
+  try { repr::generate_mesh(*example("thrust_duplex"), options("cut_tetrahedra", 400, 800, 200)); } catch (const Error& e) { why = e.code() == ErrorCode::Build ? e.what() : ""; }
+  std::printf("  thrust_duplex: %s\n", why.c_str());
+  CHECK(!why.empty());
+  bool unknown = false;
+  try { repr::generate_mesh(*model, options("nothing")); } catch (const Error& e) { unknown = e.code() == ErrorCode::InvalidArgument; }
+  CHECK(unknown);
+}
+
 // ------------------------------------------------------------------ meshes from files (GM-2)
 TEST_CASE("M6 file with two walls: C46 to C48") {
   const auto m = two_walls();

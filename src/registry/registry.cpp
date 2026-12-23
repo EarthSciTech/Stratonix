@@ -15,6 +15,7 @@ const char* kind_name(Kind k) {
     case Kind::Importer: return "importer";
     case Kind::Extractor: return "extractor";
     case Kind::Upscaler: return "upscaler";
+    case Kind::Mesher: return "mesher";
     default: return "check";
   }
 }

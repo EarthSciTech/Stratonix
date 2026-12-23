@@ -17,9 +17,6 @@ namespace stratonix::repr {
 namespace {
 using Point2 = std::array<double, 2>;
 
-[[noreturn]] void todo(const char* f, const char* part) {
-  throw Error(ErrorCode::NotImplemented, std::string(f) + ": not implemented until part " + part + " (STX-TN-19)");
-}
 std::string place(const Vec3& p) { return "(" + fmt_fixed(p.x, 1) + ", " + fmt_fixed(p.y, 1) + ", " + fmt_fixed(p.z, 1) + ")"; }
 
 std::array<int, 4> face_key(const std::array<int, 4>& n) {
@@ -183,28 +180,56 @@ std::optional<Crossing> crossing_faults(const Model& m) {
   return {};
 }
 
+namespace {
+class LayeredMesher final : public Mesher {
+ public:
+  MeshResult generate(const Model& m, const MesherOptions& o) const override { return layered_mesh(m, o); }
+};
+class CutTetrahedraMesher final : public Mesher {
+ public:
+  MeshResult generate(const Model& m, const MesherOptions& o) const override { return cut_tetrahedra_mesh(m, o); }
+};
+}  // namespace
+
 MeshResult generate_mesh(const Model& m, const MesherOptions& o) {
-  if (o.mesher != "auto" && o.mesher != "layered" && o.mesher != "cut_tetrahedra")
-    throw Error(ErrorCode::InvalidArgument, "mesher '" + o.mesher + "': auto, layered or cut_tetrahedra");
-  if (o.mesher == "cut_tetrahedra") todo("generate_mesh", "GM-4");
-  const auto x = crossing_faults(m);
-  if (x) {
-    const auto& f = m.info().faults;
-    const std::string why = "faults " + f[static_cast<std::size_t>(x->a)].name + " and " + f[static_cast<std::size_t>(x->b)].name + " cross near " + place(x->at);
-    if (o.mesher == "layered") throw Error(ErrorCode::Build, "layered mesh: " + why + "; use the mesher cut_tetrahedra");
-    todo("generate_mesh", "GM-4");
-  }
-  auto r = layered_mesh(m, o);
+  auto make = [&](const std::string& name) { return registry::Registry::global().create<Mesher>(registry::Kind::Mesher, name)->generate(m, o); };
+  if (o.mesher != "auto" && !registry::Registry::global().find(registry::Kind::Mesher, o.mesher))
+    throw Error(ErrorCode::InvalidArgument, "mesher '" + o.mesher + "': auto, layered, cut_tetrahedra or the name of a mesher plug-in");
   // rule 6: a mesh that does not keep the rules is never handed over
-  const auto q = volume_mesh_quality(r.mesh);
-  const auto c = clean_faults(m, r.mesh);
-  auto stop = [&](const std::string& w) { throw Error(ErrorCode::Build, "layered mesh: " + w + "; the mesher cut_tetrahedra may suit this model"); };
-  if (c.crossing_fault) stop(std::to_string(c.crossing_fault) + " cells cross a fault, the first near " + place(c.where));
-  if (c.crossing_unit) stop(std::to_string(c.crossing_unit) + " cells reach into another unit, the first near " + place(c.where));
-  if (c.max_distance > 1e-6) stop("a wall lies " + fmt_shortest(c.max_distance) + " m from its fault");
-  if (!(q.min_jacobian > 0)) stop("a cell is folded");
-  if (q.open_faces || q.shared_by_more) stop("neighbouring cells do not fit together");
-  r.reason = o.mesher == "layered" ? "asked for" : "no faults cross inside the model";
+  auto check = [&](const MeshResult& r) {
+    const auto stop = [&](const std::string& w) { throw Error(ErrorCode::Build, (r.mesher == "layered" ? "layered mesh: " : r.mesher == "cut_tetrahedra" ? "cut tetrahedra: " : r.mesher + ": ") + w); };
+    const auto q = volume_mesh_quality(r.mesh);
+    const auto c = clean_faults(m, r.mesh);
+    if (c.crossing_fault) stop(std::to_string(c.crossing_fault) + " cells cross a fault, the first near " + place(c.where) + "; smaller cells at the faults can help");
+    if (c.crossing_unit) stop(std::to_string(c.crossing_unit) + " cells reach into another unit, the first near " + place(c.where));
+    if (c.max_distance > 1e-6) stop("a wall lies " + fmt_shortest(c.max_distance) + " m from its fault");
+    if (!(q.min_jacobian > 0)) stop("a cell is folded");
+    if (q.open_faces || q.shared_by_more) stop("neighbouring cells do not fit together");
+    for (std::size_t f = 0; f < m.info().faults.size(); ++f) {
+      const auto w = overlap_polygons(r.mesh, static_cast<int>(f), fault_coordinates(m, static_cast<int>(f)));
+      if (w.uncovered > 1e-6) stop("the two walls of fault " + m.info().faults[f].name + " do not cover each other: a share of " + fmt_shortest(w.uncovered) + " of a face is left");
+    }
+  };
+  std::string why = "asked for";
+  if (o.mesher == "auto" || o.mesher == "layered") {
+    try {
+      if (const auto x = crossing_faults(m)) {
+        const auto& f = m.info().faults;
+        throw Error(ErrorCode::Build, "layered mesh: faults " + f[static_cast<std::size_t>(x->a)].name + " and " + f[static_cast<std::size_t>(x->b)].name + " cross near " + place(x->at));
+      }
+      auto r = make("layered");
+      check(r);
+      r.reason = o.mesher == "layered" ? why : "pillars can follow all faults";
+      return r;
+    } catch (const Error& e) {
+      if (e.code() != ErrorCode::Build) throw;
+      if (o.mesher == "layered") throw Error(ErrorCode::Build, std::string(e.what()) + "; the mesher cut_tetrahedra may suit this model");
+      why = e.what();
+    }
+  }
+  auto r = make(o.mesher == "auto" ? "cut_tetrahedra" : o.mesher);
+  check(r);
+  r.reason = why;
   return r;
 }
 
@@ -217,28 +242,40 @@ FaultCoordinates fault_coordinates(const Model& m, int fault) {
 CleanFaults clean_faults(const Model& m, const VolumeMesh& v) {
   CleanFaults r;
   const std::size_t nf = m.info().faults.size(), nh = m.info().horizons.size();
-  FaultEval e;
-  std::vector<std::vector<double>> dist(nf), ext(nf);  // of every node
-  for (std::size_t f = 0; f < nf; ++f) {
-    m.evaluate_fault_geometry(static_cast<int>(f), v.nodes, e);
-    dist[f] = e.distance;
-    ext[f] = e.extent;
-  }
-  for (auto& w : v.walls)
-    for (int n : corners(w)) r.max_distance = std::max(r.max_distance, std::fabs(dist[static_cast<std::size_t>(w.fault)][static_cast<std::size_t>(n)]));
-  // faults: a cell with corners on both sides, where the fault moves rock
-  std::vector<Vec3> mid(v.cells());
+  // Every corner is looked at from just inside its cell: on a fault that shifts another one, rounding would
+  // decide which part of the shifted fault is meant.
+  std::vector<Vec3> mid(v.cells()), in(v.cell_nodes.size()), further(v.cell_nodes.size());
   for (std::size_t c = 0; c < v.cells(); ++c) {
     mid[c] = cell_centre(v, static_cast<int>(c));
+    for (std::size_t q = v.start[c]; q < v.start[c + 1]; ++q) {
+      const Vec3 p = v.nodes[static_cast<std::size_t>(v.cell_nodes[q])];
+      in[q] = p + normalized(mid[c] - p) * 1e-6;
+      further[q] = p + normalized(mid[c] - p) * 2e-6;
+    }
+  }
+  std::vector<std::vector<double>> dist(nf), ext(nf);  // of every corner of every cell
+  FaultEval e;
+  for (std::size_t f = 0; f < nf; ++f) {
+    m.evaluate_fault_geometry(static_cast<int>(f), in, e);
+    dist[f] = e.distance;
+    ext[f] = e.extent;
+    m.evaluate_fault_geometry(static_cast<int>(f), further, e);
+    for (std::size_t q = 0; q < in.size(); ++q) dist[f][q] = 2 * dist[f][q] - e.distance[q];  // carried back to the corner
+  }
+  for (auto& w : v.walls)
+    for (int n : corners(w))
+      for (std::size_t q = v.start[static_cast<std::size_t>(w.cell)]; q < v.start[static_cast<std::size_t>(w.cell) + 1]; ++q)
+        if (v.cell_nodes[q] == n) r.max_distance = std::max(r.max_distance, std::fabs(dist[static_cast<std::size_t>(w.fault)][q]));
+  // faults: a cell with corners on both sides, where the fault moves rock
+  for (std::size_t c = 0; c < v.cells(); ++c) {
     bool cut = false;
     for (std::size_t f = 0; f < nf && !cut; ++f) {
       Vec3 at;
       int cuts = 0;
-      for (std::size_t i = v.start[c]; i < v.start[c + 1]; ++i)
-        for (std::size_t j = v.start[c]; j < v.start[c + 1]; ++j) {
-          const auto a = static_cast<std::size_t>(v.cell_nodes[i]), b = static_cast<std::size_t>(v.cell_nodes[j]);
+      for (std::size_t a = v.start[c]; a < v.start[c + 1]; ++a)
+        for (std::size_t b = v.start[c]; b < v.start[c + 1]; ++b) {
           const double da = dist[f][a], db = dist[f][b];
-          if (da < -1e-6 && db > 1e-6) { at += v.nodes[a] + (v.nodes[b] - v.nodes[a]) * (da / (da - db)); ++cuts; }
+          if (da < -1e-6 && db > 1e-6) { at += in[a] + (in[b] - in[a]) * (da / (da - db)); ++cuts; }
         }
       if (!cuts) continue;
       const FaultSurfacePoints s(m, static_cast<int>(f));
@@ -261,7 +298,7 @@ CleanFaults clean_faults(const Model& m, const VolumeMesh& v) {
       const auto n = static_cast<std::size_t>(v.cell_nodes[q]);
       p[q] = v.nodes[n] + normalized(mid[c] - v.nodes[n]) * 1e-4;
       for (std::size_t f = 0; f < nf; ++f)
-        if (std::fabs(dist[f][n]) <= 1e-6 && ext[f][n] <= 1) {
+        if (std::fabs(dist[f][q]) <= 1e-6 && ext[f][q] <= 1) {
           forced[seen.block[c]].push_back(q);
           break;
         }
@@ -284,10 +321,10 @@ CleanFaults clean_faults(const Model& m, const VolumeMesh& v) {
     for (std::size_t c = 0; c < v.cells(); ++c)
       for (std::size_t q = v.start[c]; q < v.start[c + 1]; ++q) {
         const auto u = static_cast<std::size_t>(v.cell_unit[c]);
-        if (u == 0 || own.s(u - 1, q) <= 1e-6) below_top[q] = 1;
-        bool in = true;
-        for (std::size_t h = u; h < nh; ++h) in = in && own.s(h, q) >= -1e-6;
-        if (in) above_base[q] = 1;
+        if (u == 0 || own.s(u - 1, q) <= 1e-3) below_top[q] = 1;
+        bool above = true;
+        for (std::size_t h = u; h < nh; ++h) above = above && own.s(h, q) >= -1e-3;
+        if (above) above_base[q] = 1;
       }
   }
   for (std::size_t c = 0; c < v.cells(); ++c) {
@@ -359,6 +396,29 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
   }
   OverlapResult r;
   if (wall[0].empty() && wall[1].empty()) return r;
+  // A fault shifted by a younger one is in several pieces, which can overlap in these coordinates. Pieces are
+  // groups of faces that share edges; each belongs with the pieces of the other wall that lie closest to it.
+  std::vector<int> piece[2];
+  int pieces[2] = {0, 0};
+  for (int side = 0; side < 2; ++side) {
+    auto& W = wall[side];
+    std::vector<int> up(W.size());
+    std::iota(up.begin(), up.end(), 0);
+    auto find = [&](int k) { while (up[static_cast<std::size_t>(k)] != k) k = up[static_cast<std::size_t>(k)]; return k; };
+    std::map<std::pair<int, int>, int> edge;
+    for (std::size_t k = 0; k < W.size(); ++k) {
+      const auto c = corners(m.walls[static_cast<std::size_t>(W[k].index)]);
+      for (std::size_t i = 0; i < c.size(); ++i) {
+        const auto [it, fresh] = edge.emplace(std::minmax(c[i], c[(i + 1) % c.size()]), static_cast<int>(k));
+        if (fresh) continue;
+        const int p = find(it->second), q = find(static_cast<int>(k));
+        up[static_cast<std::size_t>(std::max(p, q))] = std::min(p, q);
+      }
+    }
+    std::map<int, int> number;
+    for (std::size_t k = 0; k < W.size(); ++k) piece[side].push_back(number.emplace(find(static_cast<int>(k)), static_cast<int>(number.size())).first->second);
+    pieces[side] = static_cast<int>(number.size());
+  }
   // candidates: faces of wall 1 sorted by their start along strike
   auto& W1 = wall[1];
   std::vector<std::size_t> order(W1.size());
@@ -366,7 +426,10 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
   std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return W1[a].lo[0] != W1[b].lo[0] ? W1[a].lo[0] < W1[b].lo[0] : a < b; });
   double widest = 0;
   for (auto& f : W1) widest = std::max(widest, f.hi[0] - f.lo[0]);
-  for (auto& a : wall[0]) {
+  struct Pair { std::size_t a, b; std::vector<Point2> p; double s; };
+  std::vector<Pair> found;
+  for (std::size_t ia = 0; ia < wall[0].size(); ++ia) {
+    const auto& a = wall[0][ia];
     auto it = std::lower_bound(order.begin(), order.end(), a.lo[0] - widest, [&](std::size_t k, double v) { return W1[k].lo[0] < v; });
     std::vector<std::size_t> hit;
     for (; it != order.end() && W1[*it].lo[0] < a.hi[0]; ++it) {
@@ -375,22 +438,55 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
     }
     std::sort(hit.begin(), hit.end());
     for (std::size_t k : hit) {
-      auto& b = W1[k];
-      auto p = clip(a.p, b.p);
+      auto p = clip(a.p, W1[k].p);
       if (p.size() < 3) continue;
       const double s = area(p);
-      if (!(s > 1e-12 * std::min(a.flat, b.flat))) continue;
-      a.covered += s;
-      b.covered += s;
-      Overlap o;
-      o.fault = fault;
-      o.face0 = a.index;
-      o.face1 = b.index;
-      o.polygon = std::move(p);
-      o.area_factor = 0.5 * (a.factor + b.factor);
-      o.normal = normalized(a.normal + b.normal);
-      r.overlaps.push_back(std::move(o));
+      if (!(s > 1e-12 * std::min(a.flat, W1[k].flat))) continue;
+      found.push_back({ia, k, std::move(p), s});
     }
+  }
+  std::vector<char> joined(static_cast<std::size_t>(pieces[0] * pieces[1]), 1);
+  auto at = [&](int i, int j) { return static_cast<std::size_t>(i * pieces[1] + j); };
+  if (pieces[0] > 1 || pieces[1] > 1) {
+    // mean distance between the two pieces where they overlap, across the fault
+    std::vector<double> gap(joined.size(), 0), size(joined.size(), 0);
+    for (auto& o : found) {
+      const auto &a = wall[0][o.a], &b = W1[o.b];
+      const Vec3 pa = m.nodes[static_cast<std::size_t>(m.walls[static_cast<std::size_t>(a.index)].node[0])], pb = m.nodes[static_cast<std::size_t>(m.walls[static_cast<std::size_t>(b.index)].node[0])];
+      const auto k = at(piece[0][o.a], piece[1][o.b]);
+      gap[k] += o.s * dot(pb - pa, normalized(a.normal + b.normal));
+      size[k] += o.s;
+    }
+    std::fill(joined.begin(), joined.end(), 0);
+    auto distance = [&](int i, int j) { return size[at(i, j)] > 0 ? std::fabs(gap[at(i, j)] / size[at(i, j)]) : 1e300; };
+    // one piece can face several that lie in the same surface: all that are about as close as the closest
+    auto close = [](double d, double best) { return d < 1e300 && d <= 1e-3 + 4 * best; };
+    for (int i = 0; i < pieces[0]; ++i) {
+      double best = 1e300;
+      for (int j = 0; j < pieces[1]; ++j) best = std::min(best, distance(i, j));
+      for (int j = 0; j < pieces[1]; ++j)
+        if (close(distance(i, j), best)) joined[at(i, j)] = 1;
+    }
+    for (int j = 0; j < pieces[1]; ++j) {
+      double best = 1e300;
+      for (int i = 0; i < pieces[0]; ++i) best = std::min(best, distance(i, j));
+      for (int i = 0; i < pieces[0]; ++i)
+        if (close(distance(i, j), best)) joined[at(i, j)] = 1;
+    }
+  }
+  for (auto& q : found) {
+    if (!joined[at(piece[0][q.a], piece[1][q.b])]) continue;
+    auto &a = wall[0][q.a], &b = W1[q.b];
+    a.covered += q.s;
+    b.covered += q.s;
+    Overlap o;
+    o.fault = fault;
+    o.face0 = a.index;
+    o.face1 = b.index;
+    o.polygon = std::move(q.p);
+    o.area_factor = 0.5 * (a.factor + b.factor);
+    o.normal = normalized(a.normal + b.normal);
+    r.overlaps.push_back(std::move(o));
   }
   for (auto& w : wall)
     for (auto& f : w) r.uncovered = std::max(r.uncovered, std::fabs(f.covered / f.flat - 1));
@@ -497,3 +593,10 @@ std::vector<int> open_walls(VolumeMesh& m, const std::vector<WallFace>& faces) {
 }
 
 }  // namespace stratonix::repr
+
+STRATONIX_REGISTER(mesher_layered, ::stratonix::registry::Kind::Mesher, "layered", "1.0.0",
+                   "Layered prisms on pillars that follow the faults",
+                   [] { return std::make_unique<::stratonix::repr::LayeredMesher>(); })
+STRATONIX_REGISTER(mesher_cut_tetrahedra, ::stratonix::registry::Kind::Mesher, "cut_tetrahedra", "1.0.0",
+                   "Tetrahedra cut by the faults, then by the horizons in every fault block",
+                   [] { return std::make_unique<::stratonix::repr::CutTetrahedraMesher>(); })

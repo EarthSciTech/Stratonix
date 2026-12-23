@@ -35,7 +35,7 @@ struct Generator {
   double ref = 0;                      // reference depth of the map
   size_t nh;
 
-  [[noreturn]] void refuse(const std::string& why) const { throw Error(ErrorCode::Build, "layered mesh: " + why + "; the mesher cut_tetrahedra suits such faults"); }
+  [[noreturn]] void refuse(const std::string& why) const { throw Error(ErrorCode::Build, "layered mesh: " + why); }
 
   // ---- traces ---------------------------------------------------------------------------------------
   enum class End { Tip, Side, Branch };
