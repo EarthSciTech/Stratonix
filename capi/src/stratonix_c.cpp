@@ -10,6 +10,7 @@
 #include "stratonix/core/error.hpp"
 #include "stratonix/core/util.hpp"
 #include "stratonix/package/pipeline.hpp"
+#include "stratonix/package/simulate.hpp"
 #include "stratonix/package/uncertainty.hpp"
 #include "stratonix/core/units.hpp"
 #include <filesystem>
@@ -225,6 +226,20 @@ stx_status stx_ensemble_run(const char* path, const char* out_dir, const char* o
       if (auto* x = n.get("figures")) o.figures = x->boolean;
     }
     unc::run_ensemble(path, out_dir, o);
+  });
+}
+
+stx_status stx_simulate_run(const char* path, const char* out_dir, const char* options_json) {
+  return guard([&] {
+    if (!path || !out_dir) throw Error(ErrorCode::InvalidArgument, "NULL argument");
+    SimulateOptions o;
+    if (options_json && *options_json) {
+      auto n = desc::parse_document(options_json, "options_json");
+      if (auto* x = n.get("threads")) o.threads = static_cast<unsigned>(x->number);
+      if (auto* x = n.get("figures")) o.figures = x->boolean;
+    }
+    const auto r = run_simulate(desc::load_description(path), out_dir, o);
+    if (!r.converged || !r.checks.passed()) throw Error(ErrorCode::CheckFailed, "the simulation did not pass its checks (see simulate_report.txt)");
   });
 }
 

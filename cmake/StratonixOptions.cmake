@@ -8,6 +8,9 @@ if(MSVC)
   endif()
 else()
   add_compile_options(-Wall -Wextra -Wpedantic -Wno-sign-compare -Wno-missing-field-initializers)
+  # No fused multiply-add: results stay the same bytes whatever the processor (MSVC: off by default with
+  # /fp:precise).
+  add_compile_options(-ffp-contract=off)
   if(STRATONIX_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
     add_link_options(-fsanitize=address,undefined)

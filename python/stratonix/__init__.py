@@ -18,10 +18,10 @@ import glob
 import os
 import sys
 
-__all__ = ["StratonixError", "Model", "Description", "validate", "build", "export", "package", "ensemble",
+__all__ = ["StratonixError", "Model", "Description", "validate", "build", "export", "package", "ensemble", "simulate",
            "library_version", "capi_version", "library_path"]
 
-_REQUIRED_CAPI = (1, 2)  # major, minimum minor
+_REQUIRED_CAPI = (1, 3)  # major, minimum minor
 
 
 class StratonixError(RuntimeError):
@@ -81,6 +81,7 @@ for _name, _args in {
     "stx_description_set_parameter": [_c.c_void_p, _s, _c.c_double, _s],
     "stx_model_build_from": [_c.c_void_p, _c.POINTER(_c.c_void_p)],
     "stx_ensemble_run": [_s, _s, _s],
+    "stx_simulate_run": [_s, _s, _s],
 }.items():
     getattr(_lib, _name).argtypes = _args
     getattr(_lib, _name).restype = _c.c_int
@@ -148,6 +149,11 @@ def package(description, out_dir, options_json=None):
 def ensemble(description, out_dir, options_json=None):
     """Run the description's ensemble (as `stratonix ensemble`)."""
     _check(_lib.stx_ensemble_run(_b(description), _b(out_dir), _b(options_json)))
+
+
+def simulate(description, out_dir, options_json=None):
+    """Run the description's simulate block (as `stratonix simulate`)."""
+    _check(_lib.stx_simulate_run(_b(description), _b(out_dir), _b(options_json)))
 
 
 class Model:

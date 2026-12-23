@@ -33,5 +33,11 @@ VolumeMesh link_mesh(const TaggedMesh& t, const MeshLinks& links);
 /// Units are tagged from 1; the walls of fault f (from 0) are tagged 100 + 10 f and 101 + 10 f.
 void write_msh(const VolumeMesh& m, const std::filesystem::path& p, const std::string& version = "2.2");
 void write_vtu(const VolumeMesh& m, const std::filesystem::path& p);
+/// Values on a mesh, written with it: per node, and per cell or per wall face.
+struct MeshValues { std::string name; const std::vector<double>* v = nullptr; int decimals = 0; };
+/// The cells with their unit (`tag`) and the values given.
+void write_vtu_cells(const VolumeMesh& m, const std::filesystem::path& p, const std::vector<MeshValues>& at_nodes, const std::vector<MeshValues>& in_cells = {});
+/// The fault walls as surfaces with their tag (as in write_msh) and the values given. Missing values are written as -9999.
+void write_vtu_walls(const VolumeMesh& m, const std::filesystem::path& p, const std::vector<MeshValues>& on_faces);
 
 }  // namespace stratonix::io

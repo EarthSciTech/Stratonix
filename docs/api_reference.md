@@ -94,6 +94,15 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `void apply(std::vector<double>& x, std::vector<double>& y, std::vector<double>& z) const;`  
   Transform (x, y, z) in place; x, y in the CRS's axis order as easting, northing (or longitude, latitude in degrees for a geographic CRS).
 
+## include/stratonix/core/detmath.hpp
+
+- `(file)`  
+  exp and log from + - x / only, so that results are the same bytes on every platform (the functions of the standard library differ in the last digits).
+- `inline double det_exp(double x)`  
+  exp(x) by range reduction x = k ln2 + r, |r| <= ln2/2, and a degree-13 Taylor polynomial in Horner form (relative error below 1e-15); 2^k by exact scaling.
+- `inline double det_log(double x)`  
+  log(x) for x > 0: x = m 2^e with m in [sqrt(1/2), sqrt(2)), log m = 2 atanh(s), s = (m-1)/(m+1), series to s^31 (|s| < 0.172: error below 1e-16).
+
 ## include/stratonix/core/error.hpp
 
 - `(file)`  
@@ -174,8 +183,16 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Entries in any order; entries of the same place are added in the order given.
 - `void multiply(const CsrMatrix& A, const std::vector<double>& x, std::vector<double>& y);`  
   y = A x.
-- `LinearReport solve_cg(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {});`  
-  Reference solvers with a diagonal preconditioner, single-threaded: conjugate gradients for a symmetric positive definite matrix, BiCGStab for a non-symmetric one. x holds the start vector.
+- `class Preconditioner`  
+  z is an approximate solution of A z = r.
+- `std::unique_ptr<Preconditioner> diagonal_preconditioner(const CsrMatrix& A);`  
+  Divides by the diagonal: the reference.
+- `const CsrMatrix* ties = nullptr;`  
+  How strongly two nodes are tied, node by node (symmetric, not negative; for example conductance over squared distance). Cells much wider than thick need it: their matrix entries do not show the direction of the strong tie. Null: the sizes of the matrix entries.
+- `std::unique_ptr<Preconditioner> multigrid_preconditioner(const CsrMatrix& A, const MultigridOptions& o = {}, const std::vector<double>& modes = {});`  
+  Smoothed-aggregation multigrid (Vanek, Mandel and Brezina 1996) for symmetric positive definite matrices. `modes` holds what the operator leaves (nearly) untouched, rows x count, row by row: a constant for pressure (empty: this), the six movements of a rigid body for mechanics. Works on fixed chunks only.
+- `LinearReport solve_cg(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {}, const Preconditioner* M = nullptr);`  
+  Conjugate gradients for a symmetric positive definite matrix, BiCGStab for a non-symmetric one. x holds the start vector. Without a preconditioner the diagonal is used. Also ends, as converged, when the residual is no larger than the rounding error in computing it.
 
 ## include/stratonix/core/triangulate.hpp
 
@@ -1038,6 +1055,19 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `double seeded_normal(std::uint64_t seed, std::uint64_t index);`  
   A standard normal value from a seed and an index (portable).
 
+## include/stratonix/engines/walls.hpp
+
+- `(file)`  
+  Integration points on fault walls whose faces do not match (STX-TN-19 section 5.5), shared by the pressure and the mechanics solvers.
+- `struct WallPoint`  
+  One integration point: shape values of the face on each wall. Four entries; -1 marks an unused one.
+- `WallPoint wall_point_at(const VolumeMesh& m, const Overlap& o, const std::array<double, 2>& at);`  
+  The same at one point of an overlap polygon, in fault coordinates (weight 0).
+- `struct WallJump`  
+  The jump across a fault averaged at one node of its wall 0: jump = sum of value(node) * weight. Tying the walls at every integration point instead makes open faults too stiff.
+- `std::vector<WallJump> facing_nodes(const std::vector<WallPoint>& points);`  
+  The same with the functions dual to the shape functions of wall 0 (Wohlmuth 2000): on wall 0 only the node itself is left, so where the faces of both walls match, every node meets one node. A jump that is linear along the fault is still exact. Used for flow, where plain averages let pressures overshoot beside the edge of a reservoir.
+
 ## include/stratonix/engines/wells.hpp
 
 - `(file)`  
@@ -1148,8 +1178,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Stage 3C (STX-TN-13): ensemble figures. Each states the members it rests on and the seed.
 - `struct TornadoBar { std::string parameter; double low = 0, high = 0; };`  
   Tornado chart of one key number: per parameter, its value at the parameter's P10 and P90.
+- `struct TimeSeries { std::string label; std::vector<double> time, value; };  ///< time in years struct TimePanel { std::string axis; std::vector<TimeSeries> series; };`  
+  Histogram of a key number over the ok members, with P10, P50 and P90 marked. Geomechanics (STX-TN-19 section 14.1): values against time, one panel per quantity, one line per series.
 - `struct VariogramSeries`  
-  Histogram of a key number over the ok members, with P10, P50 and P90 marked. Stage 4D (STX-TN-17 section 1.6): experimental variograms (points sized by their pairs) with the model, per direction, and a property's histogram against the wells' upscaled values.
+  Stage 4D (STX-TN-17 section 1.6): experimental variograms (points sized by their pairs) with the model, per direction, and a property's histogram against the wells' upscaled values.
 - `Figure sobol_figure(const FigureContext& c, const std::string& key, const std::vector<std::pair<std::string, double>>& indices, double threshold, const EnsembleLabel& l);`  
   First-order variance-based indices of one key number, per parameter.
 - `struct EffectBar { std::string parameter; double s1 = 0, s1_lo = 0, s1_hi = 0, st = 0, st_lo = 0, st_hi = 0; };`  
@@ -1322,6 +1354,12 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   What the description says about the file (simulate.mesh). Anything unlinked is refused.
 - `void write_msh(const VolumeMesh& m, const std::filesystem::path& p, const std::string& version = "2.2");`  
   Units are tagged from 1; the walls of fault f (from 0) are tagged 100 + 10 f and 101 + 10 f.
+- `struct MeshValues { std::string name; const std::vector<double>* v = nullptr; int decimals = 0; };`  
+  Values on a mesh, written with it: per node, and per cell or per wall face.
+- `void write_vtu_cells(const VolumeMesh& m, const std::filesystem::path& p, const std::vector<MeshValues>& at_nodes, const std::vector<MeshValues>& in_cells = {});`  
+  The cells with their unit (`tag`) and the values given.
+- `void write_vtu_walls(const VolumeMesh& m, const std::filesystem::path& p, const std::vector<MeshValues>& on_faces);`  
+  The fault walls as surfaces with their tag (as in write_msh) and the values given. Missing values are written as -9999.
 
 ## include/stratonix/io/welldata.hpp
 
@@ -1491,8 +1529,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 
 - `(file)`  
   `stratonix simulate` (STX-TN-19): mesh, properties, schedule, coupling, restart and outputs.
+- `struct FaultPressure`  
+  One fault at one output time with one kind of side; pressures and margins in Pa, NaN when not available.
 - `SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});`  
-  Run the description's `simulate` block into a new or empty folder.
+  Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 
 ## include/stratonix/package/uncertainty.hpp
 
@@ -1796,4 +1836,6 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Validate the (edited) description and build its model.
 - `stx_status stx_ensemble_run(const char* description_path, const char* out_dir, const char* options_json);`  
   Run the ensemble of a description's uncertainty block into out_dir (options_json: members, seed, threads, figures; NULL for the description's values).
+- `stx_status stx_simulate_run(const char* description_path, const char* out_dir, const char* options_json);`  
+  Run the simulate block of a description into out_dir: pressure from wells and the margin to fault slip (options_json: threads, figures; NULL for the defaults). STX_E_CHECK_FAILED when the model or the simulation does not pass its checks; the reports are written all the same. Since C API 1.3.
 

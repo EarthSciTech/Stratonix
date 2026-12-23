@@ -250,6 +250,26 @@ step.
 Mesh generators are plug-ins of kind `Mesher` (`repr/mesher.hpp`). `generate_mesh` checks the result of
 every one of them.
 
+Pressure (part GM-5):
+
+- `core/sparse.hpp`: compressed-row matrices, conjugate gradients and BiCGStab, a diagonal preconditioner
+  as reference, and smoothed-aggregation multigrid. All loops run over fixed chunks, and dot products
+  are summed per chunk and then in order, so the bytes do not depend on the number of threads. Cells
+  far wider than thick need `MultigridOptions::ties`: the matrix entries do not show in which
+  direction nodes are strongly tied.
+- `core/detmath.hpp`: `det_exp` and `det_log`, from + - x / only. Use them in every result.
+- `engines/walls.hpp`: integration points on the overlap polygons. `facing_nodes` gives the jump across a
+  fault for flow, `wall_jumps` the plain average.
+- `engines/flow.hpp`: `run` solves for the pressure change with linear elements, storage on the diagonal and
+  backward Euler. Only the diagonal changes between steps, so the preconditioner is kept while it
+  works. Vertical flow is integrated at the corners of prisms, which avoids false undershoots in flat
+  cells. Where a pressure still leaves the range of its neighbours, `run` takes the positive
+  couplings of that node out and solves the step again (`Result::limited` counts these steps).
+- `package/simulate.hpp`: `run_simulate` joins the parts and writes the reports. Its checks (C46 to C51,
+  C55) are not `Check` plug-ins, because they need the run.
+
+The compilers are told not to fuse multiplications and additions (`cmake/StratonixOptions.cmake`).
+
 The small files in `tests/data/geomechanics` were written by Gmsh, VTK and meshio (`gmsh_*`, `vtk_*`,
 `meshio.vtu`), and the two large ones by the note's reference script.
 

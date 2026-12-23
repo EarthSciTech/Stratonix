@@ -21,6 +21,7 @@
 #include "stratonix/package/bench.hpp"
 #include "stratonix/package/delivery.hpp"
 #include "stratonix/package/pipeline.hpp"
+#include "stratonix/package/simulate.hpp"
 #include "stratonix/registry/registry.hpp"
 
 namespace stratonix::cli {
@@ -129,6 +130,17 @@ int cmd_package(Args& a) {
   }
   std::cout << "package written: " << r.folder.string() << (r.zip.empty() ? "" : " and " + r.zip.string()) << "\n";
   return 0;
+}
+
+int cmd_simulate(Args& a) {
+  if (a.positional().empty() || !a.has("o"))
+    throw Error(ErrorCode::InvalidArgument, "usage: stratonix simulate <description.yaml> -o <new folder> [--threads N] [--no-figures]");
+  SimulateOptions o;
+  if (a.has("threads")) o.threads = static_cast<unsigned>(std::stoul(a.get("threads")));
+  o.figures = !a.has("no-figures");
+  const auto r = run_simulate(desc::load_description(a.positional()[0]), a.get("o"), o);
+  std::cout << r.report;
+  return r.converged && r.checks.passed() ? 0 : 4;
 }
 
 int cmd_ensemble(Args& a) {

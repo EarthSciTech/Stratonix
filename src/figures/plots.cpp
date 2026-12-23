@@ -2358,6 +2358,58 @@ Figure histogram_figure(const FigureContext& c, const std::string& key, const st
   return f;
 }
 
+Figure time_series_figure(const FigureContext& c, const std::string& subject, const std::string& subtitle, const std::vector<TimePanel>& panels) {
+  Figure f(842, 520);
+  title(f, (c.title.empty() ? c.model_name : c.title) + " - " + subject, subtitle);
+  const Color pal[] = {rgb(31, 119, 180), rgb(214, 39, 40), rgb(44, 160, 44), rgb(148, 103, 189)};
+  double tmax = 0;
+  for (auto& p : panels)
+    for (auto& s : p.series)
+      for (double t : s.time) tmax = std::max(tmax, t);
+  if (!(tmax > 0)) tmax = 1;
+  const double px = 70, py = 60, pw = 842 - 70 - 250, gap = 26, ph = (520 - 60 - 80 - gap * static_cast<double>(panels.size() - 1)) / static_cast<double>(panels.size());
+  auto X = [&](double t) { return px + t / tmax * pw; };
+  std::vector<LegendEntry> es;
+  for (std::size_t q = 0; q < panels.size(); ++q) {
+    const double y0 = py + static_cast<double>(q) * (ph + gap);
+    double lo = 0, hi = 0;
+    for (auto& s : panels[q].series)
+      for (double v : s.value) { lo = std::min(lo, v); hi = std::max(hi, v); }
+    if (!(hi > lo)) hi = lo + 1;
+    const double room = 0.08 * (hi - lo);
+    hi += hi > 0 ? room : 0;
+    lo -= lo < 0 ? room : 0;
+    auto Y = [&](double v) { return y0 + ph - (v - lo) / (hi - lo) * ph; };
+    for (double t : nice_ticks(0, tmax, 7)) {
+      f.line({X(t), y0}, {X(t), y0 + ph}, kGrid, 0.4);
+      f.text({X(t), y0 + ph + 11}, short_num(t), 7, Anchor::Middle, false, kInk);
+    }
+    for (double v : nice_ticks(lo, hi, 5)) {
+      f.line({px, Y(v)}, {px + pw, Y(v)}, kGrid, 0.4);
+      f.text({px - 4, Y(v) + 2.5}, short_num(v), 7, Anchor::End, false, kInk);
+    }
+    if (lo < 0) f.line({px, Y(0)}, {px + pw, Y(0)}, rgb(120, 120, 120), 0.8, {4, 3});
+    for (std::size_t k = 0; k < panels[q].series.size(); ++k) {
+      const auto& s = panels[q].series[k];
+      std::vector<Pt> line;
+      for (std::size_t i = 0; i < s.time.size(); ++i) line.push_back({X(s.time[i]), Y(s.value[i])});
+      // series after the first are dashed, so that equal lines can both be seen
+      const std::vector<double> dash = k % 2 ? std::vector<double>{5, 3} : std::vector<double>{};
+      f.path(line, false, none(), pal[k % 4], 1.3, dash);
+      if (line.size() <= 12)
+        for (auto& p : line) f.rect(p.x - 1.8, p.y - 1.8, 3.6, 3.6, pal[k % 4], kInk, 0.3);
+      es.push_back({panels[q].axis, s.label, none(), true, pal[k % 4], 1.3});
+    }
+    f.rect(px, y0, pw, ph, none(), kInk, 0.6);
+    f.text({px - 44, y0 + ph / 2}, panels[q].axis, 8, Anchor::Middle, false, kInk, -90);
+  }
+  f.text({px + pw / 2, 520 - 80 + 26}, "Time (yr)", 8, Anchor::Middle, false, kInk);
+  const double ly = legend(f, 842 - 214, 56, 196, es, 520.0 - 30 - key_box_height(c) - 8) + 8;
+  key_box(f, c, 842 - 214, ly, 196);
+  footer(f, c);
+  return f;
+}
+
 Figure variogram_figure(const FigureContext& c, const std::string& property, const std::string& unit, double sill, const std::vector<VariogramSeries>& ss) {
   Figure f(842, 520);
   title(f, (c.title.empty() ? c.model_name : c.title) + " - variograms of " + property + " in " + unit,

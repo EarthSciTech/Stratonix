@@ -4,6 +4,8 @@
 /// chunk and the chunk sums are added in order.
 #pragma once
 #include <cstddef>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace stratonix {
@@ -25,6 +27,9 @@ struct Triplets {
 CsrMatrix csr_from_triplets(std::size_t rows, std::size_t cols, const Triplets& t);
 /// y = A x.
 void multiply(const CsrMatrix& A, const std::vector<double>& x, std::vector<double>& y);
+CsrMatrix transpose(const CsrMatrix& A);
+CsrMatrix product(const CsrMatrix& A, const CsrMatrix& B);
+double dot(const std::vector<double>& a, const std::vector<double>& b);
 
 struct LinearOptions {
   double tolerance = 1e-12;  ///< residual norm / right-hand-side norm
@@ -35,9 +40,36 @@ struct LinearReport {
   int iterations = 0;
   double residual = 0;  ///< final residual norm / right-hand-side norm
 };
-/// Reference solvers with a diagonal preconditioner, single-threaded: conjugate gradients for a
-/// symmetric positive definite matrix, BiCGStab for a non-symmetric one. x holds the start vector.
-LinearReport solve_cg(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {});
-LinearReport solve_bicgstab(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {});
+
+/// z is an approximate solution of A z = r.
+class Preconditioner {
+ public:
+  virtual ~Preconditioner() = default;
+  virtual void apply(const std::vector<double>& r, std::vector<double>& z) const = 0;
+  virtual std::string describe() const = 0;
+};
+/// Divides by the diagonal: the reference.
+std::unique_ptr<Preconditioner> diagonal_preconditioner(const CsrMatrix& A);
+
+struct MultigridOptions {
+  /// How strongly two nodes are tied, node by node (symmetric, not negative; for example conductance over squared
+  /// distance). Cells much wider than thick need it: their matrix entries do not show the direction of the strong
+  /// tie. Null: the sizes of the matrix entries.
+  const CsrMatrix* ties = nullptr;
+  int block = 1;                     ///< unknowns per node
+  double strength = 0.08;            ///< neighbours count as coupled above this share of the diagonals (halved per level) or of the strongest tie
+  int smoothing = 2;                 ///< degree of the Chebyshev polynomial before and after each correction
+  std::size_t coarsest = 300;        ///< unknowns solved directly
+};
+/// Smoothed-aggregation multigrid (Vanek, Mandel and Brezina 1996) for symmetric positive definite
+/// matrices. `modes` holds what the operator leaves (nearly) untouched, rows x count, row by row: a constant
+/// for pressure (empty: this), the six movements of a rigid body for mechanics. Works on fixed chunks only.
+std::unique_ptr<Preconditioner> multigrid_preconditioner(const CsrMatrix& A, const MultigridOptions& o = {}, const std::vector<double>& modes = {});
+
+/// Conjugate gradients for a symmetric positive definite matrix, BiCGStab for a non-symmetric one. x holds the
+/// start vector. Without a preconditioner the diagonal is used. Also ends, as converged, when the residual is
+/// no larger than the rounding error in computing it.
+LinearReport solve_cg(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {}, const Preconditioner* M = nullptr);
+LinearReport solve_bicgstab(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {}, const Preconditioner* M = nullptr);
 
 }  // namespace stratonix

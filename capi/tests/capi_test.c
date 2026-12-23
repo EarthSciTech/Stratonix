@@ -75,6 +75,10 @@ int main(int argc, char** argv) {
   EXPECT(stx_package(argv[3], out, "{\"formats\": [\"csv\"], \"figures\": false, \"zip\": true}") == STX_OK, "package");
   snprintf(out, sizeof out, "%s/capi_package_bad", argv[4]);
   EXPECT(stx_package(argv[3], out, "{\"banned_patterns\": [\"(unclosed\"]}") == STX_E_VALIDATION, "invalid package option refused");
+  /* C API 1.3: the simulate block (STX-TN-19); this description has none */
+  EXPECT(stx_capi_version() >= 103, "C API 1.3");
+  snprintf(out, sizeof out, "%s/capi_simulate", argv[4]);
+  EXPECT(stx_simulate_run(argv[3], out, "{\"figures\": false}") == STX_E_INVALID_ARGUMENT, "simulate without a simulate block is refused");
   /* C API 1.2: a parameter set before building (STX-TN-13 section 7) */
   EXPECT(stx_capi_version() >= 102, "C API 1.2");
   stx_description* d = NULL;

@@ -1,0 +1,97 @@
+# Injection of CO2 beside a normal fault: pressure on the fault with open and closed sides, and what is
+# left to slip. Invented numbers. Run with: stratonix simulate examples/injection_near_fault.yaml -o <folder>
+stratonix_schema: 1
+model: {name: example_injection_near_fault, version: "1.0.0", status: DESIGN,
+        title: "Injection into a reservoir beside a normal fault"}
+crs: {name: "local engineering frame", epsg: 0, vertical_datum: "model datum, z = 0", length_unit: m}
+domain:
+  origin: "[0, 0] m | user_instruction | synthetic example"
+  size:   "[6000, 4000] m | user_instruction | synthetic example"
+  depth_range: "[0, 2000] m | user_instruction | synthetic example"
+  grid_spacing: "50 m | user_instruction | synthetic example"
+wells:
+  - name: W1
+    role: control
+    head: "[1000, 2000] m | user_instruction | synthetic example"
+    tops:
+      Base_Reservoiraprock: "900 m | user_instruction | synthetic example"
+      Top_Reservoir: "1050 m | user_instruction | synthetic example"
+      Base_Reservoir: "1250 m | user_instruction | synthetic example"
+  - name: I1
+    role: planned
+    head: "[1500, 2000] m | user_instruction | synthetic example"
+    completions: [{name: C1, top: "1080 m | user_instruction | synthetic example", base: "1250 m | user_instruction | synthetic example"}]
+stratigraphy:
+  above_top_name: Overburden
+  below_base_name: Underburden
+  reference: {well: W1}
+  horizons: [{name: Base_Reservoiraprock, intended_offset: true}, {name: Top_Reservoir}, {name: Base_Reservoir, intended_offset: true}]   # the fault cuts top and base on purpose
+  units:
+    - {name: Caprock, top: Base_Reservoiraprock, base: Top_Reservoir}
+    - {name: Reservoir, top: Top_Reservoir, base: Base_Reservoir}
+structure:
+  regional: {type: planar, dip: "2 deg | user_instruction | synthetic example", dip_azimuth: "90 deg | user_instruction | synthetic example"}
+faults:
+  - name: F1
+    age: "1 ordinal | user_instruction | synthetic example"
+    geometry:
+      type: planar
+      reference_point: "[3000, 2000] m | user_instruction | synthetic example"
+      reference_depth: "1050 m | user_instruction | synthetic example"
+      strike: "0 deg | user_instruction | synthetic example"
+      dip: "60 deg | user_instruction | synthetic example"
+    extent:
+      upper_tip: {rule: horizon, horizon: Base_Reservoiraprock, offset: "-50 m | user_instruction | synthetic example: tip 50 m above Base_Reservoiraprock"}
+      lower_tip: {rule: horizon, horizon: Base_Reservoir, offset: "100 m | user_instruction | synthetic example: tip 100 m below Base_Reservoir"}
+      length: "3000 m | user_instruction | synthetic example"
+      tip_line_shape: elliptical
+    throw:
+      max: "60 m | user_instruction | synthetic example"
+      profile_dip: {type: flat_topped, taper: "0.3 fraction | user_instruction | synthetic example"}
+      profile_strike: {type: elliptical}
+    slip_mode: dip_slip
+    hanging_wall: {type: rigid}
+frame: {fixed: {well: W1}}
+stress:
+  regime: {sv_gradient: "22.5 MPa/km | assumed | synthetic example", shmax_ratio: "0.85 ratio | assumed | synthetic example", shmin_ratio: "0.72 ratio | assumed | synthetic example", shmax_azimuth: "20 deg | assumed | synthetic example"}
+  pore_pressure_gradient: "10 MPa/km | assumed | synthetic example"
+  friction: "0.6 ratio | assumed | synthetic example"
+simulate:
+  mesh:
+    source: generate
+    mesher: auto
+    size: {fault: "150 m | user_instruction | synthetic example", well: "100 m | user_instruction | synthetic example", far: "1500 m | user_instruction | synthetic example"}
+    layers: {default: "150 m | user_instruction | synthetic example", Reservoir: "50 m | user_instruction | synthetic example", Caprock: "50 m | user_instruction | synthetic example"}
+    burden: {above: surface, below: "500 m | assumed | synthetic example", sides: "5000 m | assumed | synthetic example"}
+  fluid:
+    viscosity: "0.6 mPa.s | assumed | synthetic example"
+    compressibility: "4.5e-10 1/Pa | assumed | synthetic example"
+    density: "1020 kg/m3 | assumed | synthetic example"
+    injected_density: "700 kg/m3 | assumed | synthetic example"
+    contact_depth: "1200 m | assumed | synthetic example"
+  units:
+    - {unit: Overburden, permeability: "0.01 mD | assumed | synthetic example", vertical_permeability: "0.001 mD | assumed | synthetic example", porosity: "0.1 fraction | assumed | synthetic example",
+       young: "8 GPa | assumed | synthetic example", poisson: "0.25 ratio | assumed | synthetic example", biot: "0.9 ratio | assumed | synthetic example", density: "2300 kg/m3 | assumed | synthetic example"}
+    - {unit: Caprock, permeability: "0.0001 mD | assumed | synthetic example", vertical_permeability: "1e-05 mD | assumed | synthetic example", porosity: "0.08 fraction | assumed | synthetic example",
+       young: "8 GPa | assumed | synthetic example", poisson: "0.25 ratio | assumed | synthetic example", biot: "0.9 ratio | assumed | synthetic example", density: "2300 kg/m3 | assumed | synthetic example"}
+    - {unit: Reservoir, permeability: "200 mD | assumed | synthetic example", vertical_permeability: "20 mD | assumed | synthetic example", porosity: "0.2 fraction | assumed | synthetic example",
+       young: "10 GPa | assumed | synthetic example", poisson: "0.25 ratio | assumed | synthetic example", biot: "0.9 ratio | assumed | synthetic example", density: "2300 kg/m3 | assumed | synthetic example"}
+    - {unit: Underburden, permeability: "0.01 mD | assumed | synthetic example", vertical_permeability: "0.001 mD | assumed | synthetic example", porosity: "0.1 fraction | assumed | synthetic example",
+       young: "15 GPa | assumed | synthetic example", poisson: "0.25 ratio | assumed | synthetic example", biot: "0.9 ratio | assumed | synthetic example", density: "2300 kg/m3 | assumed | synthetic example"}
+  sides: [open, closed]
+  wells:
+    - well: I1
+      completion: C1
+      radius: "0.1 m | assumed | synthetic example"
+      schedule:
+        - {from: "0 yr | user_instruction | synthetic example", rate: "0.5 Mt/yr | user_instruction | synthetic example", max_pressure: "18 MPa | assumed | synthetic example"}
+        - {from: "5 yr | user_instruction | synthetic example", rate: "0 Mt/yr | user_instruction | synthetic example"}
+  faults:
+    - {fault: F1, model: bonded, permeability: "0.1 mD | assumed | synthetic example", thickness: "0.5 m | assumed | synthetic example"}
+  output: {times: "[0.1, 1, 5, 10] yr | user_instruction | synthetic example", fault_points: "250 m | user_instruction | synthetic example"}
+outputs:
+  sections:
+    - name: XS_1
+      polyline: "[[500, 2000], [5500, 2000]] m | user_instruction | synthetic example: dip section"
+  vertical_exaggeration: "4 ratio | user_instruction | synthetic example"
+  exports: [petrel]

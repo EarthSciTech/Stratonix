@@ -58,6 +58,7 @@ int cmd_section(Args&);
 int cmd_state(Args&);
 int cmd_export(Args&);
 int cmd_package(Args&);
+int cmd_simulate(Args& a);
 int cmd_ensemble(Args&);
 int cmd_fold_frame(Args&);
 int cmd_read_log(Args&);

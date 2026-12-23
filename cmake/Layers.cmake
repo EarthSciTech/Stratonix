@@ -26,7 +26,7 @@ add_library(stratonix_engines STATIC
   src/engines/mem.cpp
   src/engines/stability.cpp
   src/engines/fem.cpp
-  src/engines/flow.cpp
+  src/engines/flow.cpp src/engines/walls.cpp
   src/engines/geomech.cpp
   src/engines/register.cpp)
 target_link_libraries(stratonix_engines PUBLIC stratonix_model stratonix_desc stratonix_registry)

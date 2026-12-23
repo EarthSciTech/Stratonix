@@ -34,9 +34,16 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   block; poor cells are improved afterwards. `mesher: auto` takes layered prisms where they fit and
   cut tetrahedra otherwise, and says why. Both are plug-ins of the new kind `Mesher`. Overlap polygons
   also serve faults that a younger fault has divided into shifted pieces.
+- Injection pressure (part GM-5): the command `stratonix simulate` calculates pressure from wells with
+  rate and pressure limits and a schedule, across faults with fault-rock permeability and thickness,
+  with open and with closed sides, and gives the margin to fault slip along a simple stress path and
+  with total stress held. Checks C46 to C51 and C55, tables, ParaView files, curves; C API 1.3
+  (`stx_simulate_run`) and Python `simulate`; example `injection_near_fault`. The linear solver is
+  Stratonix's own multigrid; results have the same bytes for any number of threads.
 
 ### Changed
 
+- The compilers no longer fuse multiplications and additions. Outputs keep their bytes.
 - The fracture sets of the 1D mechanical earth model take their change to slip from the same exact
   formula instead of a scan. Outputs of descriptions without the new keys keep their bytes.
 

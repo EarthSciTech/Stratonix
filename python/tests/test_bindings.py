@@ -25,7 +25,7 @@ def digest(folder):
 
 
 def test_versions():
-    assert stratonix.capi_version() >= (1, 2)
+    assert stratonix.capi_version() >= (1, 3)
     assert stratonix.library_version()
 
 

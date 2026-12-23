@@ -45,6 +45,7 @@ struct Overlap {
   int fault = -1;
   int face0 = -1, face1 = -1;                  ///< indices into VolumeMesh::walls
   std::vector<std::array<double, 2>> polygon;  ///< convex, counter-clockwise, in fault coordinates (along strike, depth)
+  std::array<std::array<double, 2>, 4> corners0{}, corners1{};  ///< the corners of both faces in fault coordinates, in the order of WallFace::node
   double area_factor = 1;                      ///< true area / area in fault coordinates
   Vec3 normal;                                 ///< unit normal from wall 0 to wall 1
 };

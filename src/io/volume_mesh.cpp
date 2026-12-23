@@ -739,4 +739,69 @@ void write_vtu(const VolumeMesh& m, const fs::path& p) {
   write_file(p, s + "</DataArray>\n</CellData>\n</Piece>\n</UnstructuredGrid>\n</VTKFile>\n");
 }
 
+namespace {
+std::string values(const std::vector<MeshValues>& f, size_t n) {
+  std::string s;
+  for (auto& a : f) {
+    if (a.v->size() != n) throw Error(ErrorCode::InvalidArgument, "mesh values '" + a.name + "' do not fit the mesh");
+    s += "<DataArray type=\"Float64\" Name=\"" + a.name + "\" format=\"ascii\">\n";
+    for (double v : *a.v) s += (std::isfinite(v) ? fmt_fixed(v, a.decimals) : std::string("-9999")) + "\n";
+    s += "</DataArray>\n";
+  }
+  return s;
+}
+std::string vtu_text(const VolumeMesh& m, bool cells, const std::vector<MeshValues>& at_nodes, const std::vector<MeshValues>& on) {
+  // only the nodes that are used
+  std::vector<int> id(m.nodes.size(), -1);
+  std::vector<int> used;
+  auto use = [&](int n) { if (id[S(n)] < 0) { id[S(n)] = 0; } };
+  if (cells) for (int n : m.cell_nodes) use(n);
+  else for (auto& w : m.walls) for (int n : w.node) if (n >= 0) use(n);
+  for (size_t n = 0; n < id.size(); ++n)
+    if (id[n] == 0) { id[n] = static_cast<int>(used.size()); used.push_back(static_cast<int>(n)); }
+  const size_t count = cells ? m.cells() : m.walls.size();
+  std::string s = "<?xml version=\"1.0\"?>\n<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n<UnstructuredGrid>\n<Piece NumberOfPoints=\"" +
+                  std::to_string(used.size()) + "\" NumberOfCells=\"" + std::to_string(count) + "\">\n<Points>\n<DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+  for (int n : used) s += fmt_fixed(m.nodes[S(n)].x, 3) + " " + fmt_fixed(m.nodes[S(n)].y, 3) + " " + fmt_fixed(m.nodes[S(n)].z, 3) + "\n";
+  s += "</DataArray>\n</Points>\n<Cells>\n<DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n";
+  if (cells) {
+    for (size_t c = 0; c < m.cells(); ++c)
+      for (size_t q = m.start[c]; q < m.start[c + 1]; ++q) s += std::to_string(id[S(m.cell_nodes[q])]) + (q + 1 < m.start[c + 1] ? " " : "\n");
+  } else {
+    for (auto& w : m.walls) {
+      for (int k = 0; k < 4; ++k)
+        if (w.node[S(k)] >= 0) s += (k ? " " : "") + std::to_string(id[S(w.node[S(k)])]);
+      s += '\n';
+    }
+  }
+  s += "</DataArray>\n<DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
+  size_t at = 0;
+  if (cells) for (size_t c = 0; c < m.cells(); ++c) s += std::to_string(m.start[c + 1]) + "\n";
+  else for (auto& w : m.walls) s += std::to_string(at += w.node[3] < 0 ? 3U : 4U) + "\n";
+  s += "</DataArray>\n<DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n";
+  if (cells) for (auto t : m.type) s += t == CellType::Tetrahedron ? "10\n" : t == CellType::Hexahedron ? "12\n" : t == CellType::Prism ? "13\n" : "14\n";
+  else for (auto& w : m.walls) s += w.node[3] < 0 ? "5\n" : "9\n";
+  s += "</DataArray>\n</Cells>\n";
+  if (!at_nodes.empty()) {
+    std::vector<std::vector<double>> part(at_nodes.size());
+    auto f = at_nodes;
+    for (size_t k = 0; k < f.size(); ++k) {
+      if (f[k].v->size() != m.nodes.size()) throw Error(ErrorCode::InvalidArgument, "mesh values '" + f[k].name + "' do not fit the mesh");
+      for (int n : used) part[k].push_back((*f[k].v)[S(n)]);
+      f[k].v = &part[k];
+    }
+    s += "<PointData>\n" + values(f, used.size()) + "</PointData>\n";
+  }
+  s += "<CellData Scalars=\"tag\">\n<DataArray type=\"Int32\" Name=\"tag\" format=\"ascii\">\n";
+  if (cells) for (int u : m.cell_unit) s += std::to_string(u + 1) + "\n";
+  else for (auto& w : m.walls) s += std::to_string(wall_tag(w)) + "\n";
+  return s + "</DataArray>\n" + values(on, count) + "</CellData>\n</Piece>\n</UnstructuredGrid>\n</VTKFile>\n";
+}
+}  // namespace
+
+void write_vtu_cells(const VolumeMesh& m, const fs::path& p, const std::vector<MeshValues>& at_nodes, const std::vector<MeshValues>& in_cells) {
+  write_file(p, vtu_text(m, true, at_nodes, in_cells));
+}
+void write_vtu_walls(const VolumeMesh& m, const fs::path& p, const std::vector<MeshValues>& on_faces) { write_file(p, vtu_text(m, false, {}, on_faces)); }
+
 }  // namespace stratonix::io

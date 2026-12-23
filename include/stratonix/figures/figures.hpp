@@ -218,6 +218,11 @@ struct EnsembleLabel { std::size_t members_ok = 0, members_failed = 0; std::uint
 struct TornadoBar { std::string parameter; double low = 0, high = 0; };
 Figure tornado_figure(const FigureContext& c, const std::string& key, double base, const std::vector<TornadoBar>& bars, const EnsembleLabel& l);
 /// Histogram of a key number over the ok members, with P10, P50 and P90 marked.
+/// Geomechanics (STX-TN-19 section 14.1): values against time, one panel per quantity, one line per series.
+struct TimeSeries { std::string label; std::vector<double> time, value; };  ///< time in years
+struct TimePanel { std::string axis; std::vector<TimeSeries> series; };
+Figure time_series_figure(const FigureContext& c, const std::string& subject, const std::string& subtitle, const std::vector<TimePanel>& panels);
+
 /// Stage 4D (STX-TN-17 section 1.6): experimental variograms (points sized by their pairs) with
 /// the model, per direction, and a property's histogram against the wells' upscaled values.
 struct VariogramSeries {

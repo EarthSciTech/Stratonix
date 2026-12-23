@@ -1096,6 +1096,47 @@ horizontal stresses agree within 0.013 %. Test `test_v5_mem` (M15, M16) keeps si
 as reference values; STX-TN-18 section 19 gives the method and the overburden difference (Techlog
 starts the rock column at its first 10-ft sample below the air gap).
 
+## 2.28 Injection pressure and fault stability (geomechanics, in progress)
+
+`stratonix simulate model.yaml -o out/sim1` takes the description's `simulate` block (STX-TN-19) and
+calculates how pressure spreads from wells through a mesh with clean faults, and how much of the
+pressure change to fault slip is left. `stratonix build` only checks the block. Example:
+`injection_near_fault`. Mechanics (`mechanics.coupling`) is not built yet.
+
+- **Mesh** (`simulate.mesh`). `source: generate` makes it from the model: give the cell size at faults,
+  at wells and far away, the thickest layer (`layers.default`, and thinner ones by unit), and the rock
+  added below and around the model (`burden`). `source: file` reads a `.msh` or `.vtu` file; name the
+  tag of every unit and of both walls of every fault, or of one shared surface.
+- **Rock.** Constants per unit (`simulate.units`), or names of grid properties (`simulate.properties`,
+  for example `permeability: PERMX`), which are read in the grid column at each cell, in the same unit:
+  mean values, and the harmonic mean for `vertical_permeability` and `young`. Where the grid has no value, the
+  constant of the unit is used, and the report says in how many cells. Without a vertical
+  permeability the permeability is used in every direction. Without `pore_compressibility` it follows
+  from `young`, `poisson` and `biot`. Nothing is defaulted: what is missing is refused, by unit and name.
+- **Fluid.** One fluid, brine. CO2 is a volume of brine: rate / `injected_density`.
+- **Wells.** Each completion has a `schedule` of rates (mass, or volume at reservoir conditions; negative
+  for production), and optionally `max_pressure`, the highest pressure in the hole. At the limit the
+  rate falls; it returns when it can. A limit needs `radius` and the pore pressure of the `stress` block.
+- **Faults.** Give `permeability` and `thickness` of the fault rock per fault, or a `fault_rock` block with
+  clay fractions and a thickness ratio (Manzocchi et al. 1999). `permeability_along` adds flow along the fault.
+- **Sides.** Every run is made twice, with the outer sides held at the initial pressure (open) and closed.
+
+**Results.** `simulate_report.txt` holds the inputs used, the pressures, the margins and the checks.
+`simulate/` holds `wells.csv`, `faults.csv`, `fault_points.csv` (points at a fixed spacing on every
+fault, the same for every mesh), and the cells and fault walls at every output time for ParaView
+(`.pvd`). `figures/` holds curves per well and per fault. Pressures are changes against the state before
+injection.
+
+**Margins.** The margin is what is left of the smallest pressure change to slip or opening. It is given
+twice: with total horizontal stress following the pressure as in a wide, flat reservoir without
+sideways strain, and with total stress held. The first is not valid at the edges of a reservoir or
+where a fault offsets it. Neither is always the cautious one. With `fluid.contact_depth`, the
+pressure of a CO2 column above that depth is added in the units of the completions; this is an
+assumption and is given in a column of its own.
+
+**Cell size.** Pressure moves only metres into caprock in years. Cells at the fault that are much
+thicker than that smear it, so compare a run with smaller cells before using margins in caprock.
+
 # 3. Running
 
 | Command | What it does |
@@ -1106,6 +1147,7 @@ starts the rock column at its first 10-ft sample below the air gap).
 | `stratonix export model.yaml -o out/e1 --formats petrel,vtk` | exports only |
 | `stratonix package model.yaml -o out/delivery --config package.yaml --zip` | delivery package (section 6) |
 | `stratonix state model.yaml --age 45 -o out/45Ma` | the model at an event of its timeline, with its package (2026.2) |
+| `stratonix simulate model.yaml -o out/sim1 [--threads N] [--no-figures]` | pressure from wells on a mesh with clean faults, and the margin to fault slip (2.28) |
 | `stratonix ensemble model.yaml -o out/ens [--members N] [--seed S]` | the seeded ensemble of the description's uncertainty block (2026.3) |
 | `stratonix verify out/run1/manifest.json` | checks every file against its SHA-256 |
 | `stratonix plugins` | lists structure builders, kinematics, hanging-wall fields, exporters, importers, checks |
@@ -1162,6 +1204,13 @@ exports and figures.
 | C43 mud-weight window | a drilled mud weight or recorded event disagrees with the window |
 | C44 fracture slip under the pressure change | information: samples where a fracture set is critically stressed before and after `mem.pressure_change` |
 | C45 critical pressure | with total stress held, the exact pressure to slip differs from the simple formula, or a reported pressure exceeds the pressure to opening (only with `stress.pressure_change`) |
+| C46 clean faults | `simulate` only: a wall node is off its fault, or a cell crosses a fault or a unit boundary (information for a mesh from a file) |
+| C47 cells | `simulate` only: a cell is folded or empty, cells do not fit together, or an angle is below `simulate.mesh.smallest_angle` |
+| C48 walls cover each other | `simulate` only: part of a fault wall has no partner |
+| C49 volume balance | `simulate` only: injected volume differs from stored plus outflow by more than 1e-6 |
+| C50 no pressure below the initial value | `simulate` only, without production: a pressure falls below its initial value |
+| C51 open against closed sides | `simulate` only: reports the largest difference at each fault |
+| C55 every step converged | `simulate` only: a time step did not converge; it is not written |
 
 Targets are reported, never used to tune the model.
 

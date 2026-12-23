@@ -484,6 +484,9 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
     o.face0 = a.index;
     o.face1 = b.index;
     o.polygon = std::move(q.p);
+    for (auto [face, to] : {std::pair{a.index, &o.corners0}, {b.index, &o.corners1}})
+      for (std::size_t c = 0; c < 4; ++c)
+        if (const int n = m.walls[static_cast<std::size_t>(face)].node[c]; n >= 0) (*to)[c] = uv(m.nodes[static_cast<std::size_t>(n)]);
     o.area_factor = 0.5 * (a.factor + b.factor);
     o.normal = normalized(a.normal + b.normal);
     r.overlaps.push_back(std::move(o));

@@ -3,6 +3,7 @@
 /// initial state, wells with rate and pressure control, and flow across faults.
 #pragma once
 #include <array>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,7 +21,7 @@ struct Well {
   double radius = 0, skin = 0;   ///< m (0: no bottom-hole pressure)
   std::vector<WellPeriod> schedule;
 };
-struct FaultRock { double permeability = 0, thickness = 0; };  ///< m2, m; equation 10
+struct FaultRock { double permeability = 0, thickness = 0, along = 0; };  ///< m2, m; equation 10. `along`: permeability along the fault (m2; 0: no flow along it)
 
 struct Input {
   const VolumeMesh* mesh = nullptr;
@@ -29,6 +30,7 @@ struct Input {
   std::vector<double> storage;                     ///< per cell, 1/Pa: S of equation 6
   double viscosity = 0;                            ///< Pa s
   std::vector<FaultRock> faults;                   ///< per fault of the mesh
+  std::function<FaultRock(int, const Vec3&)> fault_rock;  ///< when set, by position on the fault instead
   std::vector<std::pair<int, double>> fixed;       ///< node, pressure rise (Pa)
   std::vector<Well> wells;
   std::vector<double> initial;                     ///< pressure rise per node at the start (empty: zero)
@@ -43,6 +45,11 @@ struct Result {
   std::vector<std::vector<double>> at_times;    ///< per output time
   std::vector<WellResult> wells;
   double injected = 0, stored = 0, outflow = 0; ///< m3
+  double lowest = 0;                            ///< smallest pressure rise at any node after any step (Pa)
+  double highest = 0;                           ///< largest one
+  int steps = 0, iterations = 0;                ///< time steps; iterations of the linear solver in all of them
+  int limited = 0;                              ///< time steps in which false undershoots were removed
+  std::string solver;                           ///< what the linear solver used
   bool converged = false;
 };
 Result run(const Input& in);

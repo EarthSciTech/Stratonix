@@ -43,6 +43,8 @@ std::map<std::string, Command>& commands() {
                    "[--formats petrel,vtk,...] [--no-figures]", cli::cmd_package}},
       {"ensemble", {"Run the seeded ensemble of a description's uncertainty block (stage 3C)",
                     "stratonix ensemble <description.yaml> -o <new folder> [--members N] [--seed S] [--threads N] [--no-figures]", cli::cmd_ensemble}},
+      {"simulate", {"Pressure from wells on a mesh with clean faults, and the margin to fault slip (simulate block)",
+                    "stratonix simulate <description.yaml> -o <new folder> [--threads N] [--no-figures]", cli::cmd_simulate}},
       {"fold-frame", {"Fit a fold frame to bedding orientations and predict bedding normals (stage 4A)",
                       "stratonix fold-frame <bedding.csv> [--foliation <axial_foliation.csv>] [--at <points.csv>] -o <frame.json>",
                       cli::cmd_fold_frame}},
