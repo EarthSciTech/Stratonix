@@ -18,6 +18,12 @@ tendencies rest on a calibrated well. Cross-checked against Techlog on Utah FORG
 (within 0.001 ppg). Three examples: a synthetic well with known answers, two wells with an
 injection and an ensemble, and Utah FORGE well 58-32 from public data.
 
+Maintenance release 2026.5.2 completes the cut-off lines and fault polygons: a horizon that meets a
+fault close to its tip line is no longer missed. It also adds the export `fault_horizon_lines`
+(where each fault cuts each horizon, on both walls), segmented scale bars on sheets, sections, maps
+and 3D views, section-sheet key numbers for fault strike, position and length, and `fit: taller`
+for deep sections. Horizons and grids are unchanged.
+
 Maintenance release 2026.5.1 fixes the fault surfaces of finite faults: they now end on their tip
 lines at the ends of the fault, with no spiky corners or sliver triangles, in the TSurf and VTK
 exports, the fault sticks, the 3D views and the fault-plane figures. Horizons and grids are
@@ -180,4 +186,4 @@ Amirsaman Rezaeyan
 
 How to cite:
 
-Amirsaman Rezaeyan, 2026, Stratonix v.2026.5.1. https://github.com/EarthSciTech/Stratonix
+Amirsaman Rezaeyan, 2026, Stratonix v.2026.5.2. https://github.com/EarthSciTech/Stratonix

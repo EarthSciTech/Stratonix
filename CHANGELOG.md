@@ -6,6 +6,12 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 
 ## [Unreleased]
 
+## [2026.5.2] - 2026-12-23 - Cut-off lines reach the tip line; scale bars
+
+A maintenance release of version 5. It fixes cut-off lines and fault polygons near fault tips, and
+adds one export and several figure options. Horizons, grids, properties and the 1D mechanical earth
+model are unchanged.
+
 ### Migration notes
 
 - Nothing to change in description files: `scale_bar`, `fit` and the new key-number kinds are
@@ -38,6 +44,10 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   `fault_horizon_lines` built on them) no longer miss a horizon that meets a fault within one
   fault-surface lattice row of its tip line: a down-dip lattice segment that the tip line crosses
   is searched over its part inside the fault instead of being skipped.
+- Fault surfaces keep the first fan vertex on ties, so rounding noise can no longer flip the
+  diagonal of a lattice square between builds.
+- External cross-check: continuous integration uses LoopStructural 1.12.0, since 1.13.0 fails
+  inside its own fault code on the examples.
 
 ## [2026.5.1] - 2026-12-11 - Fault surfaces end on their tip lines
 

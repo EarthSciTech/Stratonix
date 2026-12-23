@@ -1061,8 +1061,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Write the whole figure set for a model (sections, maps, 3D views, fence) and a combined PPTX.
 - `struct SheetAnnotation`  
   A labelled annotation on a sheet panel. Text may hold placeholders: {value}, {value:N} (computed depth), {top:N}, {base:N} (completion), N = decimals.
+- `std::string fit = "narrower";`  
+  Main panel taller than the page allows at its exaggeration: "narrower" keeps the page and narrows the panel; "taller" keeps the panel's full width and makes the page taller.
 - `std::string kind, label;`  
-  horizon_at_well, horizon_highest, block_offset, fault_tips, fault_throw, well_fault_distance, block_highest_at_fault, relief_to_end, text, completion, vertical_exaggeration, fold_relief, limb_dip, fault_dip, fault_tip_units, fault_cutoff_position, fault_cutoff_depths, fault_overlap, throw_ratio, fault_gap
+  horizon_at_well, horizon_highest, block_offset, fault_tips, fault_throw, well_fault_distance, block_highest_at_fault, relief_to_end, text, completion, vertical_exaggeration, fold_relief, limb_dip, fault_dip, fault_tip_units, fault_cutoff_position, fault_cutoff_depths, fault_overlap, throw_ratio, fault_gap, growth_index, fault_strike, fault_position, fault_length, fault_geometry (strike / position / length in one row)
 - `struct SheetSpec`  
   A presentation sheet for one section: main panel, optional detail panel, legend by role, computed key numbers and notes, laid out on a 15.5 x 9.6 inch page in DejaVu Sans.
 - `std::function<double(int, double, double)> unfaulted;`  
@@ -1071,6 +1073,18 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Compute the sheet's key numbers and draw it.
 - `struct Mesh3`  
   Software renderer used by the 3D views (z-buffer, Lambert shading).
+- `struct View3`  
+  Orthographic camera of a rendered view: maps a model point to a pixel of the w x h image.
+- `double nice_scale_length(double max_m);`  
+  Largest 1, 2, 2.5 or 5 x 10^k not above max_m (0 when max_m is not positive).
+- `std::string scale_label(double length_m);`  
+  "5 km", "500 m".
+- `struct ScaleBarSpec`  
+  Settings of a corner scale: points per metre horizontally and vertically (vertical 0: none), the longest bars allowed (pt), font size, a white backdrop, and an optional note under the bars.
+- `void draw_scale_bars(Figure& f, double x0, double y0, double x1, double y1, const std::string& corner, const ScaleBarSpec& s);`  
+  Segmented scale bars in a corner ("bottom_left", "bottom_right", "top_left", "top_right"; "none" draws nothing) of the panel rectangle (x0, y0)-(x1, y1): a horizontal bar and, when the vertical scale is given, a vertical bar joined to it at 0. Lengths are 1, 2, 2.5 or 5 x 10^k m.
+- `void draw_scale_bar_along(Figure& f, Pt origin, Pt dir, Pt outward, double pt_per_m, double length_m, double font, bool label_all = false, bool label_zero = true);`  
+  One segmented bar of `length_m` from `origin` along the page direction `dir`, thickness and labels on the `outward` side. Labels at 0, the middle (4 segments) and the end (with unit).
 
 ## include/stratonix/io/export.hpp
 
@@ -1541,6 +1555,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Flexural-slip unfolding of a section: each horizon's trace straightened along its own length from a pin at the section's start, fault gaps closed, at its depth at the pin.
 - `std::vector<std::vector<Vec3>> horizon_segments(const Model& m, const Section& s, int horizon);`  
   A horizon's trace along a section split into runs of one fault block (fault gaps between runs).
+- `std::vector<double> t_down;`  
+  Where the tip line or the domain crosses the down-dip lattice edge from node k to k + na: the fraction of that edge from node k (NaN where both ends lie on the same side).
 - `FaultSurface fault_surface(const Model& m, int fault, double spacing, double extend = 0.0);`  
   Fault surface located by root-finding the fault distance along the approximate normal. `extend` enlarges the lattice beyond the tip line (fraction of the extent) so callers can sample just outside it; the mesh always covers only the region inside the tip line.
 - `std::vector<Polyline> fault_sticks(const FaultSurface& fs, double spacing);`  
