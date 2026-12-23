@@ -26,17 +26,19 @@ struct MesherOptions {
 struct MeshResult {
   VolumeMesh mesh;
   std::string mesher, reason;                ///< which generator was used, and why
-  double min_map_angle = 0;                  ///< smallest angle of the map triangles (deg; layered only)
+  double min_map_angle = 0;                  ///< smallest angle of the map triangles (deg; layered only), corners between two fault traces left out
 };
 /// Plugin interface of kind Mesher.
 class Mesher : public registry::PluginBase {
  public:
   virtual MeshResult generate(const Model& m, const MesherOptions& o) const = 0;
 };
-/// Generate a mesh; throws Error(Build) with the place when rules 1 to 3 of section 5.1 cannot be met.
+/// Generate a mesh; throws Error(Build) with the place when rules 1 to 3 of section 5.1 cannot be met. Every
+/// mesh is checked against them before it is returned.
 MeshResult generate_mesh(const Model& m, const MesherOptions& o);
 
-/// Coordinates on a fault surface: along strike and depth.
+/// Coordinates on a fault surface: along strike, and down the dip (depth plus horizontal distance, which
+/// also serves faults that flatten).
 using FaultCoordinates = std::function<std::array<double, 2>(const Vec3&)>;
 FaultCoordinates fault_coordinates(const Model& m, int fault);
 /// The same from a plane fitted to the walls of one fault, for a mesh without a model (planar faults only).
@@ -54,7 +56,11 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
 std::vector<int> open_walls(VolumeMesh& m, const std::vector<WallFace>& faces);
 
 /// Largest distance of a wall node from its fault, and cells that cross a fault or a unit boundary (C46).
-struct CleanFaults { double max_distance = 0; std::size_t crossing_fault = 0, crossing_unit = 0; };
+struct CleanFaults {
+  double max_distance = 0;
+  std::size_t crossing_fault = 0, crossing_unit = 0;
+  Vec3 where;  ///< the middle of the first such cell
+};
 CleanFaults clean_faults(const Model& m, const VolumeMesh& v);
 
 }  // namespace stratonix::repr

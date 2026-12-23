@@ -210,6 +210,24 @@ Unstructured meshes (part GM-2) are plain values, without a model:
   faults cross gets four copies and a node on a fault tip stays single. `overlap_polygons` cuts the
   faces of the two walls against each other in fault coordinates.
 
+`generate_mesh` (part GM-3) makes layered prisms, in `repr/mesher_layered.cpp`:
+
+1. The fault traces at a reference depth become lines of a map triangulation (`core/triangulate.hpp`),
+   finer along faults and wells and graded where two traces meet at a sharp angle.
+2. Pillars carry the corners up and down in steps of 25 m. Corners on a trace stay on their fault,
+   corners on a side slide along it, well corners stay in place, the others follow smoothly.
+3. Around a corner on a fault, every group of triangles between faults gets a copy of it. The horizons
+   are found on each copy as seen from its own block.
+4. Outside the tip line the copies are one node again. Parts of a layer thinner than 0.01 m close, so
+   prisms become pyramids or tetrahedra.
+5. A curved fault that flattens is followed by pillars down to its last cut-off (plus half a layer);
+   from there on it is a boundary between layers.
+
+On a fault itself, rounding decides on which side a point lies, and with it whether a fault that ends
+there acts. Always look at horizons from a point just inside the block, as `scalars` does. Before a
+mesh is returned, `generate_mesh` checks it (`clean_faults`, `volume_mesh_quality`) and refuses it with
+the place when a cell crosses a fault or a unit boundary.
+
 The small files in `tests/data/geomechanics` were written by Gmsh, VTK and meshio (`gmsh_*`, `vtk_*`,
 `meshio.vtu`), and the two large ones by the note's reference script.
 

@@ -42,7 +42,8 @@ add_library(stratonix_repr STATIC
   src/repr/geotime.cpp
   src/repr/topology.cpp
   src/repr/upscale.cpp
-  src/repr/mesher.cpp)
+  src/repr/mesher.cpp
+  src/repr/mesher_layered.cpp)
 # the engines are linked for their plain-value functions only (stability.hpp, STX-TN-19 section 17)
 target_link_libraries(stratonix_repr PUBLIC stratonix_model stratonix_registry PRIVATE stratonix_engines)
 stx_layer(stratonix_repr 4)

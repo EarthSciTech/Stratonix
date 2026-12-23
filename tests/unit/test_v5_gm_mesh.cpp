@@ -11,6 +11,7 @@
 #include "gm_fixture.hpp"
 #include "v2_fixture.hpp"
 #include "stratonix/core/error.hpp"
+#include "stratonix/core/util.hpp"
 #include "stratonix/io/volume_mesh.hpp"
 
 using namespace stratonix;
@@ -287,6 +288,81 @@ TEST_CASE("M10 unit that pinches out, layered prisms: cells, volume and units") 
   CHECK(std::any_of(r.mesh.type.begin(), r.mesh.type.end(), [](CellType t) { return t == CellType::Pyramid || t == CellType::Tetrahedron; }));
 }
 TEST_CASE("M11 one planar fault, layered prisms: C46 to C48") { mesh_checks(*example("one_fault"), options("layered"), false); }
+
+TEST_CASE("M13 layered prisms on other models: a fault shifted by a younger one, an erosion surface, a reverse fault, growth") {
+  // each of these found an error while the generator was written
+  for (const char* n : {"fault_stability_injection", "rift_inversion_history", "thrust_repeated_section", "growth_fault"}) {
+    std::printf("  %s\n", n);
+    mesh_checks(*example(n), options("layered", 300, 1000, 150), true);
+  }
+}
+TEST_CASE("M13a tetrahedra only: C46 to C48, and every cell a tetrahedron") {
+  auto o = options("layered");
+  o.split_prisms = true;
+  for (const char* n : {"oblique_fault", "listric_rollover"}) {
+    const auto m = mesh_checks(*example(n), o, true);
+    CHECK(std::all_of(m.type.begin(), m.type.end(), [](CellType t) { return t == CellType::Tetrahedron; }));
+    CHECK(std::all_of(m.walls.begin(), m.walls.end(), [](const WallFace& w) { return w.node[3] < 0; }));
+  }
+}
+TEST_CASE("M13b rock around the model, thinner layers in one unit, and a well with nodes all the way down") {
+  auto model = example("one_fault");
+  auto o = options("layered");
+  o.sides = 3000;
+  o.below = 1500;
+  o.size_well = 60;
+  o.well_points = {{1000, 2000}, {4600, 1200}};
+  o.layer_unit = {0, 25, 0, 0};
+  const auto m = mesh_checks(*model, o, false);
+  const Box b(m);
+  CHECK(b.lo.x == -3000);
+  CHECK(b.hi.y == 7000);
+  CHECK(b.lo.z == -3500);
+  CHECK(b.hi.z == 0);
+  for (auto& w : o.well_points) {
+    std::vector<double> z;
+    for (auto& p : m.nodes)
+      if (std::hypot(p.x - w[0], p.y - w[1]) < 1e-9) z.push_back(p.z);
+    std::sort(z.begin(), z.end());
+    CHECK(z.size() > 20);
+    CHECK(z.front() == -3500);
+    CHECK(z.back() == 0);
+    for (std::size_t k = 1; k < z.size(); ++k) CHECK(z[k] - z[k - 1] <= 100 + 1e-9);
+  }
+  // unit 1 lies between Top_A and Top_B
+  double thickest = 0;
+  for (std::size_t c = 0; c < m.cells(); ++c)
+    if (m.cell_unit[c] == 1 && m.type[c] == CellType::Prism) {
+      const auto* n = m.cell_nodes.data() + m.start[c];
+      for (int k = 0; k < 3; ++k) thickest = std::max(thickest, std::fabs(m.nodes[static_cast<std::size_t>(n[k])].z - m.nodes[static_cast<std::size_t>(n[k + 3])].z));
+    }
+  CHECK(thickest <= 25 + 1e-9);
+  CHECK(thickest > 15);
+}
+TEST_CASE("M13c what layered prisms cannot follow is refused, with the place") {
+  auto why = [&](const Model& m) -> std::string {
+    try { repr::generate_mesh(m, options("layered")); } catch (const Error& e) { return e.code() == ErrorCode::Build ? e.what() : ""; }
+    return "";
+  };
+  const auto cross = why(*crossing_faults());
+  std::printf("  %s\n", cross.c_str());
+  CHECK(cross.find("cross near") != std::string::npos);
+  for (const char* n : {"thrust_duplex", "synthetic_fold_two_faults", "fault_bend_fold"}) {
+    const auto w = why(*example(n));
+    std::printf("  %s: %s\n", n, w.c_str());
+    CHECK(w.find("near") != std::string::npos || w.find("at x") != std::string::npos);
+    CHECK(w.find("cut_tetrahedra") != std::string::npos);
+  }
+}
+TEST_CASE("M13d the mesh does not depend on the number of threads") {
+  auto model = example("fault_system_relay_splay");
+  set_thread_count(1);
+  const auto a = repr::generate_mesh(*model, options("layered", 300, 1500, 200)).mesh;
+  set_thread_count(4);
+  const auto b = repr::generate_mesh(*model, options("layered", 300, 1500, 200)).mesh;
+  set_thread_count(0);
+  CHECK(same(a, b, 0));
+}
 
 // ------------------------------------------------------------------ generator B (GM-4)
 TEST_CASE("M5 M8 crossing faults with offset layers, cut tetrahedra: C46 to C48 and the smallest angle") {

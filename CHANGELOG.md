@@ -24,6 +24,11 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   binary, appended and zlib-compressed files); opening of a fault given as one shared surface, also
   where faults cross; overlap polygons between the two walls; quality measures. Not used by any
   command yet.
+- Layered prism meshes made from a model (part GM-3): faults without steps, also curved ones, splays,
+  relays and faults that end inside the block; each block with its own layers; units that pinch out;
+  cells that grow away from faults and wells; rock added around and below the model; optionally
+  tetrahedra only. Models with faults that cross, or that pillars cannot follow, are refused with the
+  place. Every mesh is checked before it is returned. Not used by any command yet.
 
 ### Changed
 

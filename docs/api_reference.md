@@ -177,6 +177,19 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `LinearReport solve_cg(const CsrMatrix& A, const std::vector<double>& b, std::vector<double>& x, const LinearOptions& o = {});`  
   Reference solvers with a diagonal preconditioner, single-threaded: conjugate gradients for a symmetric positive definite matrix, BiCGStab for a non-symmetric one. x holds the start vector.
 
+## include/stratonix/core/triangulate.hpp
+
+- `(file)`  
+  Triangles in a rectangle that keep given lines as edges and have no thin corners (STX-TN-19 section 5.2, step 1): Delaunay triangulation with refinement after Ruppert (1995). The tests of position are exact, so the triangles are always valid.
+- `int orientation(const std::array<double, 2>& a, const std::array<double, 2>& b, const std::array<double, 2>& c);`  
+  Sign of the area of triangle a, b, c: positive when they run counter-clockwise. Exact.
+- `int in_circle(const std::array<double, 2>& a, const std::array<double, 2>& b, const std::array<double, 2>& c, const std::array<double, 2>& d);`  
+  Positive when d lies inside the circle through a, b, c (counter-clockwise). Exact.
+- `struct Piece { int a, b, line; double ta, tb; };`  
+  Pieces of the lines. Points added on a line lie between a and b at the shares ta, tb of its length.
+- `Triangulation triangulate(const TriangulationInput& in);`  
+  Throws Error(Build) when two lines cross or a line cannot be kept.
+
 ## include/stratonix/core/units.hpp
 
 - `(file)`  
@@ -1654,14 +1667,14 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `class Mesher : public registry::PluginBase`  
   Plugin interface of kind Mesher.
 - `MeshResult generate_mesh(const Model& m, const MesherOptions& o);`  
-  Generate a mesh; throws Error(Build) with the place when rules 1 to 3 of section 5.1 cannot be met.
+  Generate a mesh; throws Error(Build) with the place when rules 1 to 3 of section 5.1 cannot be met. Every mesh is checked against them before it is returned.
 - `using FaultCoordinates = std::function<std::array<double, 2>(const Vec3&)>;`  
-  Coordinates on a fault surface: along strike and depth.
+  Coordinates on a fault surface: along strike, and down the dip (depth plus horizontal distance, which also serves faults that flatten).
 - `FaultCoordinates fitted_plane_coordinates(const VolumeMesh& m, int fault);`  
   The same from a plane fitted to the walls of one fault, for a mesh without a model (planar faults only).
 - `std::vector<int> open_walls(VolumeMesh& m, const std::vector<WallFace>& faces);`  
   Open faults given as shared surfaces: one copy of a node per group of cells that can be reached around it without crossing a fault. `faces` holds triangles or quads (node[3] = -1) with their fault; `wall` and `cell` are filled here. Returns, per node, the node it was copied from.
-- `struct CleanFaults { double max_distance = 0; std::size_t crossing_fault = 0, crossing_unit = 0; };`  
+- `struct CleanFaults`  
   Largest distance of a wall node from its fault, and cells that cross a fault or a unit boundary (C46).
 
 ## include/stratonix/repr/repr.hpp

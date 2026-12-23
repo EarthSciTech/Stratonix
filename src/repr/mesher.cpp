@@ -1,6 +1,6 @@
 // Unstructured meshes with clean faults (STX-TN-19 section 5): opening of fault walls and overlap
 // polygons (part GM-2). The generators follow in GM-3 and GM-4.
-#include "stratonix/repr/mesher.hpp"
+#include "mesher_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +10,7 @@
 
 #include "stratonix/core/error.hpp"
 #include "stratonix/core/linalg.hpp"
+#include "stratonix/core/roots.hpp"
 #include "stratonix/core/util.hpp"
 
 namespace stratonix::repr {
@@ -99,9 +100,204 @@ std::vector<Point2> clip(std::vector<Point2> P, const std::vector<Point2>& Q) {
 }
 }  // namespace
 
-MeshResult generate_mesh(const Model&, const MesherOptions& o) { todo("generate_mesh", o.mesher == "cut_tetrahedra" ? "GM-4" : "GM-3"); }
-FaultCoordinates fault_coordinates(const Model&, int) { todo("fault_coordinates", "GM-3"); }
-CleanFaults clean_faults(const Model&, const VolumeMesh&) { todo("clean_faults", "GM-3"); }
+FaultSurfacePoints::FaultSurfacePoints(const Model& m, int fault) : m_(m), fault_(fault), info_(&m.info().faults.at(static_cast<std::size_t>(fault))) {
+  const Vec3 up{0, 0, 1};
+  s_ = normalized({info_->strike_dir.x, info_->strike_dir.y, 0});
+  h_ = cross(s_, up);
+  if (dot(h_, info_->normal) < 0) h_ = h_ * -1.0;
+  if (std::fabs(info_->dip_dir.z) > 1e-9) slope_ = dot(info_->dip_dir, h_) / -info_->dip_dir.z;
+  const auto& d = m.info().domain;
+  span_ = 4 * std::hypot(d.sx, d.sy) + 4 * (d.z_top - d.z_base);
+}
+double FaultSurfacePoints::distance(const Vec3& p) const {
+  FaultEval e;
+  m_.evaluate_fault_geometry(fault_, {&p, 1}, e);
+  return e.distance[0];
+}
+double FaultSurfacePoints::extent(const Vec3& p) const {
+  FaultEval e;
+  m_.evaluate_fault_geometry(fault_, {&p, 1}, e);
+  return e.extent[0];
+}
+bool FaultSurfacePoints::moves(const Vec3& p) const {
+  FaultEval e;
+  const Vec3 q[2] = {p + h_ * 0.01, p - h_ * 0.01};
+  m_.evaluate_fault(fault_, q, e);
+  return std::max(e.displacement[0], e.displacement[1]) > 1e-6;
+}
+std::optional<Vec3> FaultSurfacePoints::at(double u, double depth) const {
+  const Vec3 r = info_->ref_point;
+  const Vec3 o{r.x + s_.x * u, r.y + s_.y * u, -depth};
+  auto f = [&](double x) { return distance(o + h_ * x); };
+  double x = info_->profile.empty() ? slope_ * (depth + r.z) : 0;
+  if (!info_->profile.empty()) {  // start from the drawn profile
+    const auto& q = info_->profile;
+    std::size_t k = 1;
+    while (k + 1 < q.size() && q[k].second < depth) ++k;
+    const double dz = q[k].second - q[k - 1].second;
+    x = dz > 1e-9 ? q[k - 1].first + (depth - q[k - 1].second) * (q[k].first - q[k - 1].first) / dz : q[k].first;
+  }
+  x = expand_and_solve(f, std::clamp(x, -span_, span_), 1.0, span_, 1e-11);
+  if (!std::isfinite(x)) return {};
+  return o + h_ * x;
+}
+
+int abutted_fault(const Model& m, int fault) {
+  const auto& all = m.info().faults;
+  for (auto& r : all[static_cast<std::size_t>(fault)].relations)
+    for (const char* w : {"abuts ", "splay of "})
+      if (r.rfind(w, 0) == 0)
+        for (std::size_t g = 0; g < all.size(); ++g)
+          if (all[g].name == r.substr(std::string(w).size())) return static_cast<int>(g);
+  return -1;
+}
+
+std::optional<Crossing> crossing_faults(const Model& m) {
+  const auto& inf = m.info();
+  const auto box = inf.domain.box();
+  const int n = static_cast<int>(inf.faults.size());
+  for (int f = 0; f < n; ++f) {
+    const FaultSurfacePoints F(m, f);
+    const double reach = std::hypot(inf.domain.sx, inf.domain.sy), uc = F.along({inf.domain.x0 + 0.5 * inf.domain.sx, inf.domain.y0 + 0.5 * inf.domain.sy, 0});
+    const double L = inf.faults[static_cast<std::size_t>(f)].half_length, a = std::max(-L, uc - reach), b = std::min(L, uc + reach);
+    if (!(b > a)) continue;
+    for (int k = 0; k <= 20; ++k) {
+      const double depth = -inf.domain.z_top + (inf.domain.z_top - inf.domain.z_base) * k / 20;
+      std::vector<Vec3> p;
+      for (int i = 0; i <= 200; ++i) {
+        const auto q = F.at(a + (b - a) * i / 200, depth);
+        if (q && q->x >= box.lo.x && q->x <= box.hi.x && q->y >= box.lo.y && q->y <= box.hi.y) p.push_back(*q);
+      }
+      for (int g = 0; g < n; ++g) {
+        if (g == f || abutted_fault(m, f) == g || abutted_fault(m, g) == f || p.size() < 2) continue;
+        FaultEval e, own;
+        m.evaluate_fault_geometry(g, p, e);
+        m.evaluate_fault_geometry(f, p, own);
+        for (std::size_t i = 1; i < p.size(); ++i)
+          if ((e.distance[i] > 0) != (e.distance[i - 1] > 0) && std::max({e.extent[i], e.extent[i - 1], own.extent[i], own.extent[i - 1]}) < 1 &&
+              FaultSurfacePoints(m, g).moves(p[i]) && F.moves(p[i]))
+            return Crossing{f, g, p[i]};
+      }
+    }
+  }
+  return {};
+}
+
+MeshResult generate_mesh(const Model& m, const MesherOptions& o) {
+  if (o.mesher != "auto" && o.mesher != "layered" && o.mesher != "cut_tetrahedra")
+    throw Error(ErrorCode::InvalidArgument, "mesher '" + o.mesher + "': auto, layered or cut_tetrahedra");
+  if (o.mesher == "cut_tetrahedra") todo("generate_mesh", "GM-4");
+  const auto x = crossing_faults(m);
+  if (x) {
+    const auto& f = m.info().faults;
+    const std::string why = "faults " + f[static_cast<std::size_t>(x->a)].name + " and " + f[static_cast<std::size_t>(x->b)].name + " cross near " + place(x->at);
+    if (o.mesher == "layered") throw Error(ErrorCode::Build, "layered mesh: " + why + "; use the mesher cut_tetrahedra");
+    todo("generate_mesh", "GM-4");
+  }
+  auto r = layered_mesh(m, o);
+  // rule 6: a mesh that does not keep the rules is never handed over
+  const auto q = volume_mesh_quality(r.mesh);
+  const auto c = clean_faults(m, r.mesh);
+  auto stop = [&](const std::string& w) { throw Error(ErrorCode::Build, "layered mesh: " + w + "; the mesher cut_tetrahedra may suit this model"); };
+  if (c.crossing_fault) stop(std::to_string(c.crossing_fault) + " cells cross a fault, the first near " + place(c.where));
+  if (c.crossing_unit) stop(std::to_string(c.crossing_unit) + " cells reach into another unit, the first near " + place(c.where));
+  if (c.max_distance > 1e-6) stop("a wall lies " + fmt_shortest(c.max_distance) + " m from its fault");
+  if (!(q.min_jacobian > 0)) stop("a cell is folded");
+  if (q.open_faces || q.shared_by_more) stop("neighbouring cells do not fit together");
+  r.reason = o.mesher == "layered" ? "asked for" : "no faults cross inside the model";
+  return r;
+}
+
+FaultCoordinates fault_coordinates(const Model& m, int fault) {
+  const FaultSurfacePoints f(m, fault);
+  // down the dip, horizontal distance and depth grow together, so their sum also serves flat faults
+  return [r = f.info().ref_point, s = f.strike(), h = f.across()](const Vec3& p) { return Point2{dot(p - r, s), dot(p - r, h) - p.z}; };
+}
+
+CleanFaults clean_faults(const Model& m, const VolumeMesh& v) {
+  CleanFaults r;
+  const std::size_t nf = m.info().faults.size(), nh = m.info().horizons.size();
+  FaultEval e;
+  std::vector<std::vector<double>> dist(nf), ext(nf);  // of every node
+  for (std::size_t f = 0; f < nf; ++f) {
+    m.evaluate_fault_geometry(static_cast<int>(f), v.nodes, e);
+    dist[f] = e.distance;
+    ext[f] = e.extent;
+  }
+  for (auto& w : v.walls)
+    for (int n : corners(w)) r.max_distance = std::max(r.max_distance, std::fabs(dist[static_cast<std::size_t>(w.fault)][static_cast<std::size_t>(n)]));
+  // faults: a cell with corners on both sides, where the fault moves rock
+  std::vector<Vec3> mid(v.cells());
+  for (std::size_t c = 0; c < v.cells(); ++c) {
+    mid[c] = cell_centre(v, static_cast<int>(c));
+    bool cut = false;
+    for (std::size_t f = 0; f < nf && !cut; ++f) {
+      Vec3 at;
+      int cuts = 0;
+      for (std::size_t i = v.start[c]; i < v.start[c + 1]; ++i)
+        for (std::size_t j = v.start[c]; j < v.start[c + 1]; ++j) {
+          const auto a = static_cast<std::size_t>(v.cell_nodes[i]), b = static_cast<std::size_t>(v.cell_nodes[j]);
+          const double da = dist[f][a], db = dist[f][b];
+          if (da < -1e-6 && db > 1e-6) { at += v.nodes[a] + (v.nodes[b] - v.nodes[a]) * (da / (da - db)); ++cuts; }
+        }
+      if (!cuts) continue;
+      const FaultSurfacePoints s(m, static_cast<int>(f));
+      at = at / static_cast<double>(cuts);
+      cut = s.extent(at) < 1 && s.moves(at);
+    }
+    if (cut && !r.crossing_fault) r.where = mid[c];
+    r.crossing_fault += cut;
+  }
+  // units: every corner lies within 0.02 m of the unit of its cell (a mesh may close parts of a layer thinner
+  // than 0.01 m). Horizon values can jump at a fault or an erosion surface, so each corner is looked at from
+  // just inside the cell, and 0.02 m above and below.
+  if (nh == 0) return r;
+  EvalResult seen, own;
+  m.evaluate(mid, kEvalBlock, seen);
+  std::vector<Vec3> p(v.cell_nodes.size());
+  std::map<BlockCode, std::vector<std::size_t>> forced;  // corners on a fault, by the block of their cell
+  for (std::size_t c = 0; c < v.cells(); ++c)
+    for (std::size_t q = v.start[c]; q < v.start[c + 1]; ++q) {
+      const auto n = static_cast<std::size_t>(v.cell_nodes[q]);
+      p[q] = v.nodes[n] + normalized(mid[c] - v.nodes[n]) * 1e-4;
+      for (std::size_t f = 0; f < nf; ++f)
+        if (std::fabs(dist[f][n]) <= 1e-6 && ext[f][n] <= 1) {
+          forced[seen.block[c]].push_back(q);
+          break;
+        }
+    }
+  std::vector<char> below_top(p.size(), 0), above_base(p.size(), 0);  // where a unit is missing, both hold only at its two sides
+  std::vector<Vec3> at, shifted(p.size());
+  std::vector<double> s;
+  for (double up : {0.0, 0.02, -0.02}) {
+    for (std::size_t q = 0; q < p.size(); ++q) shifted[q] = p[q] + Vec3{0, 0, up};
+    m.evaluate(shifted, kEvalScalars, own);
+    for (auto& [code, list] : forced) {
+      at.clear();
+      for (std::size_t q : list) at.push_back(shifted[q]);
+      s.resize(list.size());
+      for (std::size_t h = 0; h < nh; ++h) {
+        m.scalar_in_block(at, code, static_cast<int>(h), s);
+        for (std::size_t k = 0; k < list.size(); ++k) own.scalar[h * own.n + list[k]] = s[k];
+      }
+    }
+    for (std::size_t c = 0; c < v.cells(); ++c)
+      for (std::size_t q = v.start[c]; q < v.start[c + 1]; ++q) {
+        const auto u = static_cast<std::size_t>(v.cell_unit[c]);
+        if (u == 0 || own.s(u - 1, q) <= 1e-6) below_top[q] = 1;
+        bool in = true;
+        for (std::size_t h = u; h < nh; ++h) in = in && own.s(h, q) >= -1e-6;
+        if (in) above_base[q] = 1;
+      }
+  }
+  for (std::size_t c = 0; c < v.cells(); ++c) {
+    bool out = false;
+    for (std::size_t q = v.start[c]; q < v.start[c + 1]; ++q) out = out || !below_top[q] || !above_base[q];
+    if (out && !r.crossing_unit && !r.crossing_fault) r.where = mid[c];
+    r.crossing_unit += out;
+  }
+  return r;
+}
 
 FaultCoordinates fitted_plane_coordinates(const VolumeMesh& m, int fault) {
   std::set<int> on;
