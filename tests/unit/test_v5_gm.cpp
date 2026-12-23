@@ -1,0 +1,848 @@
+// Geomechanics: equations with known answers (STX-TN-19 section 10.1, tests T1.1 to T5.7) and the
+// description block. Written first (part GM-0); each part of section 13 makes its tests pass. The
+// tolerances are those of the note and are never loosened.
+#include <cstdio>
+#include <random>
+
+#include "gm_fixture.hpp"
+#include "v2_fixture.hpp"
+#include "stratonix/engines/stability.hpp"
+
+using namespace stratonix;
+using namespace gmfx;
+
+namespace {
+
+constexpr double MPa = 1e6;
+double rad(double deg) { return deg * kPiGm / 180.0; }
+
+/// Horizontal principal stresses with SHmax along `azimuth` (deg), vertical sv; xx, yy, zz, xy, xz, yz.
+std::array<double, 6> tensor(double sH, double sh, double sv, double azimuth) {
+  const double s = std::sin(rad(azimuth)), c = std::cos(rad(azimuth));
+  return {sH * s * s + sh * c * c, sH * c * c + sh * s * s, sv, (sH - sh) * s * c, 0, 0};
+}
+/// |tau| - C - mu (sigma_n - p) at a pressure change q with stress path A, computed independently of the library.
+double excess(const std::array<double, 6>& S, const std::array<double, 6>& A, double pp, const Vec3& n, double mu, double C, double q) {
+  double s[6];
+  for (int k = 0; k < 6; ++k) s[k] = S[static_cast<std::size_t>(k)] + q * A[static_cast<std::size_t>(k)];
+  const Vec3 t{s[0] * n.x + s[3] * n.y + s[4] * n.z, s[3] * n.x + s[1] * n.y + s[5] * n.z, s[4] * n.x + s[5] * n.y + s[2] * n.z};
+  const double sn = dot(t, n);
+  return norm(t - n * sn) - C - mu * (sn - pp - q);
+}
+double root(const std::function<double(double)>& f, double a, double b) {
+  double fa = f(a);
+  for (int i = 0; i < 200; ++i) {
+    const double m = 0.5 * (a + b), fm = f(m);
+    if ((fm < 0) == (fa < 0)) { a = m; fa = fm; } else b = m;
+  }
+  return 0.5 * (a + b);
+}
+
+/// Exponential integral E1 (series below 1, continued fraction above).
+double e1(double x) {
+  if (x < 1) {
+    double s = -0.57721566490153286061 - std::log(x), t = -1;
+    for (int k = 1; k < 60; ++k) { t *= -x / k; s += t / k; }
+    return s;
+  }
+  double b = x + 1, c = 1e300, d = 1 / b, h = d;
+  for (int i = 1; i < 500; ++i) {
+    const double a = -1.0 * i * i;
+    b += 2;
+    d = 1 / (a * d + b);
+    c = b + a / c;
+    h *= c * d;
+  }
+  return h * std::exp(-x);
+}
+
+/// A 20-degree sector around a well in a 70 m reservoir (tests T2.2, T2.3, T2.5).
+struct Sector {
+  static constexpr double H = 70.0;
+  double angle = rad(20), k = K_RES * kMilliDarcy, S = PHI * (CW + CPP), q = 1e9 / kYear / 700.0;  ///< 1 Mt/yr at 700 kg/m3
+  VolumeMesh m;
+  flow::Input in;
+  explicit Sector(Shape shape) {
+    std::vector<double> r(121);
+    for (int i = 0; i < 121; ++i) r[static_cast<std::size_t>(i)] = std::pow(60000.0, i / 120.0);
+    const double a = angle;
+    add_box(m, r, linspace(0, a, 5), {0, H}, shape, [](const Vec3& p) { return Vec3{p.x * std::cos(p.y), p.x * std::sin(p.y), p.z}; });
+    in.mesh = &m;
+    in.permeability.assign(m.cells(), iso(k));
+    in.storage.assign(m.cells(), S);
+    in.viscosity = VISC;
+    in.first_step = 10;
+    in.growth = 1.08;
+    flow::Well w;
+    w.name = "W";
+    w.nodes = nodes_where(m, [](const Vec3& p) { return std::hypot(p.x, p.y) < 1.0001; });
+    double sum = 0;
+    for (int n : w.nodes) {
+      const auto& p = m.nodes[static_cast<std::size_t>(n)];
+      const double t = std::atan2(p.y, p.x);
+      w.share.push_back(t < 1e-9 || t > a - 1e-9 ? 0.5 : 1.0);
+      sum += w.share.back();
+    }
+    for (double& s : w.share) s /= sum;
+    w.schedule = {{0, q * angle / (2 * kPiGm), 0}};
+    in.wells = {w};
+  }
+  double theis(double r, double t) const { return q * VISC / (4 * kPiGm * k * H) * e1(r * r * VISC * S / (4 * k * t)); }
+  int node_near(double r) const {
+    int best = 0;
+    double d = 1e300;
+    for (std::size_t i = 0; i < m.nodes.size(); ++i)
+      if (const double e = std::fabs(std::hypot(m.nodes[i].x, m.nodes[i].y) - r); e < d) { d = e; best = static_cast<int>(i); }
+    return best;
+  }
+  double radius(int n) const { return std::hypot(m.nodes[static_cast<std::size_t>(n)].x, m.nodes[static_cast<std::size_t>(n)].y); }
+};
+
+/// Square reservoir block, 400 m wide and 10 m thick, with a well in the middle (tests T2.6, T2.7).
+struct WellBlock {
+  static constexpr double L = 200.0, H = 10.0;
+  double lam = K_RES * kMilliDarcy / VISC;
+  VolumeMesh m;
+  flow::Input in;
+  WellBlock(double dx, Shape shape) {
+    const auto g = linspace(-L, L, static_cast<int>(std::lround(2 * L / dx)) + 1);
+    add_box(m, g, g, {0, H}, shape);
+    in.mesh = &m;
+    in.permeability.assign(m.cells(), iso(K_RES * kMilliDarcy));
+    in.storage.assign(m.cells(), PHI * (CW + CPP));
+    in.viscosity = VISC;
+    flow::Well w;
+    w.name = "W";
+    w.nodes = nodes_where(m, [](const Vec3& p) { return std::hypot(p.x, p.y) < 1e-9; });
+    w.share.assign(w.nodes.size(), 1.0 / static_cast<double>(w.nodes.size()));
+    w.radius = 0.1;
+    in.wells = {w};
+  }
+};
+
+/// Two blocks that meet on the plane x = 0 of a fault dipping `dip` towards +x; spacing may differ on the two walls.
+void tag_wall(VolumeMesh& m, int wall, std::size_t first_cell, const std::function<bool(const Vec3&)>& on) {
+  static const int hex[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+  for (std::size_t c = first_cell; c < m.cells(); ++c) {
+    if (m.type[c] != CellType::Hexahedron) throw std::runtime_error("tag_wall: hexahedra only");
+    const int* n = &m.cell_nodes[m.start[c]];
+    for (auto& f : hex) {
+      bool all = true;
+      for (int q : f) all = all && on(m.nodes[static_cast<std::size_t>(n[q])]);
+      if (all) m.walls.push_back({0, wall, {n[f[0]], n[f[1]], n[f[2]], n[f[3]]}, static_cast<int>(c)});
+    }
+  }
+}
+
+/// Mandel's series: pressure / undrained pressure factor (Cheng and Detournay 1988).
+double mandel(double tt, double xa, double nu, double nuu) {
+  const double k = (1 - nu) / (nuu - nu);
+  double s = 0;
+  for (int i = 0; i < 60; ++i) {
+    const double b = root([&](double z) { return std::sin(z) - k * z * std::cos(z); }, i * kPiGm + (i == 0 ? 1e-6 : 1e-9), (i + 0.5) * kPiGm - 1e-9);
+    s += std::sin(b) / (b - std::sin(b) * std::cos(b)) * (std::cos(b * xa) - std::cos(b)) * std::exp(-b * b * tt);
+  }
+  return 2 * s;
+}
+/// Mandel's problem: a strip of half width 100 m between rigid plates.
+struct Mandel {
+  static constexpr double a = 100.0, F = 1e8;
+  double k = 1e-15, G = shear_modulus(), K = bulk_modulus();
+  double invM = PHI * CW + (ALPHA - PHI) * (1 - ALPHA) / K, Ku = K + ALPHA * ALPHA / invM;
+  double nuu = (3 * Ku - 2 * G) / (2 * (3 * Ku + G)), B = ALPHA / invM / Ku, lam = k / VISC;
+  double cv = lam / (invM + ALPHA * ALPHA / (K + 4 * G / 3)), p0 = B * (1 + nuu) / 3 * F / a, tm = a * a / cv;
+  VolumeMesh m;
+  geomech::CoupledInput in;
+  std::vector<int> centre, side;
+  Mandel() {
+    add_box(m, linspace(0, a, 41), {0, 5}, linspace(0, 20, 5));
+    centre = nodes_where(m, [](const Vec3& p) { return p.x < 1e-9; });
+    side = nodes_where(m, [](const Vec3& p) { return p.x > a - 1e-9; });
+    in.mechanics.mesh = in.flow.mesh = &m;
+    in.mechanics.rock.assign(m.cells(), {E, NU});
+    in.mechanics.biot.assign(m.cells(), ALPHA);
+    for (int n : centre) in.mechanics.fixed.push_back({n, 0, 0});
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      in.mechanics.fixed.push_back({static_cast<int>(i), 1, 0});
+      if (m.nodes[i].z < 1e-9) in.mechanics.fixed.push_back({static_cast<int>(i), 2, 0});
+    }
+    in.mechanics.tied = {{nodes_where(m, [](const Vec3& p) { return p.z > 20 - 1e-9; }), 2, -F * 5.0}};
+    in.flow.permeability.assign(m.cells(), iso(k));
+    in.flow.storage.assign(m.cells(), invM);
+    in.flow.viscosity = VISC;
+    in.monolithic = true;
+  }
+  geomech::CoupledState start() const { return {std::vector<double>(3 * m.nodes.size(), 0.0), std::vector<double>(m.nodes.size(), 0.0)}; }
+  geomech::CoupledState undrained() { return geomech::coupled_step(in, start(), 1e-6); }
+  void drain() {
+    for (int n : side) in.flow.fixed.push_back({n, 0.0});
+  }
+  double mean(const std::vector<double>& p, const std::vector<int>& at) const {
+    double s = 0;
+    for (int n : at) s += p[static_cast<std::size_t>(n)];
+    return s / static_cast<double>(at.size());
+  }
+};
+
+/// The frictional patch of T4.1 and T4.2: a 100 m patch in a horizontal fault of a large block, plane strain.
+/// `lower_dx` is the spacing of the lower wall inside the fine zone (the upper one is 2 m).
+struct Patch {
+  static constexpr double a = 50.0, sn0 = 20e6, tau0 = 5e6, p0 = 8e6;
+  VolumeMesh m;
+  std::vector<Overlap> ov;
+  geomech::Input in;
+  explicit Patch(double lower_dx) {
+    m.fault_names = {"F1"};
+    auto xs = [&](double dx) {
+      return merged({linspace(-60, 60, static_cast<int>(std::lround(120 / dx)) + 1), graded(60, 1500, 28, 6), negated(graded(60, 1500, 28, 6))});
+    };
+    const auto up = graded(0, 1500, 34, 2);
+    auto down = negated(up);
+    std::reverse(down.begin(), down.end());
+    auto on = [](const Vec3& p) { return std::fabs(p.z) < 1e-9; };
+    add_box(m, xs(lower_dx), {0, 2}, down);
+    tag_wall(m, 0, 0, on);
+    const std::size_t c0 = m.cells();
+    add_box(m, xs(2.0), {0, 2}, up);
+    tag_wall(m, 1, c0, on);
+    ov = plane_overlaps(m);
+    in.mesh = &m;
+    in.overlaps = &ov;
+    in.rock.assign(m.cells(), {E, NU});
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      const auto& p = m.nodes[i];
+      const int n = static_cast<int>(i);
+      in.fixed.push_back({n, 1, 0});
+      if (std::fabs(std::fabs(p.x) - 1500) < 1e-6 || std::fabs(std::fabs(p.z) - 1500) < 1e-6) {
+        in.fixed.push_back({n, 0, 0});
+        in.fixed.push_back({n, 2, 0});
+      }
+    }
+  }
+  geomech::Result run(double dp) {
+    in.fault = [dp](int, const Vec3& x) {
+      geomech::FaultPoint f;
+      const bool inside = std::fabs(x.x) < a;
+      f.normal_stiffness = f.shear_stiffness = 5e13;
+      f.bonded = false;
+      f.friction = inside ? 0.6 : 1e3;
+      f.normal0 = sn0 - p0;
+      f.shear0 = {tau0, 0, 0};
+      f.pressure0 = p0;
+      f.pressure = inside ? p0 + dp : p0;
+      return f;
+    };
+    return geomech::solve(in);
+  }
+};
+
+}  // namespace
+
+// ------------------------------------------------------------------ description block (GM-0)
+TEST_CASE("D1 stress.faults and stress.pressure_change: accepted, and refused where they are wrong (rule F53)") {
+  using namespace v2fx;
+  const std::string fault = planar_fault("F1", "1", "[5000, 5000] m", "1300 m", "0 deg", "60 deg", "100000 m", "max: " + q("100 m"), "dip_slip");
+  auto text = [&](const std::string& extra) {
+    return model_yaml(fault, "", {1000, 1200, 1400, 1600},
+                      "stress:\n  tensor_gradient: " + q("[15, 15, 22, 0, 0, 0] MPa/km") + "\n  pore_pressure_gradient: " + q("10 MPa/km") + "\n" + extra);
+  };
+  auto refused = [&](const std::string& extra, const std::string& rule) {
+    auto r = validate(text(extra));
+    const bool ok = !r.ok() && r.text().find(rule) != std::string::npos;
+    if (!ok) std::cerr << "  expected " << rule << " for:\n" << extra << r.text();
+    return ok;
+  };
+  const std::string change = "  pressure_change: {delta: " + q("5 MPa") + ", stress_path: " + q("0.6 ratio") + "}\n";
+  desc::Description d;
+  CHECK(validate(text("  faults: [{fault: F1, friction: " + q("0.55 ratio") + ", cohesion: " + q("0.5 MPa") + "}]\n" + change), &d).ok());
+  REQUIRE(d.stress.faults.size() == 1);
+  CHECK_NEAR(d.stress.faults[0].cohesion.si(), 0.5e6, 1e-6);
+  CHECK(d.stress.pressure_change.present);
+  CHECK(refused("  faults: [{fault: F9, friction: " + q("0.55 ratio") + "}]\n", "F53"));
+  CHECK(refused("  faults: [{fault: F1, friction: " + q("5 ratio") + "}]\n", "F53"));
+  CHECK(refused(change, "F53"));  // no friction anywhere
+  CHECK(refused("  friction: " + q("0.6 ratio") + "\n  pressure_change: {delta: " + q("5 MPa") + ", stress_path: " + q("1.4 ratio") + "}\n", "F53"));
+  CHECK(refused("  friction: " + q("0.6 ratio") + "\n  pressure_change: {delta: " + q("0 MPa") + ", stress_path: " + q("0.5 ratio") + "}\n", "F53"));
+}
+
+TEST_CASE("D2 simulate block: the note's form is accepted; missing rock properties name the unit and the property (rules F54 to F58)") {
+  using namespace v2fx;
+  const std::string fault = planar_fault("F1", "1", "[5000, 5000] m", "1300 m", "0 deg", "60 deg", "100000 m", "max: " + q("100 m"), "dip_slip");
+  const std::string mesh = "  mesh:\n    source: generate\n    mesher: auto\n    size: {fault: " + q("50 m") + ", well: " + q("50 m") + ", far: " + q("1000 m") +
+                           "}\n    layers: {default: " + q("25 m") + ", U2: " + q("10 m") + "}\n    burden: {above: surface, below: " + q("3000 m") + ", sides: " + q("20000 m") + "}\n";
+  const std::string fluid = "  fluid: {viscosity: " + q("0.6 mPa.s") + ", compressibility: " + q("4.5e-10 1/Pa") + ", injected_density: " + q("700 kg/m3") + "}\n";
+  auto rock = [&](const std::string& u, bool porosity = true) {
+    return "    - {unit: " + u + ", permeability: " + q("1 mD") + (porosity ? ", porosity: " + q("0.2 fraction") : "") + ", young: " + q("10 GPa") + ", poisson: " +
+           q("0.25 ratio") + ", biot: " + q("0.9 ratio") + ", density: " + q("2300 kg/m3") + "}\n";
+  };
+  const std::string units = "  units:\n" + rock("U1") + rock("U2") + rock("U3") + rock("Over") + rock("Under");
+  const std::string wells = "  sides: [open, closed]\n  wells:\n    - well: I1\n      completion: C1\n      radius: " + q("0.1 m") + "\n      schedule:\n        - {from: " + q("0 yr") +
+                            ", rate: " + q("1 Mt/yr") + ", max_pressure: " + q("30 MPa") + "}\n        - {from: " + q("10 yr") + ", rate: " + q("0 Mt/yr") + "}\n";
+  const std::string mech = "  initial_stress: {method: balance, from: stress}\n  mechanics: {coupling: one_way}\n  faults:\n    - {fault: F1, model: friction, friction: " + q("0.6 ratio") +
+                           ", cohesion: " + q("0 MPa") + ", normal_stiffness: " + q("20 GPa/m") + ", shear_stiffness: " + q("8 GPa/m") + ", pressure: mean}\n";
+  const std::string output = "  output: {times: " + q("[0.1, 1, 10] yr") + ", fault_points: " + q("500 m") + "}\n";
+  auto text = [&](const std::string& body) {
+    std::string s = model_yaml(fault, "", {1000, 1200, 1400, 1600},
+                               "stress:\n  tensor_gradient: " + q("[15, 15, 22, 0, 0, 0] MPa/km") + "\n  pore_pressure_gradient: " + q("10 MPa/km") + "\nsimulate:\n" + body);
+    const std::string w = "stratigraphy:\n";
+    s.insert(s.find(w), "  - {name: I1, role: planned, head: " + q("[3000, 5000] m") + ", completions: [{name: C1, top: " + q("1210 m") + ", base: " + q("1390 m") + "}]}\n");
+    s.insert(s.find(w) + w.size(), "  above_top_name: Over\n  below_base_name: Under\n");
+    return s;
+  };
+  auto refused = [&](const std::string& body, const std::string& rule, const std::string& words = "") {
+    auto r = validate(text(body));
+    const bool ok = !r.ok() && r.text().find(rule) != std::string::npos && r.text().find(words) != std::string::npos;
+    if (!ok) std::cerr << "  expected " << rule << " '" << words << "'; report:\n" << r.text();
+    return ok;
+  };
+  desc::Description d;
+  auto r = validate(text(mesh + fluid + units + wells + mech + output), &d);
+  if (!r.ok()) std::cerr << r.text();
+  REQUIRE(r.ok());
+  CHECK(d.simulate.present);
+  CHECK_NEAR(d.simulate.wells.at(0).schedule.at(0).rate.si(), 1e9 / kYear, 1e-9);
+  CHECK_NEAR(d.simulate.times.si(2), 10 * kYear, 1e-3);
+  CHECK_NEAR(d.simulate.faults.at(0).normal_stiffness.si(), 20e9, 1);
+  CHECK(refused(mesh + fluid + "  units:\n" + rock("U1") + rock("U2", false) + rock("U3") + rock("Over") + rock("Under") + wells + mech + output, "F55", "unit 'U2' has no porosity"));
+  CHECK(refused(mesh + fluid + "  units:\n" + rock("U1") + rock("U2") + rock("U3") + rock("Over") + wells + mech + output, "F55", "unit 'Under' has no permeability"));
+  CHECK(refused("  mesh: {source: file, path: a.msh, length_unit: m, units: {U1: 1, U9: 2}}\n" + fluid + units + wells + output, "F54", "unknown unit 'U9'"));
+  CHECK(refused("  mesh: {source: generate}\n" + fluid + units + output, "F54"));
+  CHECK(refused(mesh + fluid + units + "  sides: [open]\n" + output, "F56"));
+  CHECK(refused(mesh + fluid + units + "  faults: [{fault: F1, model: friction, friction: " + q("0.6 ratio") + "}]\n" + output, "F57"));
+  CHECK(refused(mesh + fluid + units + "  output: {times: " + q("[1, 0.5] yr") + "}\n", "F58"));
+}
+
+// ------------------------------------------------------------------ T1 fault stability (GM-1)
+TEST_CASE("T1.1 normal and shear stress and slip tendency on a fault, strike 090, dip 60") {
+  const double sv = 45 * MPa, sh = 34 * MPa, pp = 20 * MPa, sH = pp + 0.9 * (sv - pp), d = rad(60);
+  const auto S = tensor(sH, sh, sv, 90);
+  const auto r = stability::plane_stress(S.data(), pp, stability::plane_normal(rad(90), d));
+  const double sn = sv * std::cos(d) * std::cos(d) + sh * std::sin(d) * std::sin(d), tau = (sv - sh) * std::sin(d) * std::cos(d);
+  CHECK_NEAR(sn / MPa, 36.75, 1e-9);
+  CHECK(relative("normal stress", sn, r.sigma_n, "Pa") <= 1e-9);
+  CHECK(relative("shear stress", tau, r.tau, "Pa") <= 1e-9);
+  CHECK(relative("slip tendency", tau / (sn - pp), r.ts, "") <= 1e-12);
+}
+TEST_CASE("T1.2 critical pressure rise, total stress held") {
+  const double sv = 45 * MPa, sh = 34 * MPa, pp = 20 * MPa, sH = pp + 0.9 * (sv - pp), d = rad(60);
+  const auto S = tensor(sH, sh, sv, 90);
+  const double A[6] = {0, 0, 0, 0, 0, 0};
+  const auto r = stability::critical_pressure(S.data(), A, pp, stability::plane_normal(rad(90), d), 0.6, 0);
+  const double sn = sv * std::cos(d) * std::cos(d) + sh * std::sin(d) * std::sin(d), tau = (sv - sh) * std::sin(d) * std::cos(d);
+  CHECK(relative("critical pressure rise", sn - pp - tau / 0.6, r.slip, "Pa") <= 1e-9);
+  CHECK(relative("table value", 8.81143 * MPa, r.slip, "Pa") <= 1e-6);
+  CHECK(relative("pressure rise to opening", sn - pp, r.opening, "Pa") <= 1e-9);
+  CHECK(r.first == stability::First::Slip);
+}
+TEST_CASE("T1.3 critical pressure rise with stress path gamma 0.6") {
+  const double sv = 45 * MPa, sh = 34 * MPa, pp = 20 * MPa, sH = pp + 0.9 * (sv - pp), g = 0.9 * 0.5 / 0.75;
+  const auto S = tensor(sH, sh, sv, 90);
+  const std::array<double, 6> A{g, g, 0, 0, 0, 0};
+  const Vec3 n{0, -std::sin(rad(60)), std::cos(rad(60))};
+  const auto r = stability::critical_pressure(S.data(), A.data(), pp, stability::plane_normal(rad(90), rad(60)), 0.6, 0);
+  const double ref = root([&](double q) { return excess(S, A, pp, n, 0.6, 0, q); }, 0, 60 * MPa);
+  CHECK(relative("critical pressure rise", ref, r.slip, "Pa") <= 1e-9);
+  CHECK(relative("table value", 25.1152 * MPa, r.slip, "Pa") <= 5e-6);
+}
+TEST_CASE("T1.4 exact solution against a scan with bisection on 4000 random states, injection and depletion") {
+  std::mt19937_64 rng(1);
+  auto u = [&](double a, double b) { return a + (b - a) * static_cast<double>(rng() >> 11) * 0x1.0p-53; };
+  for (int dir : {1, -1}) {
+    double worst = 0;
+    int found = 0, differ = 0;
+    for (int k = 0; k < 4000; ++k) {
+      const double s3 = u(15, 30), a1 = u(0, 12), a2 = u(0, 12), p = u(8, 0.7 * s3), az = u(0, 180);
+      const auto S = tensor((s3 + std::max(a1, a2)) * MPa, s3 * MPa, (s3 + u(0, 12)) * MPa, az);
+      const Vec3 n = stability::plane_normal(rad(u(0, 360)), rad(u(5, 90)));
+      const double mu = u(0.2, 0.9), c = u(0, 2) * MPa, g = u(0, 1);
+      const std::array<double, 6> A{g, g, 0, 0, 0, 0};
+      auto f = [&](double q) { return excess(S, A, p * MPa, n, mu, c, dir * q); };
+      const double got = std::fabs(stability::critical_pressure(S.data(), A.data(), p * MPa, n, mu, c, dir).slip);
+      double ref = std::numeric_limits<double>::infinity();
+      if (f(0) >= 0) ref = 0;
+      for (int i = 1; i <= 1600 && std::isinf(ref); ++i)
+        if (f(i * 0.05 * MPa) >= 0) ref = root(f, (i - 1) * 0.05 * MPa, i * 0.05 * MPa);
+      if (std::isinf(ref)) { differ += !(got >= 79.9 * MPa); continue; }
+      ++found;
+      worst = std::max(worst, std::fabs(got - ref) / MPa);
+    }
+    std::printf("  %s: %d states reach slip within 80 MPa, largest difference %.3g MPa, %d states differ\n", dir > 0 ? "injection" : "depletion", found, worst, differ);
+    CHECK(found > 1000);
+    CHECK(worst <= 1e-6);
+    CHECK(differ == 0);
+  }
+}
+
+// ------------------------------------------------------------------ T2 pressure (GM-5)
+TEST_CASE("T2.1 one-dimensional drainage: pressure at the sealed base") {
+  for (Shape shape : {Shape::Hexahedra, Shape::Prisms, Shape::Tetrahedra}) {
+    const double h = 10, D = 1e-6;
+    VolumeMesh m;
+    add_box(m, {0, 1}, {0, 1}, linspace(0, h, 41), shape);
+    flow::Input in;
+    in.mesh = &m;
+    in.permeability.assign(m.cells(), iso(D));
+    in.storage.assign(m.cells(), 1.0);
+    in.viscosity = 1;
+    in.initial.assign(m.nodes.size(), 1.0);
+    for (int n : nodes_where(m, [&](const Vec3& p) { return p.z > h - 1e-9; })) in.fixed.push_back({n, 0.0});
+    in.end = 0.2 * h * h / D;
+    in.first_step = in.longest_step = in.end / 400;
+    const auto r = flow::run(in);
+    double s = 0;
+    for (int k = 0; k < 50; ++k) s += 4 / kPiGm / (2 * k + 1) * (k % 2 ? -1 : 1) * std::exp(-std::pow((2 * k + 1) * kPiGm / 2, 2) * 0.2);
+    CHECK_NEAR(s, 0.772312, 1e-6);
+    CHECK(r.converged);
+    CHECK(relative(shape_name(shape), s, r.pressure.at(0), "p/p0") <= 0.005);
+  }
+}
+TEST_CASE("T2.2 T2.3 injection of 1 Mt/yr for 30 days: Theis solution and mass balance") {
+  for (Shape shape : {Shape::Hexahedra, Shape::Prisms, Shape::Tetrahedra}) {
+    std::printf("  %s\n", shape_name(shape));
+    Sector s(shape);
+    s.in.end = 30 * kDay;
+    const auto r = flow::run(s.in);
+    CHECK(r.converged);
+    for (double at : {100.0, 2000.0}) {
+      const int n = s.node_near(at);
+      CHECK(relative("pressure rise", s.theis(s.radius(n), s.in.end), r.pressure.at(static_cast<std::size_t>(n)), "Pa") <= 0.02);
+    }
+    CHECK(relative("stored against injected volume", r.injected, r.stored + r.outflow, "m3") <= 1e-6);
+    CHECK(relative("injected volume", s.q * s.angle / (2 * kPiGm) * s.in.end, r.injected, "m3") <= 1e-9);
+    CHECK(*std::min_element(r.pressure.begin(), r.pressure.end()) >= 0);
+  }
+}
+TEST_CASE("T2.4 share of a pressure drop taken by the fault rock") {
+  VolumeMesh m;
+  m.fault_names = {"F1"};
+  auto on = [](const Vec3& p) { return std::fabs(p.x - 500) < 1e-9; };
+  add_box(m, linspace(0, 500, 11), {0, 1}, {0, 1});
+  tag_wall(m, 0, 0, on);
+  const std::size_t c0 = m.cells();
+  add_box(m, linspace(500, 1000, 11), {0, 1}, {0, 1});
+  tag_wall(m, 1, c0, on);
+  const auto ov = plane_overlaps(m);
+  flow::Input in;
+  in.mesh = &m;
+  in.overlaps = &ov;
+  in.permeability.assign(m.cells(), iso(K_RES * kMilliDarcy));
+  in.storage.assign(m.cells(), PHI * (CW + CPP));
+  in.viscosity = VISC;
+  in.faults = {{KF * kMilliDarcy, TF}};
+  for (int n : nodes_where(m, [](const Vec3& p) { return p.x < 1e-9; })) in.fixed.push_back({n, 1e6});
+  for (int n : nodes_where(m, [](const Vec3& p) { return p.x > 1000 - 1e-9; })) in.fixed.push_back({n, 0.0});
+  const auto r = flow::run(in);
+  double wall[2] = {0, 0};
+  int count[2] = {0, 0};
+  for (auto& w : m.walls)
+    for (int n : w.node) { wall[w.wall] += r.pressure.at(static_cast<std::size_t>(n)); ++count[w.wall]; }
+  const double rf = TF / KF, rr = 1000 / K_RES;
+  CHECK(relative("share of the drop", rf / (rf + rr), (wall[0] / count[0] - wall[1] / count[1]) / 1e6, "") <= 1e-6);
+}
+TEST_CASE("T2.5 pressure 20 days after shut-in") {
+  for (Shape shape : {Shape::Hexahedra, Shape::Prisms, Shape::Tetrahedra}) {
+    Sector s(shape);
+    s.in.end = 30 * kDay;
+    s.in.wells[0].schedule.push_back({10 * kDay, 0, 0});
+    const auto r = flow::run(s.in);
+    const int n = s.node_near(100);
+    const double rn = s.radius(n);
+    CHECK(relative(shape_name(shape), s.theis(rn, 30 * kDay) - s.theis(rn, 20 * kDay), r.pressure.at(static_cast<std::size_t>(n)), "Pa") <= 0.03);
+  }
+}
+TEST_CASE("T2.6 equivalent radius of a well from the mesh around it") {
+  // the infinite-lattice solutions of the two schemes: bilinear hexahedra, and prisms cut from squares (the five-point scheme)
+  for (double dx : {20.0, 10.0}) {
+    WellBlock h(dx, Shape::Hexahedra), p(dx, Shape::Prisms);
+    CHECK(relative("hexahedra, radius / cell size", 0.1145482794, flow::equivalent_radius(h.in, 0) / dx, "") <= 0.01);
+    CHECK(relative("prisms, radius / cell size", std::exp(-0.57721566490153286061) / std::sqrt(8.0), flow::equivalent_radius(p.in, 0) / dx, "") <= 0.01);
+  }
+}
+TEST_CASE("T2.7 rate of a well held at its pressure limit") {
+  WellBlock b(10.0, Shape::Hexahedra);
+  const double limit = 2e6, rate = 2 * kPiGm * b.lam * WellBlock::H * limit / std::log(WellBlock::L / b.in.wells[0].radius);
+  CHECK_NEAR(rate * kDay, 704.875, 1e-3);
+  // zero pressure on the circle r = L: the outer nodes carry the logarithmic field of the known rate
+  for (int n : nodes_where(b.m, [](const Vec3& p) { return std::max(std::fabs(p.x), std::fabs(p.y)) > WellBlock::L - 1e-9; })) {
+    const auto& p = b.m.nodes[static_cast<std::size_t>(n)];
+    b.in.fixed.push_back({n, rate * std::log(WellBlock::L / std::hypot(p.x, p.y)) / (2 * kPiGm * b.lam * WellBlock::H)});
+  }
+  b.in.wells[0].schedule = {{0, 1.0, limit}};  // the target of 1 m3/s cannot be met
+  const auto r = flow::run(b.in);
+  REQUIRE(!r.wells.empty() && !r.wells[0].rate.empty());
+  CHECK(r.wells[0].on_limit.back());
+  CHECK(relative("rate at the limit", rate * kDay, r.wells[0].rate.back() * kDay, "m3/d") <= 1e-6);
+  CHECK(relative("bottom-hole pressure", limit, r.wells[0].bottom_hole.back(), "Pa") <= 1e-9);
+}
+
+// ------------------------------------------------------------------ T3 mechanics (GM-6)
+TEST_CASE("T3.1 patch test on distorted cells") {
+  const double A[3][3] = {{1.0e-3, .3e-3, -.2e-3}, {.1e-3, -.7e-3, .4e-3}, {.25e-3, .15e-3, .5e-3}};
+  for (Shape shape : {Shape::Hexahedra, Shape::Prisms, Shape::Tetrahedra}) {
+    std::mt19937_64 rng(3);
+    auto u = [&] { return -0.2 + 0.4 * static_cast<double>(rng() >> 11) * 0x1.0p-53; };
+    VolumeMesh m;
+    add_box(m, linspace(0, 3, 4), linspace(0, 3, 4), linspace(0, 3, 4), shape);
+    geomech::Input in;
+    std::vector<double> ue;
+    double top = 0;
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      auto& p = m.nodes[i];
+      const bool inside = std::min({p.x, p.y, p.z}) > .01 && std::max({p.x, p.y, p.z}) < 2.99;
+      if (inside) p = p + Vec3{u(), u(), u()};
+      for (int d = 0; d < 3; ++d) {
+        ue.push_back(A[d][0] * p.x + A[d][1] * p.y + A[d][2] * p.z);
+        top = std::max(top, std::fabs(ue.back()));
+        if (!inside) in.fixed.push_back({static_cast<int>(i), d, ue.back()});
+      }
+    }
+    in.mesh = &m;
+    in.rock.assign(m.cells(), {E, NU});
+    in.linear.tolerance = 1e-14;
+    const auto r = geomech::solve(in);
+    double worst = 0;
+    for (std::size_t i = 0; i < ue.size(); ++i) worst = std::max(worst, std::fabs(r.displacement.at(i) - ue[i]));
+    std::printf("  %s: largest error / largest displacement %.3g\n", shape_name(shape), worst / top);
+    CHECK(worst / top <= 1e-10);
+  }
+}
+TEST_CASE("T3.2 stress from gravity in a column") {
+  for (Shape shape : {Shape::Hexahedra, Shape::Prisms}) {
+    const double rho = 2300, H = 1000;
+    VolumeMesh m;
+    add_box(m, {0, 100}, {0, 100}, linspace(0, H, 21), shape);
+    geomech::Input in;
+    in.mesh = &m;
+    in.rock.assign(m.cells(), {E, NU});
+    in.density.assign(m.cells(), rho);
+    in.gravity = kG;
+    in.fixed = rollers(m);
+    const auto r = geomech::solve(in);
+    const double zc = centre(m, 0).z;
+    CHECK_NEAR(rho * kG * (H - zc) / MPa, 21.9989, 1e-4);
+    CHECK(relative("vertical stress, bottom cell", rho * kG * (H - zc), -r.stress.at(0)[2], "Pa") <= 1e-3);
+    CHECK(relative("horizontal / vertical stress", NU / (1 - NU), r.stress.at(0)[0] / r.stress.at(0)[2], "") <= 1e-6);
+  }
+}
+TEST_CASE("T3.3 pressure rise in a wide flat reservoir: stress path and uplift") {
+  for (Shape shape : {Shape::Hexahedra, Shape::Prisms, Shape::Tetrahedra}) {
+    const double dp = 1e6, h = 50;
+    VolumeMesh m;
+    add_box(m, {0, 100}, {0, 100}, linspace(0, h, 5), shape);
+    geomech::Input in;
+    in.mesh = &m;
+    in.rock.assign(m.cells(), {E, NU});
+    in.biot.assign(m.cells(), ALPHA);
+    in.pressure_change.assign(m.nodes.size(), dp);
+    in.fixed = rollers(m);
+    in.linear.tolerance = 1e-13;
+    const auto r = geomech::solve(in);
+    CHECK(relative("horizontal stress rise / pressure rise", ALPHA * (1 - 2 * NU) / (1 - NU), -r.stress.at(0)[0] / dp, "") <= 1e-8);
+    double up = 0;
+    for (std::size_t i = 2; i < r.displacement.size(); i += 3) up = std::max(up, r.displacement[i]);
+    const double M = E * (1 - NU) / ((1 + NU) * (1 - 2 * NU));
+    CHECK(relative("uplift", ALPHA * dp * h / M * 1e3, up * 1e3, "mm") <= 1e-8);
+  }
+}
+TEST_CASE("T3.4 reservoir offset by a fault: shear on the fault (Jansen et al. 2019)") {
+  const double a = 100, b = 200, nu = .15, G = 6.5e9, al = .9, p = 20e6;
+  const auto zz = merged({linspace(-300, 300, 121), graded(300, 6000, 36, 12), negated(graded(300, 6000, 36, 12))});
+  const auto xx = merged({linspace(-100, 100, 41), graded(100, 9000, 45, 8), negated(graded(100, 9000, 45, 8))});
+  VolumeMesh m;
+  add_box(m, xx, {0, 5}, zz);
+  geomech::Input in;
+  in.mesh = &m;
+  in.rock.assign(m.cells(), {2 * G * (1 + nu), nu});
+  in.biot.assign(m.cells(), al);
+  double xmax = 0, zmax = 0;
+  for (auto& q : m.nodes) { xmax = std::max(xmax, q.x); zmax = std::max(zmax, q.z); }
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const Vec3 q = centre(m, c);
+    const bool res = (q.x < 0 && q.z > -b && q.z < a) || (q.x > 0 && q.z > -a && q.z < b);
+    in.cell_pressure_change.push_back(res ? p : 0.0);
+  }
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const auto& q = m.nodes[i];
+    in.fixed.push_back({static_cast<int>(i), 1, 0});
+    if (std::fabs(std::fabs(q.x) - xmax) < 1e-6) in.fixed.push_back({static_cast<int>(i), 0, 0});
+    if (std::fabs(std::fabs(q.z) - zmax) < 1e-6) in.fixed.push_back({static_cast<int>(i), 2, 0});
+  }
+  const auto r = geomech::solve(in);
+  const double Cs = (1 - 2 * nu) * al * p / (2 * kPiGm * (1 - nu));
+  CHECK(relative("stress scale C", 2.36e6, Cs, "Pa") <= 0.005);
+  std::vector<std::array<double, 3>> v;  // height, reference, computed
+  double sign = 0;
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const Vec3 q = centre(m, c);
+    if (std::fabs(q.x - 2.5) > .1 || std::fabs(q.z) > 298) continue;
+    auto l = [&](double e) { return 6.25 + (q.z - e) * (q.z - e); };
+    const double an = Cs / 2 * std::log(l(a) * l(-a) / (l(b) * l(-b)));
+    v.push_back({q.z, an, r.stress.at(c)[4]});  // xz
+    sign += an * v.back()[2];
+  }
+  REQUIRE(v.size() > 100);
+  double worst = 0, big = 0, mid_ref = 0, mid = 0, near = 1e300;
+  for (auto& q : v) {
+    q[2] *= sign < 0 ? -1 : 1;
+    if (std::fabs(std::fabs(q[0]) - a) > 15 && std::fabs(std::fabs(q[0]) - b) > 15) { worst = std::max(worst, std::fabs(q[2] - q[1])); big = std::max(big, std::fabs(q[1])); }
+    if (std::fabs(q[0] - 2.5) < near) { near = std::fabs(q[0] - 2.5); mid_ref = q[1]; mid = q[2]; }
+  }
+  std::printf("  shear on the fault: largest difference / largest value more than 15 m from a corner %.3g\n", worst / big);
+  CHECK(worst / big <= 0.03);
+  CHECK(relative("shear at mid-reservoir", mid_ref, mid, "Pa") <= 0.02);
+}
+
+// ------------------------------------------------------------------ T4 frictional faults (GM-7)
+static void frictional_patch(double lower_dx) {
+  Patch c(lower_dx);
+  auto r = c.run(0);
+  double most = 0;
+  for (auto& f : r.faults) most = std::max(most, norm(f.slip));
+  std::printf("  slip before the pressure rise: %.3g m\n", most);
+  CHECK(r.converged);
+  CHECK(most <= 1e-9);
+  r = c.run(5e6);
+  CHECK(r.converged);
+  const double drop = Patch::tau0 - 0.6 * (Patch::sn0 - Patch::p0 - 5e6), G = shear_modulus();
+  auto exact = [&](double x) { return 2 * (1 - NU) * drop / G * std::sqrt(std::max(Patch::a * Patch::a - x * x, 0.0)); };
+  double s = 0, ref = 0, tau = 0, sn = 0, w = 0, worst = 0;
+  for (auto& f : r.faults) {
+    const double slip = std::fabs(f.slip.x);
+    if (std::fabs(f.x.x) < 40) worst = std::max(worst, std::fabs(slip - exact(f.x.x)));
+    if (std::fabs(f.x.x) > 3) continue;
+    s += slip * f.area; ref += exact(f.x.x) * f.area; tau += f.shear * f.area; sn += f.normal * f.area; w += f.area;
+    CHECK(f.status == geomech::FaultStatus::Slip);
+  }
+  REQUIRE(w > 0);
+  CHECK_NEAR(exact(0) * 1e3, 15.0, 0.001);
+  CHECK(relative("slip at the centre", ref / w * 1e3, s / w * 1e3, "mm") <= 0.03);
+  std::printf("  slip profile: largest error within 0.8 of the half length / centre slip %.3g\n", worst / exact(0));
+  CHECK(worst / exact(0) <= 0.04);
+  CHECK(relative("shear traction on the patch", 4.2e6, tau / w, "Pa") <= 0.01);
+  CHECK(relative("effective normal traction", 7e6, sn / w, "Pa") <= 0.01);
+}
+TEST_CASE("T4.1 T4.2 frictional patch, matching walls") { frictional_patch(2.0); }
+TEST_CASE("T4.1n T4.2n frictional patch, walls that do not match") { frictional_patch(2.5); }
+
+static void sliding_block(int lower_cells) {
+  const double dip = rad(60), mu = .6, C = 1e6, s3 = 10e6, pf = 4e6;
+  auto plane = [&](double x) { return 1.0 + x * std::tan(dip); };
+  VolumeMesh m;
+  m.fault_names = {"F1"};
+  auto on = [&](const Vec3& p) { return std::fabs(p.z - plane(p.x)) < 1e-9; };
+  add_box(m, linspace(0, 1, lower_cells + 1), {0, .25, .5}, linspace(0, 1, 5), Shape::Hexahedra, [&](const Vec3& p) { return Vec3{p.x, p.y, p.z * plane(p.x)}; });
+  tag_wall(m, 0, 0, on);
+  const std::size_t c0 = m.cells();
+  add_box(m, linspace(0, 1, 5), {0, .25, .5}, linspace(0, 1, 5), Shape::Hexahedra, [&](const Vec3& p) { return Vec3{p.x, p.y, plane(p.x) + p.z * (4 - plane(p.x))}; });
+  tag_wall(m, 1, c0, on);
+  const auto ov = plane_overlaps(m);
+  geomech::Input in;
+  in.mesh = &m;
+  in.overlaps = &ov;
+  in.rock.assign(m.cells(), {E, NU});
+  in.force.assign(3 * m.nodes.size(), 0.0);
+  static const int faces[2][4] = {{0, 3, 7, 4}, {1, 2, 6, 5}};
+  for (std::size_t c = 0; c < m.cells(); ++c)  // side pressure on x = 0 and x = 1 (trapezia of equal width)
+    for (int side = 0; side < 2; ++side) {
+      const int* n = &m.cell_nodes[m.start[c]];
+      const Vec3 p[4] = {m.nodes[static_cast<std::size_t>(n[faces[side][0]])], m.nodes[static_cast<std::size_t>(n[faces[side][1]])],
+                         m.nodes[static_cast<std::size_t>(n[faces[side][2]])], m.nodes[static_cast<std::size_t>(n[faces[side][3]])]};
+      if (std::fabs(p[0].x - side) > 1e-9 || std::fabs(p[1].x - side) > 1e-9) continue;
+      const double area = norm(p[1] - p[0]) * 0.5 * (norm(p[3] - p[0]) + norm(p[2] - p[1]));
+      for (int q : faces[side]) in.force[static_cast<std::size_t>(3 * n[q])] += (side == 0 ? 1 : -1) * s3 * area / 4;
+    }
+  in.fault = [=](int, const Vec3&) {
+    geomech::FaultPoint f;
+    f.normal_stiffness = f.shear_stiffness = 1e13;
+    f.bonded = false;
+    f.friction = mu;
+    f.cohesion = C;
+    f.pressure = pf;
+    return f;
+  };
+  std::vector<int> top;
+  std::vector<geomech::FixedDof> supports;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const auto& p = m.nodes[i];
+    const int n = static_cast<int>(i);
+    supports.push_back({n, 1, 0});
+    if (p.z < 1e-9) supports.push_back({n, 2, 0});
+    if (p.z < 1e-9 && p.x < 1e-9) supports.push_back({n, 0, 0});
+    if (p.z > 4 - 1e-9) top.push_back(n);
+  }
+  geomech::State state;
+  std::vector<double> axial;
+  for (int k = 0; k < 24; ++k) {
+    in.fixed = supports;
+    for (int n : top) in.fixed.push_back({n, 2, -(0.0005 + (0.02 - 0.0005) * k / 23)});
+    const auto r = geomech::solve(in, &state);
+    CHECK(r.converged);
+    double f = 0;
+    for (int n : top) f += r.reaction.at(static_cast<std::size_t>(3 * n + 2));
+    axial.push_back(-f / .5);
+  }
+  const double sb = std::sin(dip), cb = std::cos(dip);
+  const double s1 = (C + mu * (s3 * sb * sb - pf) + s3 * sb * cb) / (sb * cb - mu * cb * cb);
+  CHECK_NEAR(s1 / MPa, 26.2537, 1e-4);
+  CHECK(relative("axial stress while sliding", s1, axial.back(), "Pa") <= 0.01);
+  std::printf("  change over the last ten steps: %.3g MPa\n", std::fabs(axial.back() - axial[axial.size() - 10]) / MPa);
+  CHECK(std::fabs(axial.back() - axial[axial.size() - 10]) / MPa <= 0.01);
+}
+TEST_CASE("T4.3 block sliding on a 60 degree plane, matching walls") { sliding_block(4); }
+TEST_CASE("T4.3n block sliding on a 60 degree plane, walls that do not match") { sliding_block(3); }
+
+// ------------------------------------------------------------------ T5 full physics (GM-8, GM-9)
+TEST_CASE("T5.1 undrained pressure under a rigid load") {
+  Mandel c;
+  const auto s = c.undrained();
+  CHECK_NEAR(c.p0 / MPa, 0.27881, 1e-5);
+  double mean = 0;
+  for (double p : s.pressure) mean += p / static_cast<double>(s.pressure.size());
+  CHECK(relative("undrained pressure", c.p0, mean, "Pa") <= 1e-3);
+}
+TEST_CASE("T5.2 drainage of the strip: Mandel's solution and the Mandel-Cryer effect") {
+  Mandel c;
+  auto s = c.undrained();
+  c.drain();
+  double t = 0, dt = 2e-4 * c.tm;
+  bool above = false;
+  for (double target : {0.01, 0.1, 0.5}) {
+    while (t < target * c.tm * (1 - 1e-9)) {
+      const double d = std::min(dt, target * c.tm - t);
+      s = geomech::coupled_step(c.in, s, d);
+      t += d;
+      dt = std::min(dt * 1.03, 5e-3 * c.tm);
+    }
+    const double got = c.mean(s.pressure, c.centre);
+    CHECK(relative("centre pressure", c.p0 * mandel(target, 0, NU, c.nuu), got, "Pa") <= 0.01);
+    if (target < 0.05) above = got > c.p0;
+  }
+  CHECK(above);
+}
+TEST_CASE("T5.3 fixed-stress iterations against the monolithic step") {
+  Mandel c;
+  const auto s = c.undrained();
+  c.drain();
+  const double dt = 0.02 * c.tm;
+  const auto ref = geomech::coupled_step(c.in, s, dt);
+  double top = 0;
+  for (double p : ref.pressure) top = std::max(top, std::fabs(p));
+  c.in.monolithic = false;
+  for (double L : {ALPHA * ALPHA / c.K, ALPHA * ALPHA / (2 * c.K), ALPHA * ALPHA / (c.K + 4 * c.G / 3)}) {
+    c.in.relaxation.assign(c.m.cells(), L);
+    geomech::CoupledReport rep;
+    const auto g = geomech::coupled_step(c.in, s, dt, &rep);
+    double worst = 0;
+    for (std::size_t i = 0; i < g.pressure.size(); ++i) worst = std::max(worst, std::fabs(g.pressure[i] - ref.pressure[i]));
+    std::printf("  relaxation %.4g 1/Pa: %d iterations, difference %.3g\n", L, rep.iterations, worst / top);
+    CHECK(rep.converged);
+    CHECK(worst / top <= 1e-6);
+  }
+}
+TEST_CASE("T5.4 the stabilisation term damps the pressure oscillation of undrained rock") {
+  VolumeMesh m;
+  add_box(m, linspace(0, 1, 9), {0, .125}, linspace(0, 1, 9));
+  geomech::CoupledInput in;
+  in.mechanics.mesh = in.flow.mesh = &m;
+  in.mechanics.rock.assign(m.cells(), {E, NU});
+  in.mechanics.biot.assign(m.cells(), 1.0);
+  in.mechanics.force.assign(3 * m.nodes.size(), 0.0);
+  in.flow.permeability.assign(m.cells(), iso(1e-21));
+  in.flow.storage.assign(m.cells(), 0.0);
+  in.flow.viscosity = VISC;
+  in.monolithic = true;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const auto& p = m.nodes[i];
+    const int n = static_cast<int>(i);
+    if (p.x < 1e-9 || p.x > 1 - 1e-9) in.mechanics.fixed.push_back({n, 0, 0});
+    in.mechanics.fixed.push_back({n, 1, 0});
+    if (p.z < 1e-9) in.mechanics.fixed.push_back({n, 2, 0});
+    if (p.z > 1 - 1e-9) {
+      in.flow.fixed.push_back({n, 0.0});
+      if (p.x <= .5 + 1e-9) in.mechanics.force[3 * i + 2] = -1e6 * .125 * .125 / 2;
+    }
+  }
+  double rms[2] = {0, 0};
+  for (int k = 0; k < 2; ++k) {
+    in.stabilisation = k;
+    const auto s = geomech::coupled_step(in, {std::vector<double>(3 * m.nodes.size(), 0.0), std::vector<double>(m.nodes.size(), 0.0)}, 1.0);
+    std::size_t count = 0;
+    for (std::size_t c = 0; c < m.cells(); ++c) {
+      double mean = 0;
+      for (std::size_t q = m.start[c]; q < m.start[c + 1]; ++q) mean += s.pressure[static_cast<std::size_t>(m.cell_nodes[q])] / 8;
+      for (std::size_t q = m.start[c]; q < m.start[c + 1]; ++q, ++count) rms[k] += std::pow(s.pressure[static_cast<std::size_t>(m.cell_nodes[q])] - mean, 2);
+    }
+    rms[k] = std::sqrt(rms[k] / static_cast<double>(count));
+  }
+  std::printf("  rms variation within a cell: %.4g Pa without, %.4g Pa with the term (ratio %.3g)\n", rms[0], rms[1], rms[0] / rms[1]);
+  CHECK(rms[0] / rms[1] >= 3);
+}
+TEST_CASE("T5.5 triaxial strength of Mohr-Coulomb rock at 10 MPa confinement") {
+  const double phi = rad(30), Co = 8e6, s3 = 10e6, nphi = (1 + std::sin(phi)) / (1 - std::sin(phi)), ucs = 2 * Co * std::cos(phi) / (1 - std::sin(phi));
+  const fem::MohrCoulomb rock{E, NU, ucs, phi, 0, 1e6};
+  fem::Stress6 s{-s3, -s3, -s3, 0, 0, 0};
+  for (int k = 0; k < 400; ++k) {  // axial (z) shortening at constant lateral stress: the lateral strain is found by the secant method
+    auto lateral = [&](double e) { return fem::mohr_coulomb_step(rock, s, {e, e, -5e-5, 0, 0, 0}); };
+    double e0 = 0, e1_ = NU * 5e-5, f0 = lateral(e0)[0] + s3, f1 = lateral(e1_)[0] + s3;
+    for (int i = 0; i < 100 && std::fabs(f1) > 1e-3 && f1 != f0; ++i) {
+      const double e2 = e1_ - f1 * (e1_ - e0) / (f1 - f0);
+      e0 = e1_; f0 = f1; e1_ = e2; f1 = lateral(e1_)[0] + s3;
+    }
+    s = lateral(e1_);
+  }
+  CHECK_NEAR((ucs + nphi * s3) / MPa, 57.7128, 1e-4);
+  CHECK(relative("axial stress at failure", ucs + nphi * s3, -s[2], "Pa") <= 1e-3);
+  CHECK(relative("confinement held", s3, -s[0], "Pa") <= 1e-6);
+}
+TEST_CASE("T5.6 horizontal stress change for 20 K cooling") {
+  VolumeMesh m;
+  add_box(m, {0, 1}, {0, 1}, {0, 1});
+  geomech::Input in;
+  in.mesh = &m;
+  in.rock.assign(1, {E, NU});
+  in.expansion.assign(1, 1e-5);
+  in.temperature_change.assign(1, -20);
+  in.fixed = rollers(m);
+  in.linear.tolerance = 1e-14;
+  const auto r = geomech::solve(in);
+  CHECK(relative("horizontal stress change", E * 1e-5 * -20 / (1 - NU), -r.stress.at(0)[0], "Pa") <= 1e-9);
+}
+TEST_CASE("T5.7 CO2 front in one-dimensional displacement (Welge)") {
+  const flow::Corey c{.2, .2, 3, 2, .4};
+  const double mg = 5e-5;
+  auto fg = [&](double S) {
+    const double e = std::clamp((1 - S - c.residual_water) / (1 - c.residual_water), 0.0, 1.0), g = std::clamp(S / (1 - c.residual_water), 0.0, 1.0);
+    const double lw = std::pow(e, c.exponent_water) / VISC, lg = c.end_gas * std::pow(g, c.exponent_gas) / mg;
+    return lg / (lg + lw);
+  };
+  double best = 0, front = 0;
+  for (int i = 1; i <= 400000; ++i) {
+    const double S = i * (1 - c.residual_water) / 400000;
+    if (fg(S) / S > best) { best = fg(S) / S; front = S; }
+  }
+  CHECK_NEAR(front, 0.30137, 1e-4);
+  const int n = 2000;
+  VolumeMesh m;
+  add_box(m, linspace(0, 1, n + 1), {0, 1}, {0, 1});
+  flow::TwoPhaseInput in;
+  in.mesh = &m;
+  in.permeability.assign(m.cells(), iso(K_RES * kMilliDarcy));
+  in.porosity.assign(m.cells(), PHI);
+  in.curves = {c};
+  in.viscosity_water = VISC;
+  in.viscosity_gas = mg;
+  in.density_water = 1000;
+  in.density_gas = 700;
+  const double rate = 1e-6;  // m3/s through 1 m2
+  for (int k : nodes_where(m, [](const Vec3& p) { return p.x < 1e-9; })) in.gas_injection.push_back({k, rate / 4});
+  for (int k : nodes_where(m, [](const Vec3& p) { return p.x > 1 - 1e-9; })) in.fixed.push_back({k, 0.0});
+  in.end = 0.4 / best * PHI / rate;  // the front has then moved 0.4 of the column
+  const auto r = flow::run_two_phase(in);
+  double at = 0;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i)
+    if (r.gas_saturation.at(i) > front / 2) at = std::max(at, m.nodes[i].x);
+  CHECK(relative("front position", 0.4, at, "of the column") <= 0.01);
+  CHECK(relative("CO2 volume", r.injected, r.in_place + r.produced, "m3") <= 1e-9);
+}
+
+STX_TEST_MAIN()

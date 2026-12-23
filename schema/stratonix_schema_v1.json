@@ -1414,6 +1414,10 @@
             },
             "mem_violations": {
               "$ref": "#/$defs/param"
+            },
+            "initial_stress": {
+              "$ref": "#/$defs/param",
+              "description": "Geomechanics (C52): largest difference between the balanced 3D stress and the well's stress profile (proposed: 0.5 MPa, STX-TN-19 decision 6)."
             }
           }
         },
@@ -2866,6 +2870,47 @@
         },
         "from_mem_smoothing": {
           "$ref": "#/$defs/param"
+        },
+        "faults": {
+          "description": "Geomechanics step 1 (STX-TN-19 section 4): friction and cohesion of single faults, instead of the values for the whole model.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fault",
+              "friction"
+            ],
+            "properties": {
+              "fault": {
+                "type": "string"
+              },
+              "friction": {
+                "$ref": "#/$defs/param"
+              },
+              "cohesion": {
+                "$ref": "#/$defs/param"
+              }
+            }
+          }
+        },
+        "pressure_change": {
+          "description": "Geomechanics step 1 (STX-TN-19 section 4): a pressure change (injection above zero, depletion below) and the change of both horizontal total stresses per unit of it. Gives the exact pressure change to slip and to opening on every fault patch.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "delta",
+            "stress_path"
+          ],
+          "properties": {
+            "delta": {
+              "$ref": "#/$defs/param"
+            },
+            "stress_path": {
+              "$ref": "#/$defs/param"
+            }
+          }
         }
       }
     },
@@ -4732,6 +4777,458 @@
                   }
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    "simulate": {
+      "description": "Pressure, stress and fault slip from wells, on an unstructured mesh with clean faults (STX-TN-19); run by `stratonix simulate`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mesh",
+        "fluid",
+        "output"
+      ],
+      "properties": {
+        "mesh": {
+          "description": "Unstructured mesh with clean faults (STX-TN-19 section 5): generated from the model, or read from a .msh or .vtu file.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "type": "string",
+              "enum": [
+                "generate",
+                "file"
+              ]
+            },
+            "mesher": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "layered",
+                "cut_tetrahedra"
+              ]
+            },
+            "size": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fault",
+                "well",
+                "far"
+              ],
+              "properties": {
+                "fault": {
+                  "$ref": "#/$defs/param"
+                },
+                "well": {
+                  "$ref": "#/$defs/param"
+                },
+                "far": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "layers": {
+              "description": "Thickest layer: `default`, and by unit name.",
+              "type": "object",
+              "required": [
+                "default"
+              ],
+              "additionalProperties": {
+                "$ref": "#/$defs/param"
+              }
+            },
+            "burden": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "above",
+                "below",
+                "sides"
+              ],
+              "properties": {
+                "above": {
+                  "type": "string",
+                  "enum": [
+                    "surface"
+                  ]
+                },
+                "below": {
+                  "$ref": "#/$defs/param"
+                },
+                "sides": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "smallest_angle": {
+              "$ref": "#/$defs/param"
+            },
+            "path": {
+              "type": "string"
+            },
+            "length_unit": {
+              "type": "string",
+              "enum": [
+                "m",
+                "km",
+                "ft"
+              ]
+            },
+            "z": {
+              "type": "string",
+              "enum": [
+                "elevation",
+                "depth"
+              ]
+            },
+            "units": {
+              "description": "Unit name: tag of its cells in the file.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "faults": {
+              "description": "Fault name: `walls: [footwall tag, hanging-wall tag]`, or `surface: tag` for one shared surface that Stratonix opens.",
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "walls"
+                    ],
+                    "properties": {
+                      "walls": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "surface"
+                    ],
+                    "properties": {
+                      "surface": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "initial_stress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "from"
+          ],
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "balance",
+                "gravity_and_strain"
+              ]
+            },
+            "from": {
+              "type": "string",
+              "enum": [
+                "stress"
+              ]
+            }
+          }
+        },
+        "fluid": {
+          "description": "Brine at reservoir conditions; injected_density turns a mass rate into a volume; contact_depth asks for the interim buoyancy correction (section 6.6).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "viscosity",
+            "compressibility"
+          ],
+          "properties": {
+            "viscosity": {
+              "$ref": "#/$defs/param"
+            },
+            "compressibility": {
+              "$ref": "#/$defs/param"
+            },
+            "density": {
+              "$ref": "#/$defs/param"
+            },
+            "injected_density": {
+              "$ref": "#/$defs/param"
+            },
+            "contact_depth": {
+              "$ref": "#/$defs/param"
+            }
+          }
+        },
+        "properties": {
+          "description": "Rock properties from grid properties, by name.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "permeability": {
+              "type": "string"
+            },
+            "vertical_permeability": {
+              "type": "string"
+            },
+            "porosity": {
+              "type": "string"
+            },
+            "pore_compressibility": {
+              "type": "string"
+            },
+            "young": {
+              "type": "string"
+            },
+            "poisson": {
+              "type": "string"
+            },
+            "biot": {
+              "type": "string"
+            },
+            "density": {
+              "type": "string"
+            },
+            "ucs": {
+              "type": "string"
+            },
+            "friction_angle": {
+              "type": "string"
+            },
+            "dilation_angle": {
+              "type": "string"
+            },
+            "tensile": {
+              "type": "string"
+            }
+          }
+        },
+        "units": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "unit"
+            ],
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "permeability": {
+                "$ref": "#/$defs/param"
+              },
+              "vertical_permeability": {
+                "$ref": "#/$defs/param"
+              },
+              "porosity": {
+                "$ref": "#/$defs/param"
+              },
+              "pore_compressibility": {
+                "$ref": "#/$defs/param"
+              },
+              "young": {
+                "$ref": "#/$defs/param"
+              },
+              "poisson": {
+                "$ref": "#/$defs/param"
+              },
+              "biot": {
+                "$ref": "#/$defs/param"
+              },
+              "density": {
+                "$ref": "#/$defs/param"
+              },
+              "ucs": {
+                "$ref": "#/$defs/param"
+              },
+              "friction_angle": {
+                "$ref": "#/$defs/param"
+              },
+              "dilation_angle": {
+                "$ref": "#/$defs/param"
+              },
+              "tensile": {
+                "$ref": "#/$defs/param"
+              }
+            }
+          }
+        },
+        "sides": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed"
+            ]
+          }
+        },
+        "wells": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "well",
+              "completion",
+              "schedule"
+            ],
+            "properties": {
+              "well": {
+                "type": "string"
+              },
+              "completion": {
+                "type": "string"
+              },
+              "radius": {
+                "$ref": "#/$defs/param"
+              },
+              "skin": {
+                "$ref": "#/$defs/param"
+              },
+              "schedule": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "from",
+                    "rate"
+                  ],
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/param"
+                    },
+                    "rate": {
+                      "$ref": "#/$defs/param"
+                    },
+                    "max_pressure": {
+                      "$ref": "#/$defs/param"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "mechanics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "coupling"
+          ],
+          "properties": {
+            "coupling": {
+              "type": "string",
+              "enum": [
+                "none",
+                "one_way",
+                "two_way"
+              ]
+            }
+          }
+        },
+        "faults": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fault",
+              "model"
+            ],
+            "properties": {
+              "fault": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string",
+                "enum": [
+                  "bonded",
+                  "friction",
+                  "weak_cells"
+                ]
+              },
+              "friction": {
+                "$ref": "#/$defs/param"
+              },
+              "cohesion": {
+                "$ref": "#/$defs/param"
+              },
+              "dilation_angle": {
+                "$ref": "#/$defs/param"
+              },
+              "tensile": {
+                "$ref": "#/$defs/param"
+              },
+              "normal_stiffness": {
+                "$ref": "#/$defs/param"
+              },
+              "shear_stiffness": {
+                "$ref": "#/$defs/param"
+              },
+              "pressure": {
+                "type": "string",
+                "enum": [
+                  "mean",
+                  "higher"
+                ]
+              },
+              "permeability": {
+                "$ref": "#/$defs/param"
+              },
+              "thickness": {
+                "$ref": "#/$defs/param"
+              },
+              "permeability_along": {
+                "$ref": "#/$defs/param"
+              }
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "times"
+          ],
+          "properties": {
+            "times": {
+              "$ref": "#/$defs/param"
+            },
+            "fault_points": {
+              "$ref": "#/$defs/param"
             }
           }
         }

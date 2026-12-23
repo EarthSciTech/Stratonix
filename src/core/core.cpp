@@ -103,6 +103,13 @@ std::optional<UnitDef> find_unit(std::string_view name) {
       {"us/ft", Dimension::Slowness, 1.0e-6 / 0.3048}, {"us/m", Dimension::Slowness, 1.0e-6}, {"s/m", Dimension::Slowness, 1.0},
       {"ohm.m", Dimension::Resistivity, 1.0},  {"API", Dimension::Dimensionless, 1.0},
       {"in", Dimension::Length, 0.0254},
+      // geomechanics (STX-TN-19 section 3.3); a year is 365.25 days
+      {"h", Dimension::Duration, 3600.0},     {"d", Dimension::Duration, 86400.0}, {"yr", Dimension::Duration, 365.25 * 86400.0},
+      {"kg/s", Dimension::MassRate, 1.0},     {"Mt/yr", Dimension::MassRate, 1.0e9 / (365.25 * 86400.0)},
+      {"m3/s", Dimension::VolumeRate, 1.0},   {"m3/d", Dimension::VolumeRate, 1.0 / 86400.0},
+      {"1/Pa", Dimension::Compressibility, 1.0}, {"1/bar", Dimension::Compressibility, 1.0e-5},
+      {"1/K", Dimension::ThermalExpansion, 1.0},
+      {"GPa/m", Dimension::FaultStiffness, 1.0e9},
   };
   for (auto& u : table)
     if (u.name == name) return u;
@@ -134,6 +141,12 @@ const char* dimension_name(Dimension d) {
     case Dimension::TravelTime: return "travel time";
     case Dimension::Slowness: return "slowness";
     case Dimension::Resistivity: return "resistivity";
+    case Dimension::Duration: return "duration";
+    case Dimension::MassRate: return "mass rate";
+    case Dimension::VolumeRate: return "volume rate";
+    case Dimension::Compressibility: return "compressibility";
+    case Dimension::ThermalExpansion: return "thermal expansion";
+    case Dimension::FaultStiffness: return "fault stiffness";
     default: return "any";
   }
 }

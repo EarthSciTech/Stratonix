@@ -2032,6 +2032,8 @@ repr::StressInput stress_input(const desc::Description& d) {
   repr::StressInput s;
   const auto& st = d.stress;
   if (!st.present) return s;
+  if (!st.faults.empty() || st.pressure_change.present)
+    throw Error(ErrorCode::NotImplemented, "stress.faults and stress.pressure_change: not implemented until part GM-1 (STX-TN-19)", "stress");
   if (!st.from_mem.empty()) {
     // release 2026.5 (STX-TN-18 section 10): the stress field from the 1D MEM, once the build has
     // computed its profile; until then (or when it could not be computed) the field is missing

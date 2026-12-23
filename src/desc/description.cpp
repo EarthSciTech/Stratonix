@@ -113,7 +113,7 @@ std::vector<const Param*> Description::all_params() const {
   auto add = [&](const Param& p) { if (p.present) r.push_back(&p); };
   for (auto* p : {&origin, &size, &depth_range, &grid_spacing, &ref_point, &regional_dip, &correction_range,
                   &regional_dip_azimuth, &frame_point, &tol_thickness_min, &tol_crossing,
-                  &tol_offset_outside_tips, &tol_throw, &tol_wells, &tol_unoffset, &tol_rollover, &tol_area, &tol_salt_volume, &tol_solid_thickness, &tol_restoration, &tol_balance, &tol_watertight, &tol_mem_violations, &scaling_min_ratio, &scaling_max_ratio,
+                  &tol_offset_outside_tips, &tol_throw, &tol_wells, &tol_unoffset, &tol_rollover, &tol_area, &tol_salt_volume, &tol_solid_thickness, &tol_restoration, &tol_balance, &tol_watertight, &tol_mem_violations, &tol_initial_stress, &scaling_min_ratio, &scaling_max_ratio,
                   &closure_faults_seal, &target_closure, &target_area, &target_spill_depth,
                   &target_tolerance, &vertical_exaggeration, &voxel_spacing, &fault_stick_spacing, &implicit.nugget,
                   &implicit.surface_spacing, &implicit.iterations, &implicit.vertical_stretch, &implicit.points_per_patch, &implicit.overlap,
@@ -205,6 +205,28 @@ std::vector<const Param*> Description::all_params() const {
       for (auto& p : *v) { add(p.depth); add(p.value); }
     for (auto* v : {&M.events, &M.mud_weights})
       for (auto& p : *v) { add(p.top); add(p.base); add(p.value); }
+  }
+  for (auto& f : stress.faults) { add(f.friction); add(f.cohesion); }
+  if (stress.pressure_change.present) { add(stress.pressure_change.delta); add(stress.pressure_change.stress_path); }
+  if (simulate.present) {
+    const auto& M = simulate;
+    for (auto* q : {&M.mesh.size_fault, &M.mesh.size_well, &M.mesh.size_far, &M.mesh.layer_default, &M.mesh.burden_below, &M.mesh.burden_sides,
+                    &M.mesh.smallest_angle, &M.viscosity, &M.compressibility, &M.density, &M.injected_density, &M.contact_depth, &M.times, &M.fault_points})
+      add(*q);
+    for (auto& l : M.mesh.layers) add(l.second);
+    for (auto& r : M.units)
+      for (auto* q : {&r.permeability, &r.vertical_permeability, &r.porosity, &r.pore_compressibility, &r.young, &r.poisson, &r.biot, &r.density, &r.ucs,
+                      &r.friction_angle, &r.dilation_angle, &r.tensile})
+        add(*q);
+    for (auto& w : M.wells) {
+      add(w.radius);
+      add(w.skin);
+      for (auto& p : w.schedule) { add(p.from); add(p.rate); add(p.max_pressure); }
+    }
+    for (auto& f : M.faults)
+      for (auto* q : {&f.friction, &f.cohesion, &f.dilation_angle, &f.tensile, &f.normal_stiffness, &f.shear_stiffness, &f.permeability, &f.thickness,
+                      &f.permeability_along})
+        add(*q);
   }
   for (auto& u : pressure.units) { add(u.k0); add(u.b); add(u.phi0); }
   for (auto& g : geobodies)
@@ -453,6 +475,297 @@ struct Typer {
     m.a = P(n, "a", b, Dimension::Dimensionless, lin, 1);
     m.b = P(n, "b", b, Dimension::Pressure, lin, 1);
     return m;
+  }
+  /// Geomechanical simulation (STX-TN-19 section 15).
+  void parse_simulate(const Node& n) {
+    auto& M = d.simulate;
+    const std::string b = "simulate";
+    M.present = true;
+    if (const Node* x = n.get("mesh")) {
+      auto& m = M.mesh;
+      const std::string mb = b + ".mesh";
+      m.source = S(x, "source");
+      m.mesher = S(x, "mesher", "auto");
+      if (const Node* z = x->get("size")) {
+        m.size_fault = P(z, "fault", mb + ".size", Dimension::Length, true, 1);
+        m.size_well = P(z, "well", mb + ".size", Dimension::Length, true, 1);
+        m.size_far = P(z, "far", mb + ".size", Dimension::Length, true, 1);
+      }
+      if (const Node* l = x->get("layers"))
+        for (auto& kv : l->map) {
+          Param p = P(l, kv.first, mb + ".layers", Dimension::Length, true, 1);
+          if (kv.first == "default") m.layer_default = p;
+          else m.layers.emplace_back(kv.first, p);
+        }
+      if (const Node* u = x->get("burden")) {
+        m.burden_above = S(u, "above");
+        m.burden_below = P(u, "below", mb + ".burden", Dimension::Length, true, 1);
+        m.burden_sides = P(u, "sides", mb + ".burden", Dimension::Length, true, 1);
+      }
+      m.smallest_angle = P(x, "smallest_angle", mb, Dimension::Angle, false, 1);
+      m.path = S(x, "path");
+      m.length_unit = S(x, "length_unit");
+      m.z = S(x, "z", "elevation");
+      if (const Node* u = x->get("units"))
+        for (auto& kv : u->map) m.units.emplace_back(kv.first, static_cast<int>(kv.second.number));
+      if (const Node* f = x->get("faults"))
+        for (auto& kv : f->map) {
+          SimFaultTags t;
+          t.fault = kv.first;
+          if (const Node* w = kv.second.get("walls")) {
+            t.wall0 = static_cast<int>(w->seq.at(0).number);
+            t.wall1 = static_cast<int>(w->seq.at(1).number);
+          } else if (const Node* s = kv.second.get("surface")) {
+            t.shared = true;
+            t.surface = static_cast<int>(s->number);
+          }
+          m.faults.push_back(std::move(t));
+        }
+    }
+    if (const Node* x = n.get("initial_stress")) { M.stress_method = S(x, "method"); M.stress_from = S(x, "from"); }
+    if (const Node* x = n.get("fluid")) {
+      const std::string fb = b + ".fluid";
+      M.viscosity = P(x, "viscosity", fb, Dimension::Viscosity, true, 1);
+      M.compressibility = P(x, "compressibility", fb, Dimension::Compressibility, true, 1);
+      M.density = P(x, "density", fb, Dimension::Density, false, 1);
+      M.injected_density = P(x, "injected_density", fb, Dimension::Density, false, 1);
+      M.contact_depth = P(x, "contact_depth", fb, Dimension::Length, false, 1);
+    }
+    if (const Node* x = n.get("properties"))
+      for (auto& kv : x->map) M.properties.emplace_back(kv.first, kv.second.str);
+    if (const Node* us = n.get("units"))
+      for (std::size_t k = 0; k < us->seq.size(); ++k) {
+        const Node& x = us->seq[k];
+        const std::string ub = b + ".units[" + std::to_string(k) + "]";
+        SimRockDesc r;
+        r.unit = S(&x, "unit");
+        r.permeability = P(&x, "permeability", ub, Dimension::Permeability, false, 1);
+        r.vertical_permeability = P(&x, "vertical_permeability", ub, Dimension::Permeability, false, 1);
+        r.porosity = P(&x, "porosity", ub, Dimension::Dimensionless, false, 1);
+        r.pore_compressibility = P(&x, "pore_compressibility", ub, Dimension::Compressibility, false, 1);
+        r.young = P(&x, "young", ub, Dimension::Pressure, false, 1);
+        r.poisson = P(&x, "poisson", ub, Dimension::Dimensionless, false, 1);
+        r.biot = P(&x, "biot", ub, Dimension::Dimensionless, false, 1);
+        r.density = P(&x, "density", ub, Dimension::Density, false, 1);
+        r.ucs = P(&x, "ucs", ub, Dimension::Pressure, false, 1);
+        r.friction_angle = P(&x, "friction_angle", ub, Dimension::Angle, false, 1);
+        r.dilation_angle = P(&x, "dilation_angle", ub, Dimension::Angle, false, 1);
+        r.tensile = P(&x, "tensile", ub, Dimension::Pressure, false, 1);
+        M.units.push_back(std::move(r));
+      }
+    if (const Node* x = n.get("sides"))
+      for (auto& v : x->seq) M.sides.push_back(v.str);
+    if (const Node* ws = n.get("wells"))
+      for (std::size_t k = 0; k < ws->seq.size(); ++k) {
+        const Node& x = ws->seq[k];
+        const std::string wb = b + ".wells[" + std::to_string(k) + "]";
+        SimWellDesc w;
+        w.well = S(&x, "well");
+        w.completion = S(&x, "completion");
+        w.radius = P(&x, "radius", wb, Dimension::Length, false, 1);
+        w.skin = P(&x, "skin", wb, Dimension::Dimensionless, false, 1);
+        if (const Node* sc = x.get("schedule"))
+          for (std::size_t q = 0; q < sc->seq.size(); ++q) {
+            const std::string sb = wb + ".schedule[" + std::to_string(q) + "]";
+            w.schedule.push_back({P(&sc->seq[q], "from", sb, Dimension::Duration, true, 1), P(&sc->seq[q], "rate", sb, Dimension::Any, true, 1),
+                                  P(&sc->seq[q], "max_pressure", sb, Dimension::Pressure, false, 1)});
+          }
+        M.wells.push_back(std::move(w));
+      }
+    if (const Node* x = n.get("mechanics")) M.coupling = S(x, "coupling", "none");
+    if (const Node* fs = n.get("faults"))
+      for (std::size_t k = 0; k < fs->seq.size(); ++k) {
+        const Node& x = fs->seq[k];
+        const std::string fb = b + ".faults[" + std::to_string(k) + "]";
+        SimFaultDesc f;
+        f.fault = S(&x, "fault");
+        f.model = S(&x, "model");
+        f.pressure = S(&x, "pressure", "mean");
+        f.friction = P(&x, "friction", fb, Dimension::Dimensionless, false, 1);
+        f.cohesion = P(&x, "cohesion", fb, Dimension::Pressure, false, 1);
+        f.dilation_angle = P(&x, "dilation_angle", fb, Dimension::Angle, false, 1);
+        f.tensile = P(&x, "tensile", fb, Dimension::Pressure, false, 1);
+        f.normal_stiffness = P(&x, "normal_stiffness", fb, Dimension::FaultStiffness, false, 1);
+        f.shear_stiffness = P(&x, "shear_stiffness", fb, Dimension::FaultStiffness, false, 1);
+        f.permeability = P(&x, "permeability", fb, Dimension::Permeability, false, 1);
+        f.thickness = P(&x, "thickness", fb, Dimension::Length, false, 1);
+        f.permeability_along = P(&x, "permeability_along", fb, Dimension::Permeability, false, 1);
+        M.faults.push_back(std::move(f));
+      }
+    if (const Node* x = n.get("output")) {
+      M.times = P(x, "times", b + ".output", Dimension::Duration, true);
+      M.fault_points = P(x, "fault_points", b + ".output", Dimension::Length, false, 1);
+    }
+  }
+  /// Rule F53: strength per fault and the pressure change of step 1 (STX-TN-19 section 4).
+  void rule_f53() {
+    const auto& st = d.stress;
+    std::set<std::string> seen;
+    for (std::size_t k = 0; k < st.faults.size(); ++k) {
+      const auto& f = st.faults[k];
+      const std::string b = "stress.faults[" + std::to_string(k) + "]";
+      if (d.fault_index(f.fault) < 0) c.err(b + ".fault", "F53", "unknown fault '" + f.fault + "'");
+      if (!seen.insert(f.fault).second) c.err(b + ".fault", "F53", "fault '" + f.fault + "' is listed twice");
+      if (f.friction.present && !(f.friction.si() >= 0.05 && f.friction.si() <= 1.5)) c.err(b + ".friction", "F53", "friction coefficient from 0.05 to 1.5");
+      if (f.cohesion.present && !(f.cohesion.si() >= 0)) c.err(b + ".cohesion", "F53", "cohesion must not be negative");
+    }
+    const auto& C = st.pressure_change;
+    if (!C.present) return;
+    const std::string b = "stress.pressure_change";
+    if (C.delta.present && !(std::fabs(C.delta.si()) > 0 && std::fabs(C.delta.si()) <= 2e8)) c.err(b + ".delta", "F53", "the pressure change must be non-zero and within 200 MPa");
+    if (C.stress_path.present && !(C.stress_path.si() >= 0 && C.stress_path.si() <= 1)) c.err(b + ".stress_path", "F53", "stress path dSh/dp from 0 to 1");
+    if (!st.friction.present)
+      for (auto& f : d.faults)
+        if (!seen.count(f.name)) { c.err(b, "F53", "fault '" + f.name + "' has no friction: give stress.friction, or its entry in stress.faults"); break; }
+  }
+  /// Rules F54 (mesh), F55 (rock and fluid), F56 (wells and sides), F57 (mechanics and faults), F58 (output).
+  void rules_simulate() {
+    const auto& M = d.simulate;
+    if (!M.present) return;
+    const std::string b = "simulate";
+    auto positive = [&](const Param& p, const std::string& path, const char* rule) {
+      if (p.present)
+        for (std::size_t k = 0; k < p.values.size(); ++k)
+          if (!(p.si(k) > 0)) { c.err(path, rule, "must be positive"); break; }
+    };
+    // every unit of the mesh: the described units and the rock above the top and below the base
+    std::vector<std::string> all;
+    for (auto& u : d.units) all.push_back(u.name);
+    for (auto* s : {&d.above_top_name, &d.below_base_name})
+      if (!s->empty() && std::find(all.begin(), all.end(), *s) == all.end()) all.push_back(*s);
+    auto known_unit = [&](const std::string& u) { return std::find(all.begin(), all.end(), u) != all.end(); };
+    // F54: the mesh
+    const auto& m = M.mesh;
+    const std::string mb = b + ".mesh";
+    if (m.source == "generate") {
+      if (!m.size_fault.present || !m.layer_default.present || m.burden_above.empty())
+        c.err(mb, "F54", "a generated mesh needs size, layers.default and burden");
+      if (!m.path.empty() || !m.units.empty() || !m.faults.empty()) c.err(mb, "F54", "path, units and faults belong to source: file");
+      if (d.above_top_name.empty() || d.below_base_name.empty())
+        c.err(mb + ".burden", "F54", "name the rock above the top and below the base (stratigraphy.above_top_name, below_base_name): it needs properties");
+      if (m.size_far.present && m.size_fault.present && m.size_far.si() < std::max(m.size_fault.si(), m.size_well.present ? m.size_well.si() : 0.0))
+        c.err(mb + ".size.far", "F54", "cells far away must not be smaller than those at faults and wells");
+    } else if (m.source == "file") {
+      if (m.path.empty() || m.length_unit.empty() || m.units.empty()) c.err(mb, "F54", "a mesh from a file needs path, length_unit and units");
+      if (m.size_fault.present || m.layer_default.present || !m.burden_above.empty()) c.err(mb, "F54", "size, layers and burden belong to source: generate");
+      std::set<int> tags;
+      for (auto& [u, t] : m.units) {
+        if (!known_unit(u)) c.err(mb + ".units", "F54", "unknown unit '" + u + "'");
+        if (!tags.insert(t).second) c.err(mb + ".units", "F54", "tag " + std::to_string(t) + " is given to two units");
+      }
+      std::set<int> ftags;
+      for (auto& f : m.faults) {
+        if (d.fault_index(f.fault) < 0) c.err(mb + ".faults", "F54", "unknown fault '" + f.fault + "'");
+        for (int t : f.shared ? std::vector<int>{f.surface} : std::vector<int>{f.wall0, f.wall1})
+          if (!ftags.insert(t).second) c.err(mb + ".faults", "F54", "tag " + std::to_string(t) + " is given to two fault walls");
+      }
+    }
+    for (auto [p, nm] : {std::pair{&m.size_fault, ".size.fault"}, {&m.size_well, ".size.well"}, {&m.size_far, ".size.far"}, {&m.layer_default, ".layers.default"},
+                         {&m.burden_below, ".burden.below"}, {&m.burden_sides, ".burden.sides"}, {&m.smallest_angle, ".smallest_angle"}})
+      positive(*p, mb + nm, "F54");
+    for (auto& [u, p] : m.layers) {
+      if (!known_unit(u)) c.err(mb + ".layers", "F54", "unknown unit '" + u + "'");
+      positive(p, mb + ".layers." + u, "F54");
+    }
+    // F55: rock and fluid; nothing is defaulted
+    for (auto [p, nm] : {std::pair{&M.viscosity, ".fluid.viscosity"}, {&M.compressibility, ".fluid.compressibility"}, {&M.density, ".fluid.density"},
+                         {&M.injected_density, ".fluid.injected_density"}})
+      positive(*p, b + nm, "F55");
+    if (M.contact_depth.present && (!M.density.present || !M.injected_density.present))
+      c.err(b + ".fluid.contact_depth", "F55", "the buoyancy correction needs density and injected_density");
+    if (!M.properties.empty() && !d.grid.present) c.err(b + ".properties", "F55", "properties by name come from the grid block; there is none");
+    std::map<std::string, const SimRockDesc*> rock;
+    for (std::size_t k = 0; k < M.units.size(); ++k) {
+      const auto& r = M.units[k];
+      const std::string ub = b + ".units[" + std::to_string(k) + "]";
+      if (!known_unit(r.unit)) c.err(ub + ".unit", "F55", "unknown unit '" + r.unit + "'");
+      if (!rock.emplace(r.unit, &r).second) c.err(ub + ".unit", "F55", "unit '" + r.unit + "' is listed twice");
+      for (auto [p, nm] : {std::pair{&r.permeability, ".permeability"}, {&r.vertical_permeability, ".vertical_permeability"}, {&r.pore_compressibility, ".pore_compressibility"},
+                           {&r.young, ".young"}, {&r.density, ".density"}})
+        positive(*p, ub + nm, "F55");
+      if (r.porosity.present && !(r.porosity.si() > 0 && r.porosity.si() < 1)) c.err(ub + ".porosity", "F55", "porosity in (0, 1)");
+      if (r.poisson.present && !(r.poisson.si() >= 0 && r.poisson.si() < 0.5)) c.err(ub + ".poisson", "F55", "Poisson's ratio from 0 to 0.5 (exclusive)");
+      if (r.biot.present && !(r.biot.si() > 0 && r.biot.si() <= 1)) c.err(ub + ".biot", "F55", "Biot's coefficient in (0, 1]");
+    }
+    auto by_name = [&](const char* key) { return std::any_of(M.properties.begin(), M.properties.end(), [&](auto& q) { return q.first == key; }); };
+    const bool mechanical = M.coupling != "none";
+    for (auto& u : all) {
+      const SimRockDesc* r = rock.count(u) ? rock[u] : nullptr;
+      const MechanicsUnitDesc* mu = nullptr;
+      for (auto& x : d.mechanics.units)
+        if (x.unit == u) mu = &x;
+      auto need = [&](const char* key, bool given) {
+        if (!given && !by_name(key)) c.err(b + ".units", "F55", "unit '" + u + "' has no " + key);
+      };
+      need("permeability", r && r->permeability.present);
+      need("porosity", r && r->porosity.present);
+      const bool E = (r && r->young.present) || (mu && mu->young.present), nu = (r && r->poisson.present) || (mu && mu->poisson.present),
+                 al = (r && r->biot.present) || (mu && mu->biot.present);
+      if (mechanical) {
+        need("young", E);
+        need("poisson", nu);
+        need("biot", al);
+        need("density", r && r->density.present);
+      } else if (!(r && r->pore_compressibility.present) && !by_name("pore_compressibility") && !(E && nu && al)) {
+        c.err(b + ".units", "F55", "unit '" + u + "' has no pore_compressibility, and no young, poisson and biot to derive it from");
+      }
+    }
+    // F56: wells and sides
+    if (!M.sides.empty() && M.sides.size() != 2) c.err(b + ".sides", "F56", "open and closed sides both run; list both or leave the key out");
+    std::set<std::string> comp;
+    for (std::size_t k = 0; k < M.wells.size(); ++k) {
+      const auto& w = M.wells[k];
+      const std::string wb = b + ".wells[" + std::to_string(k) + "]";
+      const WellDesc* wd = d.well(w.well);
+      if (!wd) c.err(wb + ".well", "F56", "unknown well '" + w.well + "'");
+      else if (std::none_of(wd->completions.begin(), wd->completions.end(), [&](const CompletionDesc& q) { return q.name == w.completion; }))
+        c.err(wb + ".completion", "F56", "well '" + w.well + "' has no completion '" + w.completion + "'");
+      if (!comp.insert(w.well + "/" + w.completion).second) c.err(wb, "F56", "this completion is listed twice");
+      positive(w.radius, wb + ".radius", "F56");
+      double last = -1;
+      for (std::size_t q = 0; q < w.schedule.size(); ++q) {
+        const auto& s = w.schedule[q];
+        const std::string sb = wb + ".schedule[" + std::to_string(q) + "]";
+        if (s.from.present) {
+          if (!(s.from.si() >= 0) || !(s.from.si() > last)) c.err(sb + ".from", "F56", "periods start at zero or later, in order of time");
+          last = s.from.si();
+        }
+        if (s.rate.present) {
+          if (s.rate.dim != Dimension::MassRate && s.rate.dim != Dimension::VolumeRate)
+            c.err(sb + ".rate", "F56", "a rate is a mass rate (kg/s, Mt/yr) or a volume rate at reservoir conditions (m3/s, m3/d)");
+          else if (s.rate.dim == Dimension::MassRate && s.rate.si() != 0 && !M.injected_density.present)
+            c.err(sb + ".rate", "F56", "a mass rate needs simulate.fluid.injected_density");
+        }
+        positive(s.max_pressure, sb + ".max_pressure", "F56");
+        if (s.max_pressure.present && !w.radius.present) c.err(sb + ".max_pressure", "F56", "a pressure limit needs the well's radius");
+      }
+    }
+    // F57: mechanics and faults
+    if (mechanical && M.stress_method.empty()) c.err(b + ".initial_stress", "F57", "mechanics needs the initial stress");
+    if (!M.stress_method.empty() && !d.stress.present) c.err(b + ".initial_stress.from", "F57", "there is no stress block");
+    std::set<std::string> fs;
+    for (std::size_t k = 0; k < M.faults.size(); ++k) {
+      const auto& f = M.faults[k];
+      const std::string fb = b + ".faults[" + std::to_string(k) + "]";
+      if (d.fault_index(f.fault) < 0) c.err(fb + ".fault", "F57", "unknown fault '" + f.fault + "'");
+      if (!fs.insert(f.fault).second) c.err(fb + ".fault", "F57", "fault '" + f.fault + "' is listed twice");
+      if (f.model == "friction") {
+        if (!f.friction.present || !f.cohesion.present || !f.normal_stiffness.present || !f.shear_stiffness.present)
+          c.err(fb, "F57", "a frictional fault needs friction, cohesion, normal_stiffness and shear_stiffness");
+        if (!mechanical) c.err(fb + ".model", "F57", "a frictional fault needs mechanics (coupling one_way or two_way)");
+      }
+      if (f.friction.present && !(f.friction.si() >= 0.05 && f.friction.si() <= 1.5)) c.err(fb + ".friction", "F57", "friction coefficient from 0.05 to 1.5");
+      if (f.cohesion.present && !(f.cohesion.si() >= 0)) c.err(fb + ".cohesion", "F57", "cohesion must not be negative");
+      for (auto [p, nm] : {std::pair{&f.normal_stiffness, ".normal_stiffness"}, {&f.shear_stiffness, ".shear_stiffness"}, {&f.permeability, ".permeability"},
+                           {&f.thickness, ".thickness"}, {&f.permeability_along, ".permeability_along"}})
+        positive(*p, fb + nm, "F57");
+      if (f.permeability.present != f.thickness.present) c.err(fb, "F57", "permeability and thickness of the fault rock go together");
+    }
+    // F58: output
+    positive(M.times, b + ".output.times", "F58");
+    for (std::size_t k = 1; k < M.times.values.size(); ++k)
+      if (!(M.times.si(k) > M.times.si(k - 1))) { c.err(b + ".output.times", "F58", "output times must increase"); break; }
+    positive(M.fault_points, b + ".output.fault_points", "F58");
   }
   void parse_mem(const Node& mm) {
     auto& M = d.mem;
@@ -1020,6 +1333,7 @@ struct Typer {
         d.tol_balance = P(t, "balance", b, Dimension::Dimensionless, false, 1);
         d.tol_watertight = P(t, "watertight", b, Dimension::Length, false, 1);
         d.tol_mem_violations = P(t, "mem_violations", b, Dimension::Dimensionless, false, 1);
+        d.tol_initial_stress = P(t, "initial_stress", b, Dimension::Pressure, false, 1);
       }
       if (const Node* fsc = ch->get("fault_scaling")) {
         d.scaling_min_ratio = P(fsc, "min_ratio", "checks.fault_scaling", Dimension::Dimensionless, false, 1);
@@ -1723,7 +2037,20 @@ struct Typer {
       d.stress.pore_pressure_gradient = P(sn, "pore_pressure_gradient", "stress", Dimension::PressureGradient, d.stress.from_mem.empty(), 1);
       d.stress.friction = P(sn, "friction", "stress", Dimension::Dimensionless, false, 1);
       d.stress.cohesion = P(sn, "cohesion", "stress", Dimension::Pressure, false, 1);
+      if (const Node* fs = sn->get("faults"))
+        for (std::size_t k = 0; k < fs->seq.size(); ++k) {
+          const std::string fb = "stress.faults[" + std::to_string(k) + "]";
+          d.stress.faults.push_back({S(&fs->seq[k], "fault"), P(&fs->seq[k], "friction", fb, Dimension::Dimensionless, true, 1),
+                                     P(&fs->seq[k], "cohesion", fb, Dimension::Pressure, false, 1)});
+        }
+      if (const Node* pc = sn->get("pressure_change")) {
+        auto& C = d.stress.pressure_change;
+        C.present = true;
+        C.delta = P(pc, "delta", "stress.pressure_change", Dimension::Pressure, true, 1);
+        C.stress_path = P(pc, "stress_path", "stress.pressure_change", Dimension::Dimensionless, true, 1);
+      }
     }
+    if (const Node* sm = root.get("simulate")) parse_simulate(*sm);
     if (const Node* o2 = root.get("outputs"))
       if (const Node* cv = o2->get("curvature")) {
         if (const Node* hs2 = cv->get("horizons"))
@@ -2575,7 +2902,9 @@ struct Typer {
                            {&st2.friction, "friction"}})
         if (p->present && !(p->si() > 0)) c.err(std::string("stress.") + nm, "F28", std::string(nm) + " must be positive");
       if (st2.cohesion.present && st2.cohesion.si() < 0) c.err("stress.cohesion", "F28", "cohesion must not be negative");
+      rule_f53();
     }
+    rules_simulate();
     for (auto& h : d.curvature_horizons)
       if (d.horizon_index(h) < 0) c.err("outputs.curvature.horizons", "O1", "unknown horizon '" + h + "'");
     // STX-TN-09 (F26): the event timeline

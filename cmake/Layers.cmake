@@ -24,6 +24,10 @@ add_library(stratonix_engines STATIC
   src/engines/geostat.cpp
   src/engines/wells.cpp
   src/engines/mem.cpp
+  src/engines/stability.cpp
+  src/engines/fem.cpp
+  src/engines/flow.cpp
+  src/engines/geomech.cpp
   src/engines/register.cpp)
 target_link_libraries(stratonix_engines PUBLIC stratonix_model stratonix_desc stratonix_registry)
 stx_layer(stratonix_engines 3)
@@ -37,7 +41,8 @@ add_library(stratonix_repr STATIC
   src/repr/grid.cpp
   src/repr/geotime.cpp
   src/repr/topology.cpp
-  src/repr/upscale.cpp)
+  src/repr/upscale.cpp
+  src/repr/mesher.cpp)
 target_link_libraries(stratonix_repr PUBLIC stratonix_model stratonix_registry)
 stx_layer(stratonix_repr 4)
 
@@ -60,6 +65,7 @@ add_library(stratonix_io STATIC
   src/io/seismic.cpp
   src/io/maps.cpp
   src/io/velocity.cpp
+  src/io/volume_mesh.cpp
   src/io/register.cpp)
 target_link_libraries(stratonix_io PUBLIC stratonix_engines stratonix_repr)
 if(STRATONIX_WITH_SQLITE)
@@ -103,6 +109,7 @@ add_library(stratonix_package STATIC
   src/package/uncertainty.cpp
   src/package/welldata.cpp
   src/package/mem.cpp
-  src/package/geostat_props.cpp)
+  src/package/geostat_props.cpp
+  src/package/simulate.cpp)
 target_link_libraries(stratonix_package PUBLIC stratonix_checks stratonix_io stratonix_figures)
 stx_layer(stratonix_package 6)

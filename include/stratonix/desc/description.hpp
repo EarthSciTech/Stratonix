@@ -121,8 +121,13 @@ struct MemProfileData {
   double g[4] = {0, 0, 0, 0};                 ///< the fitted gradients (Pa/m through model depth 0)
   std::string note;                           ///< what the profile rests on (report)
 };
+/// Geomechanics step 1 (STX-TN-19 section 4): strength of one fault, and a pressure change with its stress path.
+struct FaultStrengthDesc { std::string fault; Param friction, cohesion; };
+struct StressPressureChangeDesc { bool present = false; Param delta, stress_path; };  ///< stress_path: dSh/dp = dSH/dp
 struct StressDesc {
   bool present = false;
+  std::vector<FaultStrengthDesc> faults;       ///< geomechanics step 1 (rule F53)
+  StressPressureChangeDesc pressure_change;    ///< geomechanics step 1 (rule F53)
   Param sv_gradient, shmax_ratio, shmin_ratio, shmax_azimuth;  ///< regime
   Param tensor_gradient;           ///< xx, yy, zz, xy, xz, yz (east, north, up)
   Param pore_pressure_gradient, friction, cohesion;
@@ -477,6 +482,44 @@ struct UncertaintyDesc {
 };
 
 /// A complete, validated model description.
+/// Geomechanical simulation (STX-TN-19 section 15; rules F54 to F58). Run by `stratonix simulate`;
+/// a build ignores the block.
+struct SimRockDesc {
+  std::string unit;
+  Param permeability, vertical_permeability, porosity, pore_compressibility, young, poisson, biot, density, ucs, friction_angle, dilation_angle, tensile;
+};
+struct SimFaultTags { std::string fault; bool shared = false; int wall0 = 0, wall1 = 0, surface = 0; };
+struct SimMeshDesc {
+  std::string source, mesher = "auto";          ///< generate | file; auto | layered | cut_tetrahedra
+  Param size_fault, size_well, size_far;
+  Param layer_default;
+  std::vector<std::pair<std::string, Param>> layers;  ///< by unit name
+  std::string burden_above;                     ///< surface
+  Param burden_below, burden_sides, smallest_angle;
+  std::string path, length_unit, z = "elevation";
+  std::vector<std::pair<std::string, int>> units;     ///< unit name, tag
+  std::vector<SimFaultTags> faults;
+};
+struct SimPeriodDesc { Param from, rate, max_pressure; };
+struct SimWellDesc { std::string well, completion; Param radius, skin; std::vector<SimPeriodDesc> schedule; };
+struct SimFaultDesc {
+  std::string fault, model, pressure = "mean";
+  Param friction, cohesion, dilation_angle, tensile, normal_stiffness, shear_stiffness, permeability, thickness, permeability_along;
+};
+struct SimulateDesc {
+  bool present = false;
+  SimMeshDesc mesh;
+  std::string stress_method, stress_from;       ///< balance | gravity_and_strain; stress
+  Param viscosity, compressibility, density, injected_density, contact_depth;
+  std::vector<std::pair<std::string, std::string>> properties;  ///< rock property, grid property
+  std::vector<SimRockDesc> units;
+  std::vector<std::string> sides;               ///< open and closed (both always run)
+  std::vector<SimWellDesc> wells;
+  std::string coupling = "none";
+  std::vector<SimFaultDesc> faults;
+  Param times, fault_points;
+};
+
 struct Description {
   std::filesystem::path file;
   std::string file_sha256;
@@ -535,6 +578,7 @@ struct Description {
   PressureDesc pressure;           ///< stage 4B
   StressDesc stress;               ///< stage 2F
   MemDesc mem;                     ///< release 2026.5 (STX-TN-18)
+  SimulateDesc simulate;           ///< geomechanics (STX-TN-19)
   std::vector<std::string> curvature_horizons;  ///< stage 2F: outputs.curvature.horizons
   Param fracture_threshold;        ///< stage 2F: outputs.curvature.fracture_threshold (1/m)
   SaltDesc salt;                   ///< stage 2D
@@ -551,7 +595,8 @@ struct Description {
   Param tol_thickness_min, tol_crossing, tol_offset_outside_tips, tol_throw, tol_wells, tol_unoffset, tol_rollover, tol_area,
       tol_salt_volume, tol_solid_thickness, tol_restoration, tol_balance,
       tol_watertight,  ///< stage 4A (C27)
-      tol_mem_violations;  ///< release 2026.5 (C41): fraction of MEM samples allowed outside the bounds
+      tol_mem_violations,  ///< release 2026.5 (C41): fraction of MEM samples allowed outside the bounds
+      tol_initial_stress;  ///< geomechanics (C52): largest difference from the well's stress profile (Pa)
   Param scaling_min_ratio, scaling_max_ratio;  ///< checks.fault_scaling (C10)
   std::string closure_horizon;
   Param closure_faults_seal, target_closure, target_area, target_spill_depth, target_tolerance;

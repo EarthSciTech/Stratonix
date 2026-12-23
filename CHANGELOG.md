@@ -6,6 +6,15 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 
 ## [Unreleased]
 
+### Added
+
+- Geomechanics opened (STX-TN-19, part GM-0): the specification of fault stability with a stress path,
+  unstructured meshes with clean faults, a finite-element pressure solver, 3D mechanics, frictional
+  faults and coupled physics. Description keys `stress.faults`, `stress.pressure_change` and
+  `simulate` (rules F53 to F58), units `h`, `d`, `yr`, `kg/s`, `Mt/yr`, `m3/s`, `m3/d`, `1/Pa`,
+  `1/bar`, `1/K` and `GPa/m`, the interfaces, and 42 tests with known answers, each expected to stop
+  with "not implemented until part GM-n" until that part is built.
+
 ## [2026.5.2] - 2026-12-23 - Cut-off lines reach the tip line; scale bars
 
 A maintenance release of version 5. It fixes cut-off lines and fault polygons near fault tips, and
