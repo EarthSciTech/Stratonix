@@ -27,6 +27,7 @@ add_library(stratonix_engines STATIC
   src/engines/stability.cpp
   src/engines/fem.cpp
   src/engines/twophase.cpp
+  src/engines/fluidprops.cpp
   src/engines/rocklaw.cpp
   src/engines/flow.cpp src/engines/walls.cpp
   src/engines/geomech.cpp

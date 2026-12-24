@@ -45,6 +45,8 @@ std::map<std::string, Command>& commands() {
                     "stratonix ensemble <description.yaml> -o <new folder> [--members N] [--seed S] [--threads N] [--no-figures]", cli::cmd_ensemble}},
       {"simulate", {"Pressure from wells on a mesh with clean faults, movement and stress of the rock, and the margin to fault slip (simulate block)",
                     "stratonix simulate <description.yaml> -o <new folder> [--threads N] [--no-figures]", cli::cmd_simulate}},
+      {"fluid", {"Properties of CO2, methane, hydrogen, helium or a mixture, of brine, and of the gas dissolved in it",
+                 "stratonix fluid --gas co2|methane=0.4,hydrogen=0.6 --pressure <MPa,...> --temperature <degC,...> [--salinity <mol NaCl/kg water>] [-o <table.csv>]", cli::cmd_fluid}},
       {"fold-frame", {"Fit a fold frame to bedding orientations and predict bedding normals (stage 4A)",
                       "stratonix fold-frame <bedding.csv> [--foliation <axial_foliation.csv>] [--at <points.csv>] -o <frame.json>",
                       cli::cmd_fold_frame}},

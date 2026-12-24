@@ -11,6 +11,7 @@
 #include "stratonix/checks/manifest.hpp"
 #include "stratonix/core/util.hpp"
 #include "stratonix/desc/description.hpp"
+#include "stratonix/engines/fluidprops.hpp"
 #include "stratonix/engines/foldframe.hpp"
 #include "stratonix/engines/geostat.hpp"
 #include "stratonix/io/export.hpp"
@@ -294,6 +295,48 @@ int cmd_variogram(Args& a) {
          std::to_string(e.pairs[k]) + "\n";
   std::ofstream(a.get("o"), std::ios::binary) << t;
   std::cout << "experimental variogram of " << pts.size() << " points, " << d.lags << " lags -> " << a.get("o") << "\n";
+  return 0;
+}
+int cmd_fluid(Args& a) {
+  if (!a.has("gas") || !a.has("pressure") || !a.has("temperature"))
+    throw Error(ErrorCode::InvalidArgument, "usage: stratonix fluid --gas co2|methane=0.4,hydrogen=0.6 --pressure <MPa,...> --temperature <degC,...> [--salinity <mol NaCl/kg water>] [-o <table.csv>]");
+  auto parts = [](const std::string& s) {
+    std::vector<std::string> v;
+    std::stringstream ss(s);
+    for (std::string c; std::getline(ss, c, ',');) v.push_back(c);
+    return v;
+  };
+  fluidprops::Amounts y{};
+  const auto given = parts(a.get("gas"));
+  for (auto& g : given) {
+    const auto at = g.find('=');
+    const int k = fluidprops::gas_named(g.substr(0, at));
+    if (k < 0) throw Error(ErrorCode::InvalidArgument, "fluid: the gases are co2, methane, hydrogen and helium, not '" + g.substr(0, at) + "'");
+    if (at == std::string::npos && given.size() > 1) throw Error(ErrorCode::InvalidArgument, "fluid: a mixture needs the mole fraction of every gas, such as methane=0.4,hydrogen=0.6");
+    y[static_cast<std::size_t>(k)] = at == std::string::npos ? 1 : parse_double(g.substr(at + 1));
+  }
+  const double salt = a.has("salinity") ? parse_double(a.get("salinity")) : 0;
+  std::string csv = "pressure_mpa,temperature_degc,gas_density_kg_m3,gas_viscosity_mpas,gas_heat_capacity_j_kgk,gas_compressibility_1_pa,brine_density_kg_m3,brine_viscosity_mpas,brine_heat_capacity_j_kgk,brine_compressibility_1_pa";
+  for (int k = 0; k < fluidprops::kGases; ++k)
+    if (y[static_cast<std::size_t>(k)] > 0) csv += std::string(",dissolved_") + fluidprops::name(k) + "_mol_kg";
+  csv += ",water_in_gas_mole_fraction,density_of_brine_with_gas_kg_m3\n";
+  for (auto& t : parts(a.get("temperature")))
+    for (auto& p : parts(a.get("pressure"))) {
+      const double P = parse_double(p) * 1e6, T = parse_double(t) + 273.15;
+      const auto g = fluidprops::gas(y, P, T);
+      const auto w = fluidprops::brine(P, T, salt);
+      const auto b = fluidprops::dissolve(y, g, P, T, salt);
+      csv += p + "," + t;
+      auto put = [&csv](double v) { std::ostringstream s; s.precision(6); s << v; csv += "," + s.str(); };
+      for (double v : {g.density, 1e3 * g.viscosity, g.heat_capacity, g.compressibility, w.density, 1e3 * w.viscosity, w.heat_capacity, w.compressibility}) put(v);
+      for (std::size_t k = 0; k < fluidprops::kGases; ++k)
+        if (y[k] > 0) put(b.dissolved[k]);
+      put(b.water);
+      put(fluidprops::density_with_gas(w.density, salt, b.dissolved, T));
+      csv += "\n";
+    }
+  if (a.has("o")) std::ofstream(a.get("o"), std::ios::binary) << csv;
+  else std::cout << csv;
   return 0;
 }
 int cmd_plugins(Args&) {

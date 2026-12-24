@@ -137,6 +137,7 @@ endif()
 # Release 2026.5 (STX-TN-18 section 15): the 1D mechanical earth model.
 stx_test(test_v5_mem stratonix_package)
 set_tests_properties(test_v5_mem PROPERTIES TIMEOUT 1800)
+stx_test(test_v6_fluids stratonix_package)
 # Geomechanics (STX-TN-19 section 10), written before the features (part GM-0). One entry per test,
 # so that every part of section 13 turns on its own. A test whose part is not built yet passes only
 # when it stops with the stated reason: "not implemented until part GM-n"; the part that builds the
