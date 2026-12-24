@@ -135,8 +135,10 @@ int cmd_package(Args& a) {
 
 int cmd_simulate(Args& a) {
   if (a.positional().empty() || !a.has("o"))
-    throw Error(ErrorCode::InvalidArgument, "usage: stratonix simulate <description.yaml> -o <new folder> [--threads N] [--no-figures]");
+    throw Error(ErrorCode::InvalidArgument, "usage: stratonix simulate <description.yaml> -o <new folder> [--restart <folder of an earlier run>] [--no-restart-files] [--threads N] [--no-figures]");
   SimulateOptions o;
+  if (a.has("restart")) o.restart = a.get("restart");
+  o.restart_files = !a.has("no-restart-files");
   if (a.has("threads")) o.threads = static_cast<unsigned>(std::stoul(a.get("threads")));
   o.figures = !a.has("no-figures");
   const auto r = run_simulate(desc::load_description(a.positional()[0]), a.get("o"), o);
@@ -146,7 +148,7 @@ int cmd_simulate(Args& a) {
 
 int cmd_ensemble(Args& a) {
   if (a.positional().empty() || !a.has("o"))
-    throw Error(ErrorCode::InvalidArgument, "usage: stratonix ensemble <description.yaml> -o <new folder> [--members N] [--seed S] [--threads N] [--no-figures]");
+    throw Error(ErrorCode::InvalidArgument, "usage: stratonix ensemble <description.yaml> -o <new folder> [--members N] [--seed S] [--simulate] [--threads N] [--no-figures]");
   ensure_new_output_dir(a.get("o"));
   unc::EnsembleOptions o;
   if (a.has("members")) o.members = std::stoi(a.get("members"));
@@ -154,6 +156,7 @@ int cmd_ensemble(Args& a) {
   if (a.has("threads")) o.threads = static_cast<unsigned>(std::stoul(a.get("threads")));
   o.figures = !a.flag("no-figures");
   o.base_build = true;
+  o.simulate = a.flag("simulate");
   auto r = unc::run_ensemble(a.positional()[0], a.get("o"), o);
   std::size_t failed = 0;
   for (auto& m : r.members) failed += m.sample.index > 0 && m.status != "ok";

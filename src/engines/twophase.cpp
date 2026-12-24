@@ -198,6 +198,8 @@ class GasAtNodes {
     return r;
   }
 
+  void forget() const { std::fill(near_.begin(), near_.end(), Near{}); }
+
  private:
   static constexpr double kStep = 1e5;
   Props made(double t, double P, const Amounts& y, double& volume) const {
@@ -1146,7 +1148,35 @@ TwoPhaseResult run_two_phase(const TwoPhaseInput& in) {
     if (heat) q.warmer = heat->warmer;
     return q;
   };
+  double changed_at = -1;  // the last change of a schedule after which the steps started small again
+  // everything the next step depends on. What only makes it faster, the preconditioner and the gas near the last pressure of a node,
+  // is made anew at every output time, because its last digits would differ
+  auto keep_state = [&](Archive& a) {
+    std::vector<size_t> gases = kinds;
+    double unit = unit_mass;
+    keep_all(a, gases, unit);
+    if (gases != kinds || unit != unit_mass) throw Error(ErrorCode::InvalidArgument, "restart: with other gases, or another gas put in first, the run has to start again");
+    keep_all(a, r, t, dt, changed_at, cautious, asked_again, p, s, largest, gassy, share, holds, old_water, old_gas, opened, on_limit);
+    keep_all(a, injected, outflow, produced, water_moved, water_out, moved, through, first_gas, first_water, put_in, let_out, taken_out, first_parts);
+    if (heat) keep_all(a, heat->warmer, heat->coldest, heat->warmest);
+    if (in.checkpoint->with) in.checkpoint->with(a);
+  };
+  auto forget = [&] {
+    pressure = nullptr;
+    usual = 0;
+    std::fill(volume_near.begin(), volume_near.end(), 0.0);
+    if (gas_at) gas_at->forget();
+  };
+  if (in.checkpoint && !in.checkpoint->from.empty()) {
+    Archive a(in.checkpoint->from);
+    keep_state(a);
+    if (!a.finished() || p.size() != n || r.wells.size() != in.wells.size()) throw Error(ErrorCode::InvalidArgument, "restart: the file belongs to another run");
+    r.converged = true;
+    written = r.at_times.size();
+    forget();
+  }
   while (t < in.end * (1 - 1e-12)) {
+    if (changes.count(t) && changed_at != t) { changed_at = t; dt = shortest; }
     if (in.longest_step > 0) dt = std::min(dt, in.longest_step);
     const double stop = *stops.upper_bound(t * (1 + 1e-12));
     if (!in.steps.empty() && r.repeated == asked_again)
@@ -1346,11 +1376,19 @@ TwoPhaseResult run_two_phase(const TwoPhaseInput& in) {
       r.wells[w].bottom_hole.push_back(bore[w]);
       r.wells[w].on_limit.push_back(on_limit[w] != 0);
     }
+    const size_t written_before = written;
     while (written < times.size() && times[written] <= t * (1 + 1e-12)) { r.at_times.push_back(snapshot()); ++written; }
     const int newton = (r.newton_iterations - newton_before) / std::max(1, several ? solves : rounds);
     dt = std::max(d, lands ? dt : d) * std::clamp(in.change / std::max(most, 1e-12), 0.5, newton > 7 ? 0.8 : cautious > 0 ? 1.05 : 1.5);
     if (cautious > 0) --cautious;
-    if (lands && changes.count(stop)) dt = shortest;
+    if (in.checkpoint && written > written_before) {
+      forget();
+      if (in.checkpoint->save) {
+        Archive a;
+        keep_state(a);
+        in.checkpoint->save(t, a.bytes());
+      }
+    }
   }
   look(p, s, here, &phase);
   if (mix)

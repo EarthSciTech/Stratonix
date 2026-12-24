@@ -80,6 +80,7 @@ struct FaultNodeResult {
   FaultStatus status = FaultStatus::Stick;
   Vec3 traction, plane;                  ///< shear traction on the footwall by the hanging wall (Pa); unit normal from footwall to hanging wall
 };
+inline void keep(Archive& a, FaultNodeResult& f) { keep_all(a, f.fault, f.x, f.area, f.normal, f.shear, f.strength, f.slip, f.opening, f.status, f.traction, f.plane); }
 struct System;
 /// Carried from one load step to the next. While `system` is kept, only loads, pressures and the distances of given
 /// movements may change between the calls: the mesh and the stiffnesses stay as they were in the first one.
@@ -96,6 +97,9 @@ struct State {
   std::vector<double> unknown;           ///< where the next step starts from
   std::shared_ptr<const System> system;
 };
+inline void keep(Archive& a, State& s) {  // without the system, which follows from the input
+  keep_all(a, s.displacement, s.slip, s.dilated, s.opened, s.stress, s.plastic_strain, s.yield_pressure, s.unknown);
+}
 struct Result {
   std::vector<double> displacement;      ///< 3 per node (m)
   std::vector<fem::Stress6> stress;      ///< change of total stress, cell averages (tension positive, Pa)
@@ -110,6 +114,9 @@ struct Result {
   double residual = 0;                   ///< forces left without balance over the forces applied
   bool converged = false;
 };
+inline void keep(Archive& a, Result& r) {
+  keep_all(a, r.displacement, r.stress, r.strain, r.plastic_strain, r.yields, r.compaction, r.reaction, r.faults, r.opened, r.newton_iterations, r.linear_iterations, r.residual, r.converged);
+}
 /// Shortest time (s) in which creep takes a share of about 1 / exponent off the shear stress of some cell, if its strain
 /// were held; 1e300 without creep. `state` empty: at the start.
 double creep_time(const Input& in, const State& state);

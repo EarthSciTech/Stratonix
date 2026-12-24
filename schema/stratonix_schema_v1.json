@@ -2703,6 +2703,10 @@
         "one_at_a_time": {
           "type": "boolean"
         },
+        "simulate": {
+          "type": "boolean",
+          "description": "Also run the `simulate` block of every member and take its key numbers into the statistics (false when not given; it takes the time of one simulation for each member)."
+        },
         "probability_maps": {
           "type": "array",
           "items": {

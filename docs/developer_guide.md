@@ -336,6 +336,11 @@ Mechanics (parts GM-6 and GM-7):
 - With a `GasMix` the same solver takes gases by composition. `GasAtNodes` gives the properties, linear between pressures 0.1 MPa
   apart. A step alternates between `solve_step` (pressure and total gas, in moles) and `spread` (mole fractions, by `Factors`)
   until they agree. `holds`, what a node has of every gas, is booked from the flow, never taken from the state.
+- Restart (STX-TN-20 section 10): `core/archive.hpp` keeps values with one function `keep(archive, value)` for writing and reading. In
+  `flow::run` and `run_two_phase` the lambda `keep_state` lists everything the next step depends on. A new variable that lives from step to step
+  must join that list, and what only saves time (preconditioners, start values) must be dropped at every output time (`forget`).
+  Tests S19 and S26 to S28 compare every byte of a run that goes on with one without a stop.
+- `key_numbers(SimulateResult)` in `package/simulate.cpp` gives what an ensemble compares between members.
 - Heat (part GM-9): `flow::HeatCarrier`, for one and for two fluids. `flow::Heat`. After every pressure step the change of temperature is solved with that step's flow,
   upwind and implicit. The rock takes it through `expansion` and `temperature_change`.
 - `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration

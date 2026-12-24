@@ -327,10 +327,19 @@ const Param* Description::param_by_name(const std::string& path) const {
   for (auto& w : wells) wn.push_back(w.name);
   std::vector<std::string> mun;
   for (auto& u : mem.units) mun.push_back(u.unit);
+  std::vector<std::string> sun, swn, sfn;  // of the simulate block
+  for (auto& u : simulate.units) sun.push_back(u.unit);
+  for (auto& w : simulate.wells) swn.push_back(w.well);
+  for (auto& f : simulate.faults) sfn.push_back(f.fault);
   if (!take("faults.", "faults", fn) && !take("mem.units.", "mem.units", mun) && !take("structure.primitives.", "structure.primitives", pn) &&
       !take("stratigraphy.horizons.", "stratigraphy.horizons", hn) && !take("wells.", "wells", wn) &&
-      !take("velocity_model.layers.", "velocity_model.layers", vn) && !take("grid.geostatistics.", "grid.geostatistics", gn))
+      !take("velocity_model.layers.", "velocity_model.layers", vn) && !take("grid.geostatistics.", "grid.geostatistics", gn) &&
+      !take("simulate.units.", "simulate.units", sun) && !take("simulate.wells.", "simulate.wells", swn) && !take("simulate.faults.", "simulate.faults", sfn))
     ip = path;
+  if (const auto k = ip.find(".schedule."); k != std::string::npos) {  // simulate.wells.<name>.schedule.<number, from 0>.rate
+    const auto a = k + 10, e = ip.find('.', a);
+    if (e != std::string::npos) ip = ip.substr(0, a - 1) + "[" + ip.substr(a, e - a) + "]" + ip.substr(e);
+  }
   for (auto* p : all_params())
     if (p->path == ip) return p;
   return nullptr;
@@ -2105,6 +2114,7 @@ struct Typer {
           u.scenarios.push_back(std::move(sc));
         }
       if (const Node* oa = un->get("one_at_a_time")) u.one_at_a_time = oa->boolean || oa->str == "true";
+      if (const Node* q = un->get("simulate")) u.simulate = q->boolean;
       if (const Node* ms = un->get("probability_maps"))
         for (std::size_t k = 0; k < ms->seq.size(); ++k) {
           const Node& x = ms->seq[k];
@@ -3058,6 +3068,7 @@ struct Typer {
           c.err("stratigraphy.horizons." + d.horizons[h].name + ".surface.perturbation", "F48", "a pick perturbation applies to a surface in two-way time");
     }
     // STX-TN-13 (F33): the uncertainty block
+    if (d.uncertainty.simulate && !d.simulate.present) c.err("uncertainty.simulate", "F33", "there is no simulate block to run");
     if (d.uncertainty.present) {
       const auto& u = d.uncertainty;
       if (u.members.present && !(u.members.si() >= 2)) c.err("uncertainty.members", "F33", "an ensemble needs at least 2 members");

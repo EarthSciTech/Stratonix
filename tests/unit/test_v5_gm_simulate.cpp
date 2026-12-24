@@ -16,6 +16,7 @@
 #include "stratonix/engines/walls.hpp"
 #include "stratonix/io/volume_mesh.hpp"
 #include "stratonix/package/simulate.hpp"
+#include "stratonix/package/uncertainty.hpp"
 #include "stratonix/repr/mesher.hpp"
 
 using namespace stratonix;
@@ -823,6 +824,7 @@ TEST_CASE("S18 simulate: strength that falls with slip; cells too large for it a
   try { simulate(falls("0.01 m"), fresh("snaps")); } catch (const Error& e) { why = e.what(); }
   CHECK(why.find("must then be smaller than about") != std::string::npos);
 }
+void same_when_restarted(const std::string& name, const std::string& text, const std::string& times, const std::string& first);
 TEST_CASE("S19 simulate: salt that creeps, one-way and two-way, and faster where it is warmer") {
   std::string s = read_file(stxtest::source_dir() + "/examples/salt_pillow_withdrawal.yaml");
   s = swap(s, "stratigraphy:\n", "stratigraphy:\n  above_top_name: Above\n  below_base_name: Below\n");
@@ -857,6 +859,10 @@ TEST_CASE("S19 simulate: salt that creeps, one-way and two-way, and faster where
   const auto warm = simulate(text(creep + ", creep_activation: " + a("50 kJ/mol") + ", creep_temperature: " + a("20 degC"), "one_way", "[1]", true), fresh("creep_warm"));
   std::printf("  after 1 year %.3g in warm salt\n", warm.yielded[1].strain);
   CHECK(warm.yielded[1].strain > one.yielded[1].strain);
+  // stopped and gone on, in warm salt: the same bytes
+  const std::string hot = creep + ", creep_activation: " + a("50 kJ/mol") + ", creep_temperature: " + a("20 degC");
+  same_when_restarted("again_creep", text(hot, "one_way", "[0.5, 1]", true), "[0.5, 1]", "[0.5]");
+  same_when_restarted("again_creep_two_way", text(hot, "two_way", "[0.05, 0.1]", true), "[0.05, 0.1]", "[0.05]");
 }
 std::string co2_text() { return read_file(stxtest::source_dir() + "/examples/co2_near_fault.yaml"); }
 /// The CO2 example on a small mesh.
@@ -1028,6 +1034,130 @@ TEST_CASE("S25 simulate with a gas mixture, two-way coupling and heat: checks C4
   std::printf("  coldest %.2f K\n", c.warmed[0].coldest);
   CHECK(c.warmed[0].coldest < -0.1);
   CHECK(c.warmed[0].coldest > -29);
+}
+/// Every file of two runs but the manifest, byte by byte; returns the names of those that differ.
+std::string unlike(const fs::path& a, const fs::path& b) {
+  std::string names;
+  auto look = [&](const fs::path& x, const fs::path& y, bool both) {
+    for (auto& e : fs::recursive_directory_iterator(x)) {
+      if (!e.is_regular_file() || e.path().filename() == "manifest.json") continue;
+      const fs::path f = fs::relative(e.path(), x);
+      if (!fs::exists(y / f) || (both && read_file(e.path()) != read_file(y / f))) names += f.generic_string() + " ";
+    }
+  };
+  look(a, b, true);
+  look(b, a, false);
+  return names;
+}
+SimulateResult go_on(const std::string& text, const fs::path& from, const fs::path& out) {
+  SimulateOptions o;
+  o.figures = false;
+  o.restart = from;
+  return run_simulate(load(text), out, o);
+}
+/// A run with all output times, and one with the first of them that then goes on: the same bytes.
+void same_when_restarted(const std::string& name, const std::string& text, const std::string& times, const std::string& first) {
+  const auto whole = fresh(name + "_whole"), part = fresh(name + "_part"), on = fresh(name + "_on"), stopped = fresh(name + "_stopped"), again = fresh(name + "_again");
+  const auto r = simulate(text, whole);
+  CHECK(r.converged);
+  simulate(swap(text, "times: \"" + times, "times: \"" + first), part);
+  go_on(text, part, on);
+  const auto differ = unlike(whole, on);
+  if (!differ.empty()) std::cerr << "  " << name << ", with more output times: " << differ << "\n";
+  CHECK(differ.empty());
+  // a run that was stopped after the first kind of side
+  fs::create_directories(stopped / "simulate" / "restart");
+  fs::copy(whole / "simulate" / "restart", stopped / "simulate" / "restart", fs::copy_options::recursive);
+  for (auto& e : fs::directory_iterator(stopped / "simulate" / "restart"))
+    if (const auto f = e.path().filename().string(); f != "run.txt" && f != "open.bin") fs::remove(e.path());
+  go_on(text, stopped, again);
+  const auto other = unlike(whole, again);
+  if (!other.empty()) std::cerr << "  " << name << ", stopped on the way: " << other << "\n";
+  CHECK(other.empty());
+}
+TEST_CASE("S26 a simulation that goes on from its files gives the same bytes as one without a stop: one fluid, mechanics, a fault that slides") {
+  auto text = small(mechanics_text());
+  const auto i = text.find("times: \"") + 8, j = text.find('"', i);
+  text.replace(i, j - i, "[0.5, 5, 6] yr | user_instruction | test");
+  text = swap(text, "model: bonded", "model: friction, friction: \"0.345 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\", normal_stiffness: \"20 GPa/m | assumed | t\", shear_stiffness: \"8 GPa/m | assumed | t\"");
+  same_when_restarted("again_one_fluid", text, "[0.5, 5, 6]", "[0.5, 5]");
+}
+TEST_CASE("S27 the same for a gas mixture that dissolves, with mechanics; other rates later; what may not differ is refused") {
+  const auto text = store("[1, 1.5, 2.5]");
+  same_when_restarted("again_store", text, "[1, 1.5, 2.5]", "[1, 1.5]");
+  // the rates after the first part may be others: the store is not emptied
+  const auto part = fs::path(stxtest::tmp_dir()) / "gm_simulate" / "again_store_part";
+  const auto full = swap(text, "rate: \"-3000 m3/d", "rate: \"0 m3/d");
+  const auto r = go_on(full, part, fresh("again_other_rates"));
+  CHECK(r.checks.passed());
+  REQUIRE(r.plume.size() == 6);
+  CHECK(r.plume[2].produced == 0);
+  CHECK(unlike(fs::path(stxtest::tmp_dir()) / "gm_simulate" / "again_other_rates", [&] { const auto w = fresh("again_other_whole"); simulate(full, w); return w; }()).empty());
+  auto says = [&](const std::string& t, const fs::path& from, const std::string& words) {
+    const auto w = refusal([&] { go_on(t, from, fresh("again_refused")); });
+    if (w.find(words) == std::string::npos) std::cerr << "  expected '" << words << "', got: " << w << "\n";
+    return w.find(words) != std::string::npos;
+  };
+  CHECK(says(swap(text, "permeability: \"200 mD", "permeability: \"210 mD"), part, "the description differs"));
+  CHECK(says(swap(text, "rate: \"100 kt/yr", "rate: \"110 kt/yr"), part, "up to 1.50 yr must be those"));
+  CHECK(says(swap(text, "times: \"[1, 1.5, 2.5]", "times: \"[1, 1.2, 2.5]"), part, "up to 1.50 yr must be those"));
+  CHECK(says(swap(text, "times: \"[1, 1.5, 2.5]", "times: \"[1]"), part, "beyond the last output time"));
+  CHECK(says(text, fresh("nowhere"), "is not there"));
+}
+TEST_CASE("S28 the same with two-way coupling, and with heat") {
+  same_when_restarted("again_two_way", swap(co2_small("[0.05, 0.1]"), "coupling: one_way", "coupling: two_way"), "[0.05, 0.1]", "[0.05]");
+  auto cold = swap(no_mechanics(store("[0.5, 1]")), "    temperature: {surface: \"10 degC | assumed | synthetic example\", gradient: \"30 K/km | assumed | synthetic example\"}\n", "");
+  cold = swap(cold, "  gas:", "  temperature: {surface: " + a("10 degC") + ", gradient: " + a("30 K/km") + "}\n  gas:");
+  cold = swap(cold, "      completion: C1\n", "      completion: C1\n      temperature: " + a("20 degC") + "\n");
+  cold = swap(cold, "    - well: I2\n      completion: C1\n", "    - well: I2\n      completion: C1\n      temperature: " + a("20 degC") + "\n");
+  for (const char* unit : {"Overburden", "Caprock", "Reservoir", "Underburden"}) cold = with_keys(cold, unit, "conductivity: " + a("2.5 W/m/K") + ", heat_capacity: " + a("2.3 MJ/m3/K"));
+  same_when_restarted("again_heat", cold, "[0.5, 1]", "[0.5]");
+}
+TEST_CASE("S29 an ensemble that simulates its members: key numbers with their spread, the same for any number of threads; the base member is the simulation of the description") {
+  auto text = small(mechanics_text());
+  const auto i = text.find("times: \"") + 8, j = text.find('"', i);
+  text.replace(i, j - i, "[1] yr | user_instruction | test");
+  const std::string block = "uncertainty:\n  members: " + a("4 ordinal") + "\n  seed: " + a("7 ordinal") + "\n  parameters:\n" +
+                            "    - {path: simulate.units.Reservoir.permeability, distribution: uniform, min: " + a("20 mD") + ", max: " + a("400 mD") + "}\n" +
+                            "    - {path: simulate.wells.I1.schedule.0.rate, distribution: uniform, min: " + a("0.2 Mt/yr") + ", max: " + a("0.8 Mt/yr") + "}\n";
+  const fs::path file = fresh("ensemble.yaml");
+  write_file(file, swap(text, "simulate:\n", block + "simulate:\n"));
+  unc::EnsembleOptions o;
+  o.figures = false;
+  o.simulate = true;
+  o.threads = 1;
+  const auto one = fresh("ensemble_1"), two = fresh("ensemble_2");
+  const auto r = unc::run_ensemble(file, one, o);
+  REQUIRE(r.members.size() == 5);
+  for (auto& m : r.members) {
+    if (m.status != "ok") std::cerr << "  member " << m.sample.index << ": " << m.status << ", " << m.reason << "\n";
+    CHECK(m.status == "ok");
+  }
+  const auto alone = key_numbers(simulate(text, fresh("ensemble_alone")));
+  CHECK(alone.size() == 6);  // pressure, margin and uplift, with open and with closed sides
+  auto value = [](const unc::MemberResult& m, const std::string& k) { for (auto& [n, v] : m.keys) if (n == k) return v; return kNaN; };
+  for (auto& [k, v] : alone) CHECK(value(r.members[0], k) == v);
+  const std::string rise = "Highest pressure rise at fault F1 (MPa), closed sides", margin = "Smallest margin of fault F1 (MPa), closed sides";
+  const auto s = std::find_if(r.stats.begin(), r.stats.end(), [&](auto& q) { return q.key == rise; });
+  REQUIRE(s != r.stats.end());
+  CHECK(s->stats.n == 4);
+  CHECK(s->stats.max > 1.2 * s->stats.min);
+  std::printf("  rise at the fault %.3f to %.3f MPa, with the description's values %.3f MPa\n", s->stats.min, s->stats.max, value(r.members[0], rise));
+  // more pressure leaves less margin
+  for (auto& m : r.members)
+    for (auto& q : r.members)
+      if (value(m, rise) > value(q, rise) + 0.02) CHECK(value(m, margin) < value(q, margin));
+  o.threads = 2;
+  unc::run_ensemble(file, two, o);
+  CHECK(fs::exists(one / "simulations" / "0004" / "simulate_report.txt"));
+  std::string differ;
+  for (auto& e : fs::recursive_directory_iterator(one))
+    if (e.is_regular_file() && e.path().filename() != "manifest.json" && read_file(e.path()) != read_file(two / fs::relative(e.path(), one))) differ += e.path().filename().string() + " ";
+  if (!differ.empty()) std::cerr << "  " << differ << "\n";
+  CHECK(differ.empty());
+  o.simulate = false;
+  const auto quick = unc::run_ensemble(file, fresh("ensemble_quick"), o);
+  CHECK(std::none_of(quick.stats.begin(), quick.stats.end(), [&](auto& q) { return q.key == rise; }));
 }
 TEST_CASE("S11 weak cells give as much as a fault with the springs they stand for") {
   // two layers of 100 m with a fault between them, pressed from above without sideways strain

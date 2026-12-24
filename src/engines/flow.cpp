@@ -930,7 +930,30 @@ Result run(const Input& in) {
   size_t written = 0;
   std::vector<double> times = in.output_times;
   std::sort(times.begin(), times.end());
+  double changed_at = -1;  // the last change of a schedule after which the steps started small again
+  // everything the next step depends on; the matrix and its preconditioner are made anew at every output time
+  auto keep_state = [&](Archive& a) {
+    keep_all(a, r, t, dt, changed_at, x, limited, low, needed, carried, left_over, older, older_dt);
+    if (heat) keep_all(a, heat->warmer, heat->coldest, heat->warmest);
+    if (in.checkpoint->with) in.checkpoint->with(a);
+  };
+  if (in.checkpoint && !in.checkpoint->from.empty()) {
+    Archive a(in.checkpoint->from);
+    keep_state(a);
+    if (!a.finished() || x.size() != n || r.wells.size() != in.wells.size()) throw Error(ErrorCode::InvalidArgument, "restart: the file belongs to another run");
+    now = x;
+    r.converged = true;
+    written = r.at_times.size();
+  }
   while (t < in.end * (1 - 1e-12)) {
+    if (changes.count(t) && changed_at != t) {
+      changed_at = t;
+      dt = in.first_step;
+      older.clear();
+      std::fill(limited.begin(), limited.end(), 0);
+      low.clear();
+      restrain();
+    }
     if (in.longest_step > 0) dt = std::min(dt, in.longest_step);
     const double stop = *stops.upper_bound(t * (1 + 1e-12));
     double d = std::min(dt, stop - t);
@@ -958,18 +981,20 @@ Result run(const Input& in) {
     t = lands ? stop : t + d;
     if (in.exchange && in.exchange->accept) in.exchange->accept(t, heat ? heat->warmer : std::vector<double>());
     record(t);
+    const size_t before = written;
     while (written < times.size() && times[written] <= t * (1 + 1e-12)) {
       r.at_times.push_back(x);
       if (in.heat) r.warmer.push_back(heat->warmer);
       ++written;
     }
     dt *= in.growth;
-    if (lands && changes.count(stop)) {
-      dt = in.first_step;
-      older.clear();
-      std::fill(limited.begin(), limited.end(), 0);
-      low.clear();
-      restrain();
+    if (in.checkpoint && written > before) {
+      M.reset();
+      if (in.checkpoint->save) {
+        Archive a;
+        keep_state(a);
+        in.checkpoint->save(t, a.bytes());
+      }
     }
   }
   r.pressure = x;

@@ -79,6 +79,15 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `std::vector<std::string> verify_manifest(const std::filesystem::path& manifest_file);`  
   Verify a manifest.json against the files in its folder. Returns a list of problems (empty = ok).
 
+## include/stratonix/core/archive.hpp
+
+- `(file)`  
+  Keeps values in a string of bytes and gives them back: for restarts. One function `keep(archive, value)` per type serves both ways, so that nothing can be written and forgotten when reading. Little-endian, and only for the version that wrote it.
+- `std::size_t count(std::size_t n, std::size_t least)`  
+  Number of entries of a list; `least`: bytes that every entry takes at least, so that a damaged file cannot ask for all memory.
+- `template <class First, class... More> void keep_all(Archive& a, First& first, More&... more)`  
+  Several values, one after the other.
+
 ## include/stratonix/core/crs.hpp
 
 - `(file)`  
@@ -706,6 +715,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Volume the pores have opened since the start of the step, for a pressure at its end (m3 per node); empty: no answer found.
 - `std::function<void(double time, const std::vector<double>& warmer)> accept;`  
   The step ends with the pressure `opened` was asked for last; `warmer`: change of temperature then (empty without heat).
+- `struct Checkpoint`  
+  A run that can be stopped and go on (STX-TN-20 section 10): its whole state at every output time. From there on it takes the same steps, to the last digit, whether it goes on or starts again from the bytes; later output times and schedules may then differ.
 - `struct Heat`  
   Heat that moves with the fluid and through the rock (section 9.3). The temperature before injection is steady; the change is solved, from the flow at the end of every time step. Pressure does not depend on temperature.
 - `struct Equation`  
@@ -1694,6 +1705,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Rock of one unit that yields, compacts or creeps, at one output time (0: before injection).
 - `struct Warmed`  
   Change of temperature at one output time; with simulate.temperature.
+- `std::vector<std::pair<std::string, double>> key_numbers(const SimulateResult& r);`  
+  The numbers by which the members of an ensemble are compared, for each kind of side: name with unit, value. For every fault the highest pressure rise, the smallest margin and, where it can slide, the sliding area and the slip; the uplift; where the gas is at the end.
 - `SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});`  
   Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 

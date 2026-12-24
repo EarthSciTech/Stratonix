@@ -7,6 +7,7 @@
 #include <cmath>
 #include <map>
 #include <queue>
+#include <sstream>
 #include <set>
 
 #include "stratonix/checks/manifest.hpp"
@@ -126,7 +127,13 @@ class Run {
   // CO2 and brine as separate fluids
   flow::Corey curves(const desc::SimCurvesDesc& q) const;
   void two_fluids();
-  flow::Result fluids(const flow::Input& in, std::vector<flow::TwoPhaseState>* states = nullptr) const;
+  /// `name`: of the run, under which its state is kept for a restart; `with`: what the rock has to remember.
+  flow::Result fluids(const flow::Input& in, const std::string& name, std::vector<flow::TwoPhaseState>* states = nullptr, const std::function<void(Archive&)>& with = {}) const;
+  // restart (STX-TN-20 section 10)
+  void restart_check();
+  std::string kept(const std::string& name) const;                               // the bytes of the earlier run, or none
+  void keep_file(const std::string& name, double time, const std::string& bytes) const;
+  double reached_ = 0;                                                           // s: the last output time of the earlier run
   void plume();
   flow::TwoPhaseInput pair_;                   // what does not change from run to run
   flow::Fluid co2_;
@@ -1049,8 +1056,16 @@ void Run::two_fluids() {
 }
 /// The pressure run: with one fluid as given; with two, its answer in the same form, pressures being the mean of the
 /// two fluids by saturation, which is what the rock feels.
-flow::Result Run::fluids(const flow::Input& in, std::vector<flow::TwoPhaseState>* states) const {
-  if (!M_.two_fluids()) return flow::run(in);
+flow::Result Run::fluids(const flow::Input& in, const std::string& name, std::vector<flow::TwoPhaseState>* states, const std::function<void(Archive&)>& with) const {
+  flow::Checkpoint point;
+  point.from = kept(name);
+  point.save = [&](double time, const std::string& bytes) { keep_file(name, time, bytes); };
+  point.with = with;
+  if (!M_.two_fluids()) {
+    flow::Input one = in;
+    one.checkpoint = &point;
+    return flow::run(one);
+  }
   flow::TwoPhaseInput t = pair_;
   t.mesh = in.mesh;
   t.overlaps = in.overlaps;
@@ -1071,6 +1086,7 @@ flow::Result Run::fluids(const flow::Input& in, std::vector<flow::TwoPhaseState>
     for (size_t c = 0; c < m_.cells(); ++c) t.opens.push_back(rock_.biot[c] * rock_.biot[c] / answer(c).column);
   t.steps = repeat_;
   t.heat = in.heat;
+  t.checkpoint = &point;
   auto a = flow::run_two_phase(t);
   flow::Result r;
   r.converged = a.converged;
@@ -1274,7 +1290,7 @@ void Run::solve() {
       for (int n : sides_) in.fixed.push_back({n, 0.0});
     Case c;
     c.name = side;
-    c.flow = two_way ? coupled(in, side) : fluids(in, &states_[side]);
+    c.flow = two_way ? coupled(in, side) : fluids(in, side, &states_[side]);
     const auto& r = c.flow;
     const bool done = r.converged && r.at_times.size() == in.output_times.size();
     r_.converged = r_.converged && done;
@@ -1349,6 +1365,9 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
   flow::Exchange x;
   x.relaxation = geomech::to_nodes(m_, loose);
   geomech::Input rock = mech_;
+  rock.expansion.clear();  // not those at the end of the run with the other kind of side
+  rock.temperature_change.clear();
+  rock.time_step = 0;
   rock.brief = true;
   rock.linear.tolerance = 1e-8;
   x.begin = [&](double step) { rock.time_step = step; };
@@ -1368,8 +1387,10 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
     for (size_t i = 0; i < o.size(); ++i) o[i] += t[i] - open_start[i];
     return o;
   };
+  std::vector<double> warmer_now;  // per node, at the end of the last step
   x.accept = [&](double time, const std::vector<double>& warmer) {
     history = latest;
+    warmer_now = warmer;
     start = last;
     open_start = now.opened;
     for (double t : in.output_times) {
@@ -1390,7 +1411,14 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
     }
   };
   in.exchange = &x;
-  return fluids(in, &states_[side]);
+  return fluids(in, side, &states_[side], [&](Archive& a) {
+    auto without = in.restrained;
+    keep(a, without);
+    if (without != in.restrained) throw Error(ErrorCode::InvalidArgument, "restart: with the new times other couplings of the pressure are left out at the faults, so the run with two-way coupling has to start again");
+    keep_all(a, history, latest, before, guess_, now, start, last, open_start, rock.expansion, rock.temperature_change, rock.time_step, coupled_[side]);
+    keep(a, warmer_now);
+    if (a.reading() && creeps_) creep_rates(warmer_now.empty() ? nullptr : &warmer_now, plastic_.creep);
+  });
 }
 
 /// C56: the same time steps with rock that answers as in a wide, flat reservoir, which is what one-way coupling puts
@@ -1406,7 +1434,7 @@ void Run::compare_uncoupled(flow::Input in) {
     loose.push_back(a * a / answer(c).bulk);
     in.storage[c] = rock_.fluid[c] + simple.back();
   }
-  const auto one = fluids(in);
+  const auto one = fluids(in, "check_one_way");
   in.storage = rock_.fluid;
   const auto give = geomech::to_nodes(m_, simple);
   std::vector<double> start(m_.nodes.size(), 0.0), last = start;
@@ -1422,7 +1450,7 @@ void Run::compare_uncoupled(flow::Input in) {
   x.accept = [&](double, const std::vector<double>&) { start = last; };
   in.exchange = &x;
   repeat_ = steps_;  // the same time steps
-  const auto two = fluids(in);
+  const auto two = fluids(in, "check_coupled", nullptr, [&](Archive& a) { keep_all(a, start, last); });
   repeat_.clear();
   double worst = 0;
   const bool done = one.converged && two.converged && one.at_times.size() == two.at_times.size();
@@ -1912,6 +1940,14 @@ void Run::respond() {
     std::vector<double> last(m_.nodes.size(), 0.0);
     double excess = -1e300;
     std::string where;
+    std::vector<geomech::Result> solved;  // so far, for a restart
+    std::vector<int> taken;
+    const std::string name = "rock_" + c.name;
+    if (const std::string bytes = two_way ? std::string() : kept(name); !bytes.empty()) {
+      Archive a(bytes);
+      keep_all(a, solved, taken, state);
+      if (!a.finished() || solved.size() > c.flow.at_times.size() || taken.size() != solved.size()) throw Error(ErrorCode::InvalidArgument, "restart: the file '" + name + "' belongs to another run");
+    }
     for (size_t t = 0; t < c.flow.at_times.size(); ++t) {
       Moved v;
       geomech::Result r;
@@ -1925,7 +1961,20 @@ void Run::respond() {
           mech_.temperature_change = cell_warmer(c.flow.warmer[t]);
         }
         if (creeps_) creep_rates(M_.temperature ? &c.flow.warmer[t] : nullptr, plastic_.creep);
-        done = advance(mech_, state, last, c.flow.at_times[t], t ? M_.times.si(t - 1) : 0.0, M_.times.si(t), r, steps);
+        if (t < solved.size()) {
+          r = solved[t];
+          steps = taken[t];
+          set_pressure(mech_, c.flow.at_times[t]);
+        } else {
+          done = advance(mech_, state, last, c.flow.at_times[t], t ? M_.times.si(t - 1) : 0.0, M_.times.si(t), r, steps);
+          if (done) {
+            solved.push_back(r);
+            taken.push_back(steps);
+            Archive a;
+            keep_all(a, solved, taken, state);
+            keep_file(name, M_.times.si(t), a.bytes());
+          }
+        }
       }
       last = c.flow.at_times[t];
       if (!fault_node_.empty()) v.higher = set_pressure(mech_, last);
@@ -1954,6 +2003,7 @@ void Run::respond() {
           if (std::fabs(v.stress[k][q]) > std::fabs(most[q])) most[q] = v.stress[k][q];
       }
       say("  " + c.name + std::string(8 - std::min<size_t>(8, c.name.size()), ' ') + pad(num(M_.times.si(t) / kYearS), 9) + pad(fmt_fixed(1000 * up, 2), 26) + pad(fmt_fixed(1000 * move, 2), 24) + "        " + mpa(most[0]) + ", " + mpa(most[1]) + ", " + mpa(most[2]));
+      r_.uplift.push_back({c.name, M_.times.si(t), up});
       moved_[c.name].push_back(std::move(v));
     }
     if (friction && excess > -1e300)
@@ -2346,6 +2396,7 @@ void Run::write() {
     write_file(dir / "fault_points.csv", t);
   }
   if (!start_.change.empty()) write_stress(dir);
+  if (!o_.cells) return;
   // meshes with results for ParaView: cells and fault walls per output time, with a time index
   for (auto& c : cases_) {
     std::string pc = "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n<Collection>\n", pw = pc;
@@ -2426,10 +2477,99 @@ void Run::write() {
   }
 }
 
+/// The part of the description that a restart must share with the run before, and the times and rates, which may go on differently.
+void Run::restart_check() {
+  desc::Node same = d_.resolved;
+  if (desc::Node* q = same.get("simulate")) {
+    if (desc::Node* o = q->get("output")) o->set("times", desc::Node::make_seq());
+    if (desc::Node* w = q->get("wells"))
+      for (auto& x : w->seq) x.set("schedule", desc::Node::make_seq());
+  }
+  std::string all = std::string(build_info().version) + "\n" + desc::to_json(same);
+  for (auto& in : d_.inputs) {
+    std::error_code ec;
+    all += "\n" + in.path + " " + (fs::exists(in.resolved, ec) ? sha256_file(in.resolved) : std::string("missing"));
+  }
+  if (!M_.mesh.path.empty()) {
+    const fs::path p = fs::path(M_.mesh.path).is_absolute() ? fs::path(M_.mesh.path) : d_.file.parent_path() / M_.mesh.path;
+    std::error_code ec;
+    if (fs::exists(p, ec)) all += "\n" + sha256_file(p);
+  }
+  auto schedule = [&](double until) {  // the rates up to a time
+    std::string t;
+    for (auto& w : M_.wells)
+      for (auto& q : w.schedule)
+        if (q.from.si() < until) t += "rate " + w.well + "/" + w.completion + " " + fmt_shortest(q.from.si()) + " " + fmt_shortest(q.rate.si()) + " " + (q.max_pressure.present ? fmt_shortest(q.max_pressure.si()) : "-") + "\n";
+    return t;
+  };
+  auto times = [&](double until) {
+    std::string t;
+    for (size_t k = 0; k < M_.times.values.size(); ++k)
+      if (M_.times.si(k) <= until) t += "time " + fmt_shortest(M_.times.si(k)) + "\n";
+    return t;
+  };
+  const std::string head = "description " + sha256_hex(all) + "\n";
+  if (o_.restart_files) {
+    fs::create_directories(out_ / "simulate" / "restart");
+    write_file(out_ / "simulate" / "restart" / "run.txt", head + times(1e300) + schedule(1e300));
+  }
+  if (o_.restart.empty()) return;
+  const fs::path file = o_.restart / "simulate" / "restart" / "run.txt";
+  std::error_code ec;
+  if (!fs::exists(file, ec)) throw Error(ErrorCode::InvalidArgument, "restart: " + file.generic_string() + " is not there; is this the output folder of a simulation?");
+  const std::string old = read_file(file);
+  if (old.compare(0, head.size(), head) != 0)
+    throw Error(ErrorCode::InvalidArgument, "restart: the description differs from that of the earlier run, or another version of Stratonix made it. Only later output times and later rates may differ");
+  for (auto& e : fs::directory_iterator(o_.restart / "simulate" / "restart"))
+    if (e.path().extension() == ".bin") {
+      Archive a(read_file(e.path()));
+      double t = 0;
+      keep(a, t);
+      reached_ = std::max(reached_, t);
+    }
+  std::string old_times;
+  std::vector<std::pair<double, std::string>> old_rates;
+  std::istringstream lines(old.substr(head.size()));
+  for (std::string l; std::getline(lines, l);) {
+    if (l.rfind("time ", 0) == 0) {
+      if (std::stod(l.substr(5)) <= reached_) old_times += l + "\n";
+    } else {
+      std::istringstream f(l);
+      std::string kind, well, from;
+      f >> kind >> well >> from;
+      old_rates.push_back({std::stod(from), l + "\n"});
+    }
+  }
+  const double end = M_.times.si(M_.times.values.size() - 1);
+  if (end < reached_) throw Error(ErrorCode::InvalidArgument, "restart: the earlier run goes on to " + num(reached_ / kYearS) + " yr, beyond the last output time now");
+  std::string before;
+  for (auto& [t, l] : old_rates)
+    if (t < reached_) before += l;
+  if (times(reached_) != old_times || schedule(reached_) != before)
+    throw Error(ErrorCode::InvalidArgument, "restart: the output times and rates up to " + num(reached_ / kYearS) + " yr must be those of the earlier run");
+}
+std::string Run::kept(const std::string& name) const {
+  if (o_.restart.empty()) return {};
+  const fs::path p = o_.restart / "simulate" / "restart" / (name + ".bin");
+  std::error_code ec;
+  if (!fs::exists(p, ec)) return {};  // the earlier run was stopped before
+  const std::string bytes = read_file(p);
+  if (o_.restart_files) write_file(out_ / "simulate" / "restart" / (name + ".bin"), bytes);
+  return bytes.substr(std::min<size_t>(sizeof(double), bytes.size()));
+}
+void Run::keep_file(const std::string& name, double time, const std::string& bytes) const {
+  if (!o_.restart_files) return;
+  Archive head;
+  keep(head, time);
+  const fs::path p = out_ / "simulate" / "restart" / (name + ".bin"), next = out_ / "simulate" / "restart" / (name + ".new");
+  write_file(next, head.bytes() + bytes);  // a run that is stopped while it writes leaves the file before
+  fs::rename(next, p);
+}
+
 SimulateResult Run::run() {
   if (!M_.present) throw Error(ErrorCode::InvalidArgument, "the description has no simulate block");
-  if (!o_.restart.empty()) throw Error(ErrorCode::NotImplemented, "simulate: a restart is not implemented yet (STX-TN-19 section 14.1)");
   ensure_new_output_dir(out_);
+  restart_check();
   say("Stratonix simulation (STX-TN-19)");
   say("model: " + d_.model.name + " " + d_.model.version);
   say("pressures are changes against the state before injection unless stated otherwise; depths are positive down\n");
@@ -2566,6 +2706,50 @@ void Run::figures() {
 }
 }  // namespace
 
+std::vector<std::pair<std::string, double>> key_numbers(const SimulateResult& r) {
+  std::vector<std::pair<std::string, double>> k;
+  auto add = [&](const std::string& name, const std::string& sides, double v) {
+    if (std::isfinite(v)) k.push_back({name + ", " + sides + " sides", v});
+  };
+  std::vector<std::string> kinds, faults;
+  auto once = [](std::vector<std::string>& v, const std::string& n) { if (std::find(v.begin(), v.end(), n) == v.end()) v.push_back(n); };
+  for (auto& p : r.faults) { once(kinds, p.sides); once(faults, p.fault); }
+  for (auto& p : r.plume) once(kinds, p.sides);
+  for (auto& p : r.uplift) once(kinds, p.sides);
+  for (auto& side : kinds) {
+    for (auto& f : faults) {
+      double rise = kNaN, margin = kNaN, sliding = kNaN, slip = kNaN;
+      for (auto& p : r.faults)
+        if (p.sides == side && p.fault == f) {
+          rise = std::fmax(rise, std::fmax(p.highest[0], p.highest[1]));
+          if (r.stresses.empty()) margin = std::fmin(margin, std::fmin(p.margin, p.margin_held));
+        }
+      for (auto& p : r.stresses)  // the calculated stress where there is one
+        if (p.sides == side && p.fault == f) margin = std::fmin(margin, p.margin);
+      for (auto& p : r.slips)
+        if (p.sides == side && p.fault == f) { sliding = std::fmax(sliding, p.sliding); slip = std::fmax(slip, p.slip); }
+      add("Highest pressure rise at fault " + f + " (MPa)", side, rise / kMPa);
+      add("Smallest margin of fault " + f + " (MPa)", side, margin / kMPa);
+      add("Largest sliding area of fault " + f + " (km2)", side, 1e-6 * sliding);
+      add("Largest slip of fault " + f + " (mm)", side, 1000 * slip);
+    }
+    double up = kNaN;
+    for (auto& p : r.uplift)
+      if (p.sides == side) up = std::fmax(up, p.highest);
+    add("Highest uplift (mm)", side, 1000 * up);
+    const Plume* last = nullptr;
+    for (auto& p : r.plume)
+      if (p.sides == side) last = &p;
+    if (!last) continue;
+    add("Gas put in (Mt)", side, 1e-9 * last->injected);
+    add("Gas trapped at the end (Mt)", side, 1e-9 * last->trapped);
+    if (!last->parts.empty()) add("Gas dissolved at the end (Mt)", side, 1e-9 * last->dissolved);
+    if (last->produced > 0) add("Gas taken out (Mt)", side, 1e-9 * last->produced);
+    add("Plume at the end (km2)", side, 1e-6 * last->area);
+    for (auto& [f, v] : last->through_fault) add("Gas through fault " + f + " (Mt)", side, 1e-9 * v);
+  }
+  return k;
+}
 SimulateResult run_simulate(const desc::Description& d, const fs::path& out, const SimulateOptions& o) { return Run(d, out, o).run(); }
 
 }  // namespace stratonix

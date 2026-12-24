@@ -73,6 +73,10 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 - Any of these gases in `stratonix simulate` (`simulate.gas`): single gases or mixtures, with another gas per well, that dissolve in
   the brine and diffuse through it; a balance for every gas; injection and production. Example `hydrogen_store`. Units
   `m2/s`, `kt/yr` and `t/d`.
+- Restart: `stratonix simulate --restart <earlier output>` goes on from the last output time that was reached, after a stop or
+  with later output times and rates, and gives the same bytes as a run without a stop.
+- Simulations in ensembles: `stratonix ensemble --simulate` (or `uncertainty.simulate`) runs the `simulate` block of every member; pressure,
+  margin and slip per fault, uplift and gas amounts join the statistics and sensitivities. Parameters of the block can be uncertain.
 - `saturation_change` in `simulate.co2` and `simulate.gas` for smaller time steps.
 - Cross-check of CO2 and hydrogen in brine, with and without a fault, against OPM Flow, which reads ECLIPSE decks
   (`tests/tools/flow_crosscheck.py`, run by continuous integration).
@@ -80,6 +84,8 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 ### Fixed
 
 - The balance of brine of the two-fluid solver did not count the brine that wells take out.
+- With two-way coupling and temperature, the run with closed sides began with the last temperature of the run with open sides
+  instead of that before injection.
 
 ### Changed
 

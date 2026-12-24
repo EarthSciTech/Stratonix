@@ -1226,6 +1226,27 @@ positive). The report repeats the last output time with the sides at twice the d
 hardly change. If they do, increase `burden.sides`. Plastic units add `plastic_shear_strain_1e-6` and `at_its_strength`
 to the cells, and temperature adds `temperature_change_K` to their nodes.
 
+**Going on from an earlier run.** Every run keeps its state at each output time in `simulate/restart`. `--restart` goes on from there,
+into a new folder:
+
+```
+stratonix simulate model.yaml -o out/sim2 --restart out/sim1
+```
+
+- After a run that was stopped, use the same description. The output times that were reached are not calculated again.
+- To go on longer, or with other rates, add later output times or change the schedule after the last output time reached.
+  Everything before that time, and the rest of the description, must stay as it was; otherwise the run is refused with the reason.
+- The result is the same, byte by byte, as that of one run without a stop.
+- The version of Stratonix must be the same. `--no-restart-files` leaves the files out.
+
+**Many simulations.** `stratonix ensemble model.yaml -o out/ens --simulate` also runs the `simulate` block of every member
+(or set `simulate: true` in the `uncertainty` block). Without it only the models are built, because each member takes the time of a whole
+simulation. Parameters of the block are named by unit, well or fault, for example `simulate.units.Reservoir.permeability` or
+`simulate.wells.I1.schedule.0.rate` (periods count from 0). For open and for closed sides the statistics then hold, for every fault, the
+highest pressure rise, the smallest margin and, where it slides, the sliding area and slip; the highest uplift; and with gas what was
+put in, trapped, dissolved and taken out, the size of the plume, and gas through faults. `simulations/` has the report and tables of every
+member, without cells for ParaView.
+
 **Margins.** The margin is what is left of the smallest pressure change to slip or opening. It is given
 twice: with total horizontal stress following the pressure as in a wide, flat reservoir without
 sideways strain, and with total stress held. The first is not valid at the edges of a reservoir or
@@ -1258,9 +1279,9 @@ thicker than that smear it, so compare a run with smaller cells before using mar
 | `stratonix export model.yaml -o out/e1 --formats petrel,vtk` | exports only |
 | `stratonix package model.yaml -o out/delivery --config package.yaml --zip` | delivery package (section 6) |
 | `stratonix state model.yaml --age 45 -o out/45Ma` | the model at an event of its timeline, with its package (2026.2) |
-| `stratonix simulate model.yaml -o out/sim1 [--threads N] [--no-figures]` | pressure from wells on a mesh with clean faults, movement and stress of the rock, and the margin to fault slip (2.28) |
+| `stratonix simulate model.yaml -o out/sim1 [--restart out/sim0] [--threads N] [--no-figures]` | pressure from wells on a mesh with clean faults, movement and stress of the rock, and the margin to fault slip (2.28) |
 | `stratonix fluid --gas co2 --pressure 10,20 --temperature 50 [--salinity 1] [-o out.csv]` | properties of a gas (`methane=0.4,hydrogen=0.6` for a mixture) and of brine, and how much of the gas the brine holds; MPa, degC, mol of NaCl per kg of water (STX-TN-20) |
-| `stratonix ensemble model.yaml -o out/ens [--members N] [--seed S]` | the seeded ensemble of the description's uncertainty block (2026.3) |
+| `stratonix ensemble model.yaml -o out/ens [--members N] [--seed S] [--simulate]` | the seeded ensemble of the description's uncertainty block (2026.3); with `--simulate` also a simulation for every member |
 | `stratonix verify out/run1/manifest.json` | checks every file against its SHA-256 |
 | `stratonix plugins` | lists structure builders, kinematics, hanging-wall fields, exporters, importers, checks |
 | `stratonix bench --spacing 100,50` | timings of the kernels |

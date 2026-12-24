@@ -24,6 +24,7 @@
 #include "stratonix/io/velocity.hpp"
 #include "stratonix/package/mem.hpp"
 #include "stratonix/package/pipeline.hpp"
+#include "stratonix/package/simulate.hpp"
 #include "stratonix/repr/repr.hpp"
 
 namespace stratonix {
@@ -337,7 +338,9 @@ desc::Node* find_node(desc::Node& root, const std::string& path, desc::Node** li
       for (std::size_t k = 0; k < n->seq.size(); ++k) {
         const desc::Node* nm = n->seq[k].get("name");
         if (!nm) nm = n->seq[k].get("unit");  // release 2026.5: mem.units items by their unit
-        if (nm && nm->str == seg) {
+        if (!nm) nm = n->seq[k].get("well");  // wells and faults of the simulate block, and the periods of a schedule by number
+        if (!nm) nm = n->seq[k].get("fault");
+        if (nm ? nm->str == seg : std::to_string(k) == seg) {
           if (list) *list = n;
           if (index) *index = k;
           hit = &n->seq[k];
@@ -590,7 +593,7 @@ struct MemberRun {
 bool reported_key(const std::string& k) { return k != "Evidence basis" && k != "Horizons / faults" && k != "Checks"; }
 
 MemberRun run_member(const desc::Node& base, const fs::path& base_dir, const EnsembleSpec& s, const MemberSample& m,
-                     const std::vector<GridSpec>& map_grids) {
+                     const std::vector<GridSpec>& map_grids, const fs::path& simulate_into, bool simulate) {
   MemberRun out;
   out.r.sample = m;
   out.map_hits.resize(s.maps.size());
@@ -657,6 +660,18 @@ MemberRun run_member(const desc::Node& base, const fs::path& base_dir, const Ens
     }
     out.r.status = rep.passed() ? "ok" : "checks_failed";
     if (!rep.passed()) out.r.reason = std::to_string(out.r.failed_checks.size()) + " checks failed";
+    if (simulate && rep.passed()) {  // switched on with uncertainty.simulate or --simulate
+      SimulateOptions so;
+      so.figures = so.cells = so.restart_files = false;
+      const auto r = run_simulate(d, simulate_into, so);
+      for (auto& q : stratonix::key_numbers(r)) out.r.keys.push_back(q);
+      for (auto& c : r.checks.results)
+        if (!c.passed && !c.warn_only && !c.info) out.r.failed_checks.push_back(c.id + " " + c.subject);
+      if (!r.converged || !out.r.failed_checks.empty()) {
+        out.r.status = "checks_failed";
+        out.r.reason = r.converged ? std::to_string(out.r.failed_checks.size()) + " checks of the simulation failed" : "the simulation did not converge";
+      }
+    }
   } catch (const std::exception& e) {
     out.r.status = "build_failed";
     out.r.reason = std::string("checks: ") + e.what();
@@ -853,12 +868,18 @@ EnsembleResult run_ensemble(const fs::path& description, const fs::path& out_dir
   const bool saved_cache = io::set_input_cache(true);
   const LogLevel saved_level = log_level();
   set_log_level(LogLevel::Error);
+  const bool simulate = o.simulate || d.uncertainty.simulate;
+  if (simulate && !d.simulate.present) throw Error(ErrorCode::InvalidArgument, "ensemble: there is no simulate block to run", "simulate");
+  if (simulate && out_dir.empty()) throw Error(ErrorCode::InvalidArgument, "ensemble: simulations need an output folder");
   std::atomic<std::size_t> next{0};
   auto worker = [&] {
     for (;;) {
       std::size_t k = next.fetch_add(1);
       if (k >= all.size()) return;
-      runs[k] = run_member(base_doc, description.parent_path(), s, all[k], map_grids);
+      std::string name = "base";
+      if (all[k].index > 0) { name = std::to_string(all[k].index); name = std::string(4 - std::min<std::size_t>(4, name.size()), '0') + name; }
+      if (all[k].index < 0) name = "one_at_a_time_" + std::to_string(k - samples.size() + 1);
+      runs[k] = run_member(base_doc, description.parent_path(), s, all[k], map_grids, out_dir.empty() ? fs::path() : out_dir / "simulations" / name, simulate);
     }
   };
   {
@@ -1147,6 +1168,7 @@ EnsembleResult run_ensemble(const fs::path& description, const fs::path& out_dir
                        "Members: " + N + "; seed: " + seed + "; generator: xoshiro256** seeded per member by SplitMix64(seed, member)\n" +
                        "Members ok: " + std::to_string(nok) + "; failed (refused, build failed or checks failed): " + std::to_string(failed) + " - every one listed in members.csv\n" +
                        "Members whose topology (contact graph) differs from the base case: " + std::to_string(res.topology_differs) + " - the differing contacts in members.csv\n\n" +
+                       std::string(simulate ? "The simulate block was run for every member: ../simulations holds the report and tables of each (base, then members by number)\n\n" : "") +
                        "members.csv          every member: seed, sampled values, scenario options, status and reason, key numbers\n" +
                        (bayes ? std::string("posterior_*.csv      posterior of the Bayesian conditioning: retained samples, priors, diagnostics (members = these samples; base = least-squares fit)\n") : std::string()) +
                        "statistics.csv       per key number over the ok members: n, mean, sd, P10, P50, P90, min, max (with N and seed)\n" +

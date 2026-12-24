@@ -477,6 +477,7 @@ struct UncertaintyDesc {
   std::vector<CorrelationDesc> correlations;
   std::vector<ScenarioDesc> scenarios;
   bool one_at_a_time = false;
+  bool simulate = false;  ///< also run the simulate block of every member
   std::vector<ProbabilityMapDesc> maps;
   std::vector<std::string> key_numbers;
 };

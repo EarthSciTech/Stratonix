@@ -10,7 +10,9 @@
 namespace stratonix {
 
 struct SimulateOptions {
-  std::filesystem::path restart;  ///< folder of an earlier run to continue (empty: from the start)
+  std::filesystem::path restart;  ///< output folder of an earlier run to go on from (empty: from the start)
+  bool restart_files = true;      ///< keep the state at every output time in simulate/restart, from which a run can go on
+  bool cells = true;              ///< write the cells and fault walls for ParaView
   bool figures = true;
   unsigned threads = 0;           ///< 0: all cores
 };
@@ -82,7 +84,12 @@ struct SimulateResult {
   std::vector<Warmed> warmed;                    ///< with simulate.temperature only
   std::vector<Yielded> yielded;                  ///< with plastic rock only
   std::vector<FaultSlip> slips;                  ///< with frictional faults only
+  struct Uplift { std::string sides; double time = 0, highest = 0; };  ///< s, m: of the top of the mesh; with mechanics only
+  std::vector<Uplift> uplift;
 };
+/// The numbers by which the members of an ensemble are compared, for each kind of side: name with unit, value. For every fault the highest
+/// pressure rise, the smallest margin and, where it can slide, the sliding area and the slip; the uplift; where the gas is at the end.
+std::vector<std::pair<std::string, double>> key_numbers(const SimulateResult& r);
 /// Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});
 

@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "stratonix/core/archive.hpp"
 #include "stratonix/core/sparse.hpp"
 #include "stratonix/core/volume_mesh.hpp"
 #include "stratonix/engines/fluidprops.hpp"
@@ -35,6 +36,13 @@ struct Exchange {
   std::function<void(double time, const std::vector<double>& warmer)> accept;
   double tolerance = 1e-4;         ///< largest change of a pressure between two solutions over the largest pressure change; what is left of the volume goes into the next step
   int max_iterations = 60;
+};
+/// A run that can be stopped and go on (STX-TN-20 section 10): its whole state at every output time. From there on it takes the same steps,
+/// to the last digit, whether it goes on or starts again from the bytes; later output times and schedules may then differ.
+struct Checkpoint {
+  std::string from;                                     ///< the bytes of an earlier run (empty: from the start)
+  std::function<void(double time, const std::string& bytes)> save;
+  std::function<void(Archive&)> with;                   ///< what the other side of an Exchange has to remember; may be empty
 };
 /// Heat that moves with the fluid and through the rock (section 9.3). The temperature before injection is steady; the
 /// change is solved, from the flow at the end of every time step. Pressure does not depend on temperature.
@@ -67,8 +75,10 @@ struct Input {
   bool at_corners = false;                         ///< conductances taken at the corners of the cells alone, as for two fluids: joins nodes along edges only
   const Heat* heat = nullptr;
   const Exchange* exchange = nullptr;              ///< two-way coupling; `storage` is then 1/M of equation 17
+  const Checkpoint* checkpoint = nullptr;
 };
 struct WellResult { std::vector<double> time, rate, bottom_hole; std::vector<bool> on_limit; double equivalent_radius = 0; };
+inline void keep(Archive& a, WellResult& w) { keep_all(a, w.time, w.rate, w.bottom_hole, w.on_limit, w.equivalent_radius); }
 struct Result {
   std::vector<double> pressure;                 ///< at the end, per node (Pa)
   std::vector<std::vector<double>> at_times;    ///< per output time
@@ -85,6 +95,9 @@ struct Result {
   std::string solver;                           ///< what the linear solver used
   bool converged = false;
 };
+inline void keep(Archive& a, Result& r) {
+  keep_all(a, r.pressure, r.at_times, r.warmer, r.coldest, r.warmest, r.wells, r.injected, r.stored, r.outflow, r.lowest, r.highest, r.steps, r.iterations, r.limited, r.restrained, r.exchanges, r.most_exchanges, r.solver, r.converged);
+}
 Result run(const Input& in);
 
 /// The pressure equation without time and wells: conductance with the rows and columns of fixed nodes taken out, storage
@@ -176,6 +189,7 @@ struct TwoPhaseInput {
   const Exchange* exchange = nullptr;           ///< two-way coupling, by the change of the pressure that the pores feel
   std::vector<double> opens;                    ///< per cell, 1/Pa: how the volume the rock opens at a node is divided between the rocks there (empty: by their pores)
   const Heat* heat = nullptr;
+  const Checkpoint* checkpoint = nullptr;
   const GasMix* mix = nullptr;                  ///< then `water`, `gas`, the densities and viscosities above are not used, and rates above 0 are kg/s of the well's gas
 };
 /// The state at one time. Saturations of a node hold in the rock there with the lowest entry pressure.
@@ -195,6 +209,11 @@ struct TwoPhaseState {
   struct Part { double injected = 0, free = 0, trapped = 0, dissolved = 0, outflow = 0, produced = 0; };  ///< kg
   std::array<Part, fluidprops::kGases> part{};  ///< per gas
 };
+inline void keep(Archive& a, TwoPhaseState::Part& p) { keep_all(a, p.injected, p.free, p.trapped, p.dissolved, p.outflow, p.produced); }
+inline void keep(Archive& a, TwoPhaseState& s) {
+  keep_all(a, s.time, s.water_pressure, s.gas_pressure, s.gas_saturation, s.change, s.warmer, s.cell_gas, s.cell_free, s.cell_trapped, s.injected, s.in_place, s.trapped, s.outflow, s.produced, s.through_fault,
+           s.dissolved, s.cell_dissolved, s.dissolved_share, s.composition, s.part);
+}
 struct TwoPhaseResult {
   std::vector<double> pressure, gas_saturation; ///< at the end: of the brine; per node
   double injected = 0, in_place = 0, produced = 0;  ///< m3 of CO2 at the density of the start; produced: wells and outflow
@@ -211,6 +230,10 @@ struct TwoPhaseResult {
   int exchanges = 0, most_exchanges = 0;        ///< solutions of the rock, in all and in one step
   bool converged = false;
 };
+inline void keep(Archive& a, TwoPhaseResult& r) {
+  keep_all(a, r.pressure, r.gas_saturation, r.injected, r.in_place, r.produced, r.at_times, r.step_ends, r.wells, r.backward, r.balance_gas, r.balance_water, r.balance_parts, r.beyond, r.compositions, r.coldest, r.warmest,
+           r.steps, r.repeated, r.newton_iterations, r.linear_iterations, r.exchanges, r.most_exchanges, r.converged);
+}
 TwoPhaseResult run_two_phase(const TwoPhaseInput& in);
 /// CO2 saturation of a rock at a capillary pressure (Pa).
 double gas_saturation(const Corey& curves, double capillary_pressure);

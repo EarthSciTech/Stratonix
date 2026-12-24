@@ -42,9 +42,9 @@ std::map<std::string, Command>& commands() {
                    "stratonix package <description.yaml> -o <new folder> [--config package.yaml] [--zip] "
                    "[--formats petrel,vtk,...] [--no-figures]", cli::cmd_package}},
       {"ensemble", {"Run the seeded ensemble of a description's uncertainty block (stage 3C)",
-                    "stratonix ensemble <description.yaml> -o <new folder> [--members N] [--seed S] [--threads N] [--no-figures]", cli::cmd_ensemble}},
+                    "stratonix ensemble <description.yaml> -o <new folder> [--members N] [--seed S] [--simulate] [--threads N] [--no-figures]", cli::cmd_ensemble}},
       {"simulate", {"Pressure from wells on a mesh with clean faults, movement and stress of the rock, and the margin to fault slip (simulate block)",
-                    "stratonix simulate <description.yaml> -o <new folder> [--threads N] [--no-figures]", cli::cmd_simulate}},
+                    "stratonix simulate <description.yaml> -o <new folder> [--restart <folder of an earlier run>] [--no-restart-files] [--threads N] [--no-figures]", cli::cmd_simulate}},
       {"fluid", {"Properties of CO2, methane, hydrogen, helium or a mixture, of brine, and of the gas dissolved in it",
                  "stratonix fluid --gas co2|methane=0.4,hydrogen=0.6 --pressure <MPa,...> --temperature <degC,...> [--salinity <mol NaCl/kg water>] [-o <table.csv>]", cli::cmd_fluid}},
       {"fold-frame", {"Fit a fold frame to bedding orientations and predict bedding normals (stage 4A)",
