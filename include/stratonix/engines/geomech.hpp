@@ -5,6 +5,7 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "stratonix/engines/fem.hpp"
@@ -56,14 +57,18 @@ struct FaultNodeResult {
   double opening = 0;                    ///< m
   FaultStatus status = FaultStatus::Stick;
 };
-/// Carried from one load step to the next.
-struct State { std::vector<double> displacement; std::vector<Vec3> slip; };
+struct System;
+/// Carried from one load step to the next. While `system` is kept, only the loads may change between the calls: the
+/// mesh, the stiffnesses and the supports stay as they were in the first one.
+struct State { std::vector<double> displacement; std::vector<Vec3> slip; std::shared_ptr<const System> system; };
 struct Result {
   std::vector<double> displacement;      ///< 3 per node (m)
   std::vector<fem::Stress6> stress;      ///< change of total stress, cell averages (tension positive, Pa)
+  std::vector<fem::Stress6> strain;      ///< cell averages, extension positive; the last three are engineering shear strains
   std::vector<double> reaction;          ///< 3 per node (N): force of the supports on the rock
   std::vector<FaultNodeResult> faults;
-  int newton_iterations = 0;
+  int newton_iterations = 0, linear_iterations = 0;
+  double residual = 0;                   ///< forces left without balance over the forces applied
   bool converged = false;
 };
 Result solve(const Input& in, State* state = nullptr);

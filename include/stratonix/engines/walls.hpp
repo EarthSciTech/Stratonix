@@ -11,7 +11,7 @@ namespace stratonix::fem {
 
 /// One integration point: shape values of the face on each wall. Four entries; -1 marks an unused one.
 struct WallPoint {
-  int fault = -1, face0 = -1;    ///< fault, face of wall 0
+  int fault = -1, face0 = -1, face1 = -1;  ///< fault, faces of wall 0 and wall 1
   double weight = 0;             ///< m2
   Vec3 normal;                   ///< from wall 0 to wall 1
   Vec3 position;                 ///< on wall 0

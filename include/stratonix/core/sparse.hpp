@@ -58,6 +58,7 @@ struct MultigridOptions {
   const CsrMatrix* ties = nullptr;
   int block = 1;                     ///< unknowns per node
   double strength = 0.08;            ///< neighbours count as coupled above this share of the diagonals (halved per level) or of the strongest tie
+  double shrink = 0.4;               ///< with several unknowns per node: where the next level would be larger than this share, groups are joined until it is below 0.3 of it
   int smoothing = 2;                 ///< degree of the Chebyshev polynomial before and after each correction
   std::size_t coarsest = 300;        ///< unknowns solved directly
 };

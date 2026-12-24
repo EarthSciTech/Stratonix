@@ -646,10 +646,28 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Finite elements shared by pressure and mechanics (STX-TN-19 sections 6.1 and 7). Inside the elements tension is positive; stress components xx, yy, zz, xy, xz, yz.
 - `inline Stress6 flip_sign(const Stress6& s) { return {-s[0], -s[1], -s[2], -s[3], -s[4], -s[5]}; }`  
   The one place where signs change: compression positive (files, reports, StressInput) to tension positive (elements), and back.
+- `struct CellPoint { double weight = 0; std::array<double, 8> n{}; std::array<Vec3, 8> g{}; };`  
+  One integration point of a cell: shape values and their gradients (1/m) by node.
+- `struct CellShape`  
+  A cell ready for integration. `mean` holds the gradients averaged over the cell: used for the change of volume (Hughes 1980, B-bar), they keep nearly incompressible rock from locking.
+- `Vec3 traction(const Stress6& s, const Vec3& n);`  
+  Traction of a stress on a plane with unit normal n.
 - `std::vector<double> internal_force(const VolumeMesh& m, const std::vector<Stress6>& cell_stress);`  
   Nodal forces (3 per node) that a stress per cell exerts: the integral of B^T sigma.
+- `using StressField = std::function<Stress6(std::size_t cell, const Vec3& x)>;`  
+  A stress known at every place: of the rock of one cell, at a point (tension positive, Pa).
+- `std::vector<double> internal_force(const VolumeMesh& m, const StressField& stress);`  
+  The same for a stress that varies inside the cells, at their integration points: exact for a linear change.
+- `std::vector<Stress6> cell_means(const VolumeMesh& m, const StressField& stress);`  
+  The mean of a field over every cell.
+- `struct OuterFace { std::array<int, 4> node{-1, -1, -1, -1}; int cell = 0; Vec3 normal; };`  
+  A face on the outside of the mesh: corners in order (the last is -1 for a triangle), its cell, and the normal outward.
+- `std::vector<double> surface_force(const VolumeMesh& m, const std::vector<OuterFace>& faces, const std::function<Vec3(const OuterFace&, const Vec3& x)>& traction);`  
+  Nodal forces of a traction (Pa) on faces.
 - `std::vector<double> wall_force(const VolumeMesh& m, const std::vector<Overlap>& ov, const Stress6& s);`  
   Nodal forces that a uniform stress exerts through the fault walls, on both sides.
+- `std::vector<double> wall_force(const VolumeMesh& m, const std::vector<Overlap>& ov, const StressField& stress);`  
+  Nodal forces that a field exerts through the fault walls: the mean of what it gives on the two sides.
 - `struct MohrCoulomb { double young = 0, poisson = 0, ucs = 0, friction_angle = 0, dilation_angle = 0, tensile = 0; };`  
   Mohr-Coulomb rock with a tensile cut-off and a separate dilation angle (equation 20).
 - `Stress6 mohr_coulomb_step(const MohrCoulomb& r, const Stress6& stress, const Stress6& strain_step);`  
@@ -717,8 +735,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   A fault at one point. Bonded faults keep their two walls together with the stiffnesses.
 - `std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;`  
   Extra traction through the walls, on the footwall by the hanging wall (tension positive, Pa); may be empty.
-- `struct State { std::vector<double> displacement; std::vector<Vec3> slip; };`  
-  Carried from one load step to the next.
+- `struct State { std::vector<double> displacement; std::vector<Vec3> slip; std::shared_ptr<const System> system; };`  
+  Carried from one load step to the next. While `system` is kept, only the loads may change between the calls: the mesh, the stiffnesses and the supports stay as they were in the first one.
 - `struct CoupledInput`  
   Two-way coupling (section 9.1): one implicit step of pressure and mechanics together.
 
@@ -930,6 +948,25 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Pressure changes, signed: at or above zero for injection, at or below zero for depletion. Infinite when the state is never reached.
 - `CriticalPressure critical_pressure(const double S[6], const double A[6], double pp, const Vec3& n, double friction, double cohesion, int direction = 1);`  
   Exact answer of equation 5 for total stress S + q A and pressure pp + q. `direction` +1 searches q >= 0 (injection), -1 searches q <= 0 (depletion).
+
+## include/stratonix/engines/stressstate.hpp
+
+- `(file)`  
+  The stress before a pressure change, in balance with weight and boundaries (STX-TN-19 section 7.1), the supports of a block of rock, and a mesh with its sides moved outward.
+- `std::vector<FixedDof> supports(const VolumeMesh& m, const std::vector<fem::OuterFace>& faces, bool base_vertical_only = false);`  
+  No movement across the upright sides; the base fixed, or held in the vertical only. A side that runs neither north-south nor east-west is held in both horizontal directions.
+- `std::vector<double> biot, cell_pressure;  ///< per cell; pressure before the change (Pa) std::vector<std::pair<int, double>> fit;  ///< cells the horizontal stresses are fitted in, with weights };`  
+  for gravity_and_strain only
+- `struct Start`  
+  The balanced stress of a cell at a point is the field there plus `change`, which is constant over the cell.
+- `Start balance(const StartInput& in, const std::vector<FixedDof>& fixed, State* state = nullptr);`  
+  Equation 13. The top carries the field's vertical stress there (the sea, or rock left out), the sides its shear traction. `state` keeps the equations for later calls of `solve` with the same rock and supports (not with salt).
+- `Start gravity_and_strain(const StartInput& in);`  
+  The other method: weight without sideways strain, plus a uniform sideways strain that fits the horizontal stresses of the field in the cells `fit`.
+- `VolumeMesh move_sides_outward(const VolumeMesh& m, const std::vector<fem::OuterFace>& faces, double factor, int rings = 3);`  
+  The mesh with the upright sides moved outward from the middle by `factor`, by rings of new cells behind the old ones; the old cells keep their numbers. Empty when a fault reaches a side.
+- `struct CellSpan { int cell = -1; double top = 0, base = 0; };`  
+  The cells along a line, from its start to its end, with the first and last elevation in each.
 
 ## include/stratonix/engines/structure.hpp
 
@@ -1354,8 +1391,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   What the description says about the file (simulate.mesh). Anything unlinked is refused.
 - `void write_msh(const VolumeMesh& m, const std::filesystem::path& p, const std::string& version = "2.2");`  
   Units are tagged from 1; the walls of fault f (from 0) are tagged 100 + 10 f and 101 + 10 f.
-- `struct MeshValues { std::string name; const std::vector<double>* v = nullptr; int decimals = 0; };`  
-  Values on a mesh, written with it: per node, and per cell or per wall face.
+- `struct MeshValues { std::string name; const std::vector<double>* v = nullptr; int decimals = 0; int components = 1; };`  
+  Values on a mesh, written with it: per node, and per cell or per wall face; `components` of them one after the other.
 - `void write_vtu_cells(const VolumeMesh& m, const std::filesystem::path& p, const std::vector<MeshValues>& at_nodes, const std::vector<MeshValues>& in_cells = {});`  
   The cells with their unit (`tag`) and the values given.
 - `void write_vtu_walls(const VolumeMesh& m, const std::filesystem::path& p, const std::vector<MeshValues>& on_faces);`  
@@ -1531,6 +1568,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   `stratonix simulate` (STX-TN-19): mesh, properties, schedule, coupling, restart and outputs.
 - `struct FaultPressure`  
   One fault at one output time with one kind of side; pressures and margins in Pa, NaN when not available.
+- `struct FaultStress`  
+  One fault at one output time (0: before injection) with the stresses calculated in the rock on its two sides (STX-TN-19 section 7): pressures in Pa, NaN when not available.
 - `SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});`  
   Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 
@@ -1839,5 +1878,5 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `stx_status stx_ensemble_run(const char* description_path, const char* out_dir, const char* options_json);`  
   Run the ensemble of a description's uncertainty block into out_dir (options_json: members, seed, threads, figures; NULL for the description's values).
 - `stx_status stx_simulate_run(const char* description_path, const char* out_dir, const char* options_json);`  
-  Run the simulate block of a description into out_dir: pressure from wells and the margin to fault slip (options_json: threads, figures; NULL for the defaults). STX_E_CHECK_FAILED when the model or the simulation does not pass its checks; the reports are written all the same. Since C API 1.3.
+  Run the simulate block of a description into out_dir: pressure from wells, with mechanics the movement and stress of the rock, and the margin to fault slip (options_json: threads, figures; NULL for the defaults). STX_E_CHECK_FAILED when the model or the simulation does not pass its checks; the reports are written all the same. Since C API 1.3.
 

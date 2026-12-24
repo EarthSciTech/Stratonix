@@ -743,9 +743,10 @@ namespace {
 std::string values(const std::vector<MeshValues>& f, size_t n) {
   std::string s;
   for (auto& a : f) {
-    if (a.v->size() != n) throw Error(ErrorCode::InvalidArgument, "mesh values '" + a.name + "' do not fit the mesh");
-    s += "<DataArray type=\"Float64\" Name=\"" + a.name + "\" format=\"ascii\">\n";
-    for (double v : *a.v) s += (std::isfinite(v) ? fmt_fixed(v, a.decimals) : std::string("-9999")) + "\n";
+    const size_t many = S(a.components);
+    if (a.v->size() != many * n) throw Error(ErrorCode::InvalidArgument, "mesh values '" + a.name + "' do not fit the mesh");
+    s += "<DataArray type=\"Float64\" Name=\"" + a.name + (many > 1 ? "\" NumberOfComponents=\"" + std::to_string(many) : std::string()) + "\" format=\"ascii\">\n";
+    for (size_t k = 0; k < a.v->size(); ++k) s += (std::isfinite((*a.v)[k]) ? fmt_fixed((*a.v)[k], a.decimals) : std::string("-9999")) + ((k + 1) % many ? " " : "\n");
     s += "</DataArray>\n";
   }
   return s;
@@ -786,8 +787,10 @@ std::string vtu_text(const VolumeMesh& m, bool cells, const std::vector<MeshValu
     std::vector<std::vector<double>> part(at_nodes.size());
     auto f = at_nodes;
     for (size_t k = 0; k < f.size(); ++k) {
-      if (f[k].v->size() != m.nodes.size()) throw Error(ErrorCode::InvalidArgument, "mesh values '" + f[k].name + "' do not fit the mesh");
-      for (int n : used) part[k].push_back((*f[k].v)[S(n)]);
+      const size_t many = S(f[k].components);
+      if (f[k].v->size() != many * m.nodes.size()) throw Error(ErrorCode::InvalidArgument, "mesh values '" + f[k].name + "' do not fit the mesh");
+      for (int n : used)
+        for (size_t q = 0; q < many; ++q) part[k].push_back((*f[k].v)[many * S(n) + q]);
       f[k].v = &part[k];
     }
     s += "<PointData>\n" + values(f, used.size()) + "</PointData>\n";

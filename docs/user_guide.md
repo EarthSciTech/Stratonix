@@ -1100,8 +1100,9 @@ starts the rock column at its first 10-ft sample below the air gap).
 
 `stratonix simulate model.yaml -o out/sim1` takes the description's `simulate` block (STX-TN-19) and
 calculates how pressure spreads from wells through a mesh with clean faults, and how much of the
-pressure change to fault slip is left. `stratonix build` only checks the block. Example:
-`injection_near_fault`. Mechanics (`mechanics.coupling`) is not built yet.
+pressure change to fault slip is left. With `mechanics: {coupling: one_way}` it also calculates the
+movement of the rock and the change of its stress. `stratonix build` only checks the block. Example:
+`injection_near_fault` (about one minute). Faults that slide and two-way coupling are not built yet.
 
 - **Mesh** (`simulate.mesh`). `source: generate` makes it from the model: give the cell size at faults,
   at wells and far away, the thickest layer (`layers.default`, and thinner ones by unit), and the rock
@@ -1122,6 +1123,18 @@ pressure change to fault slip is left. `stratonix build` only checks the block. 
 - **Faults.** Give `permeability` and `thickness` of the fault rock per fault, or a `fault_rock` block with
   clay fractions and a thickness ratio (Manzocchi et al. 1999). `permeability_along` adds flow along the fault.
 - **Sides.** Every run is made twice, with the outer sides held at the initial pressure (open) and closed.
+- **Mechanics** (`mechanics: {coupling: one_way}`). Every unit then needs `young`, `poisson`, `biot` and
+  `density`. The pressure change is the load. No rock moves across the outer sides, the base is fixed,
+  the top is free, and faults are bonded: their walls are held together by springs, 1000 GPa/m unless
+  `normal_stiffness` and `shear_stiffness` are given.
+- **Stress before injection** (`initial_stress`). `method: balance` starts from the `stress` block (also
+  `from_mem`) and removes, elastically, what is not in balance with the weight of the rock, the folds and
+  the faults. `method: gravity_and_strain` takes the weight of the rock and one sideways strain for the
+  whole block, fitted to the stress block along the wells; it is meant for comparison. The top of the mesh
+  carries the stress block's vertical stress there (the sea). Salt (the `salt` block) starts with equal
+  stresses in all directions. C52 compares the result with the stress block along every well, or along the
+  well of the earth model. A failure usually means that `density` and the vertical stress disagree, or that
+  the stress differs strongly between neighbouring units. It is reported, never corrected.
 
 **Results.** `simulate_report.txt` holds the inputs used, the pressures, the margins and the checks.
 `simulate/` holds `wells.csv`, `faults.csv`, `fault_points.csv` (points at a fixed spacing on every
@@ -1129,12 +1142,24 @@ fault, the same for every mesh), and the cells and fault walls at every output t
 (`.pvd`). `figures/` holds curves per well and per fault. Pressures are changes against the state before
 injection.
 
+With mechanics there are also `initial_stress.csv` (along the wells: given and balanced stress),
+`fault_stress.csv` (smallest margin per fault and time from the calculated stress), `fault_points_stress.csv`
+(normal and shear stress and margin on both walls at the points of `fault_points.csv`) and
+`cells_before.vtu`; the cells carry displacement, total stress and change of strain (compression
+positive). The report repeats the last output time with the sides at twice the distance: the margins should
+hardly change. If they do, increase `burden.sides`.
+
 **Margins.** The margin is what is left of the smallest pressure change to slip or opening. It is given
 twice: with total horizontal stress following the pressure as in a wide, flat reservoir without
 sideways strain, and with total stress held. The first is not valid at the edges of a reservoir or
 where a fault offsets it. Neither is always the cautious one. With `fluid.contact_depth`, the
 pressure of a CO2 column above that depth is added in the units of the completions; this is an
 assumption and is given in a column of its own.
+
+With mechanics, prefer the margin from the calculated stress. It is taken on every wall face with the
+stress of the rock behind it. The pressure in the fault is the mean of its two walls, or the higher one with
+`pressure: higher`; the margin with the higher one is always given too. Where a fault cuts a reservoir,
+stress peaks at the corners and grows with finer cells. Compare meshes at the fixed points.
 
 **Cell size.** Pressure moves only metres into caprock in years. Cells at the fault that are much
 thicker than that smear it, so compare a run with smaller cells before using margins in caprock.
@@ -1149,7 +1174,7 @@ thicker than that smear it, so compare a run with smaller cells before using mar
 | `stratonix export model.yaml -o out/e1 --formats petrel,vtk` | exports only |
 | `stratonix package model.yaml -o out/delivery --config package.yaml --zip` | delivery package (section 6) |
 | `stratonix state model.yaml --age 45 -o out/45Ma` | the model at an event of its timeline, with its package (2026.2) |
-| `stratonix simulate model.yaml -o out/sim1 [--threads N] [--no-figures]` | pressure from wells on a mesh with clean faults, and the margin to fault slip (2.28) |
+| `stratonix simulate model.yaml -o out/sim1 [--threads N] [--no-figures]` | pressure from wells on a mesh with clean faults, movement and stress of the rock, and the margin to fault slip (2.28) |
 | `stratonix ensemble model.yaml -o out/ens [--members N] [--seed S]` | the seeded ensemble of the description's uncertainty block (2026.3) |
 | `stratonix verify out/run1/manifest.json` | checks every file against its SHA-256 |
 | `stratonix plugins` | lists structure builders, kinematics, hanging-wall fields, exporters, importers, checks |
@@ -1212,7 +1237,9 @@ exports and figures.
 | C49 volume balance | `simulate` only: injected volume differs from stored plus outflow by more than 1e-6 |
 | C50 no pressure below the initial value | `simulate` only, without production: a pressure falls below its initial value |
 | C51 open against closed sides | `simulate` only: reports the largest difference at each fault |
-| C55 every step converged | `simulate` only: a time step did not converge; it is not written |
+| C52 initial stress | `simulate` with mechanics: the stress before injection is not in balance, or differs from the stress block along a well by more than `checks.tolerances.initial_stress` (0.5 MPa) |
+| C53 no pressure change, no movement | `simulate` with mechanics: the rock moves or a fault slips without a pressure change |
+| C55 every step converged | `simulate` only: a time step of the pressure did not converge (it is not written), or the mechanics did not |
 
 Targets are reported, never used to tune the model.
 

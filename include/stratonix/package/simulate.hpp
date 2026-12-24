@@ -24,11 +24,23 @@ struct FaultPressure {
   double margin_buoyancy = kNaN;                 ///< the smaller of the two with the CO2 column of equation 12 added (assumed)
   Vec3 where;                                    ///< place of the smallest margin
 };
+/// One fault at one output time (0: before injection) with the stresses calculated in the rock on its two sides
+/// (STX-TN-19 section 7): pressures in Pa, NaN when not available.
+struct FaultStress {
+  std::string sides, fault;
+  double time = 0;                               ///< s
+  double margin = kNaN;                          ///< smallest pressure change left to slip or opening, total stress held; below zero: exceeded
+  double margin_higher = kNaN;                   ///< the same with the higher of the two walls' pressures instead of their mean
+  double normal = kNaN, shear = kNaN;            ///< effective normal stress and shear stress at the smallest margin
+  double tendency = kNaN;                        ///< largest shear over effective normal stress anywhere on the fault
+  Vec3 where;
+};
 struct SimulateResult {
   bool converged = false;
   std::string report;                            ///< simulate_report.txt
-  CheckReport checks;                            ///< C46 to C51 and C55
+  CheckReport checks;                            ///< C46 to C53 and C55
   std::vector<FaultPressure> faults;
+  std::vector<FaultStress> stresses;             ///< with mechanics only
 };
 /// Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});

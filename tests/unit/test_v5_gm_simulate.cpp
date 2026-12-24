@@ -1,4 +1,5 @@
-// Geomechanics: the linear solvers and `stratonix simulate` (STX-TN-19 sections 6, 11, 12 and 14; part GM-5).
+// Geomechanics: the linear solvers and `stratonix simulate` (STX-TN-19 sections 6, 7, 11, 12 and 14;
+// parts GM-5 and GM-6).
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -11,6 +12,7 @@
 #include "stratonix/core/sparse.hpp"
 #include "stratonix/core/util.hpp"
 #include "stratonix/engines/stability.hpp"
+#include "stratonix/engines/stressstate.hpp"
 #include "stratonix/engines/walls.hpp"
 #include "stratonix/io/volume_mesh.hpp"
 #include "stratonix/package/simulate.hpp"
@@ -21,12 +23,14 @@ using namespace gmfx;
 namespace fs = std::filesystem;
 
 namespace {
-std::string example_text() { return read_file(stxtest::source_dir() + "/examples/injection_near_fault.yaml"); }
+std::string mechanics_text() { return read_file(stxtest::source_dir() + "/examples/injection_near_fault.yaml"); }
 std::string swap(std::string s, const std::string& a, const std::string& b) {
   const auto i = s.find(a);
   if (i == std::string::npos) throw std::runtime_error("the example no longer holds: " + a);
   return s.replace(i, a.size(), b);
 }
+/// The example with pressure alone.
+std::string example_text() { return swap(swap(mechanics_text(), "  initial_stress: {method: balance, from: stress}\n", ""), "  mechanics: {coupling: one_way}\n", ""); }
 /// A coarser mesh, so that the test is quick.
 std::string coarse(std::string s) {
   s = swap(s, "fault: \"150 m", "fault: \"300 m");
@@ -332,5 +336,279 @@ TEST_CASE("S5 simulate: what is missing or cannot be done is refused, with the r
   fs::create_directories(out);
   write_file(out / "x.txt", "x");
   CHECK(refusal([&] { simulate(text, out); }).find("not empty") != std::string::npos);
+}
+// ------------------------------------------------------------------ the stress before injection (GM-6, section 7.1)
+namespace {
+/// Two blocks with a fault between them at x = 0 whose faces do not match; `moved`: the nodes inside are moved about.
+VolumeMesh two_blocks(bool moved = true, int finer = 1) {
+  VolumeMesh m;
+  m.unit_names = {"Rock"};
+  m.fault_names = {"F1"};
+  add_box(m, linspace(-300, 0, 3 * finer + 1), linspace(0, 400, 4 * finer + 1), linspace(-1200, 0, 6 * finer + 1));
+  const std::size_t second = m.cells();
+  add_box(m, linspace(0, 300, 3 * finer + 1), linspace(0, 400, 5 * finer + 1), linspace(-1200, 0, 9 * finer + 1));
+  for (auto& p : m.nodes)
+    if (moved && p.x > -299 && p.x < 299 && std::fabs(p.x) > 1 && p.y > 1 && p.y < 399 && p.z > -1199 && p.z < -1) {
+      const Vec3 q = p;
+      p.x += 12 * std::sin(0.031 * q.y + 0.02 * q.z);
+      p.y += 10 * std::sin(0.027 * q.z + 0.03 * q.x);
+      p.z += 15 * std::sin(0.023 * q.x + 0.04 * q.y);
+    }
+  static const int hex[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const int* n = &m.cell_nodes[m.start[c]];
+    for (auto& f : hex) {
+      bool on = true;
+      for (int q : f) on = on && std::fabs(m.nodes[static_cast<std::size_t>(n[q])].x) < 1e-9;
+      if (on) m.walls.push_back({0, c >= second ? 1 : 0, {n[f[0]], n[f[1]], n[f[2]], n[f[3]]}, static_cast<int>(c)});
+    }
+  }
+  return m;
+}
+/// Total stress (tension positive) that grows evenly with depth, with shear in plan.
+fem::Stress6 even_field(const Vec3& p) {
+  const double d = -p.z;
+  return {-17e3 * d, -19e3 * d, -23e3 * d, 1.5e3 * d, 0, 0};
+}
+geomech::StartInput start_of(const VolumeMesh& m, const std::vector<Overlap>* ov, double density) {
+  geomech::StartInput in;
+  in.mesh = &m;
+  in.overlaps = ov;
+  in.rock.assign(m.cells(), {E, NU});
+  in.density.assign(m.cells(), density);
+  in.gravity = 10;
+  in.field = [](std::size_t, const Vec3& p) { return even_field(p); };
+  in.fault = [](int, const Vec3&) {
+    geomech::FaultPoint f;
+    f.normal_stiffness = f.shear_stiffness = 1e12;
+    return f;
+  };
+  return in;
+}
+double largest(const std::vector<fem::Stress6>& s) {
+  double r = 0;
+  for (auto& c : s)
+    for (double v : c) r = std::max(r, std::fabs(v));
+  return r;
+}
+}  // namespace
+TEST_CASE("I1 a stress that grows evenly with depth is in balance on distorted cells and across walls that do not match") {
+  const auto m = two_blocks();
+  const auto ov = plane_overlaps(m);
+  const auto r = geomech::balance(start_of(m, &ov, 2300), geomech::supports(m, fem::outer_faces(m)));
+  std::printf("  before: %.2g of the largest weight; largest change of stress %.2g Pa of 28 MPa\n", r.before, largest(r.change));
+  CHECK(r.converged);
+  CHECK(r.before <= 1e-10);
+  CHECK(largest(r.change) <= 1);
+  // under the sea the top carries its weight: what the field gives there
+  auto in = start_of(m, &ov, 2300);
+  in.field = [](std::size_t, const Vec3& p) {
+    auto s = even_field(p);
+    for (std::size_t k = 0; k < 3; ++k) s[k] -= 5e6;
+    return s;
+  };
+  const auto sea = geomech::balance(in, geomech::supports(m, fem::outer_faces(m)));
+  CHECK(sea.converged);
+  CHECK(sea.before <= 1e-10);
+  CHECK(largest(sea.change) <= 1);
+}
+/// One block without a fault.
+VolumeMesh one_block() {
+  VolumeMesh m;
+  add_box(m, linspace(-300, 300, 5), linspace(0, 400, 5), linspace(-1200, 0, 9));
+  return m;
+}
+TEST_CASE("I2 rock heavier than the stress says: the balance adds its weight, and the sideways stress of a wide layer") {
+  auto worst = [](const VolumeMesh& m) {
+    const auto ov = m.walls.empty() ? std::vector<Overlap>() : plane_overlaps(m);
+    const auto r = geomech::balance(start_of(m, &ov, 2500), geomech::supports(m, fem::outer_faces(m)));
+    CHECK(r.converged);
+    CHECK(r.before > 0.01);
+    double w = 0;
+    for (std::size_t c = 0; c < m.cells(); ++c) {
+      const double extra = -200 * 10 * -centre(m, c).z;  // tension positive
+      w = std::max({w, std::fabs(r.change[c][2] - extra), std::fabs(r.change[c][0] - NU / (1 - NU) * extra), std::fabs(r.change[c][1] - NU / (1 - NU) * extra)});
+    }
+    return w / 1e6;
+  };
+  // each cell has one stress: where cells of different height face each other across a fault, that is only nearly in
+  // balance, and better on finer cells
+  const double block = worst(one_block()), coarse = worst(two_blocks(false, 1)), fine = worst(two_blocks(false, 2));
+  std::printf("  largest difference from the known change, of 2.4 MPa: one block %.2g MPa; walls that do not match %.3f MPa, with cells of half the size %.3f MPa\n", block, coarse, fine);
+  CHECK(block <= 1e-6);
+  CHECK(fine <= 0.6 * coarse);
+}
+TEST_CASE("I3 weight and a uniform sideways strain: found again from a stress made with them") {
+  const auto m = one_block();
+  auto in = start_of(m, nullptr, 2300);
+  const double pp = 10e3, ex = -2e-4, ey = -5e-4, gxy = 1.2e-4, c = E / (1 - NU * NU);
+  in.field = [=](std::size_t, const Vec3& p) {
+    const double d = -p.z, up = NU / (1 - NU) * (-23e3 * d + ALPHA * pp * d) - ALPHA * pp * d;
+    return fem::Stress6{up + c * (ex + NU * ey), up + c * (ey + NU * ex), -23e3 * d, shear_modulus() * gxy, 0, 0};
+  };
+  in.biot.assign(m.cells(), ALPHA);
+  for (std::size_t k = 0; k < m.cells(); ++k) in.cell_pressure.push_back(-pp * centre(m, k).z);
+  for (int k = 0; k < static_cast<int>(m.cells()); k += 7) in.fit.push_back({k, 1.0});
+  const auto r = geomech::gravity_and_strain(in);
+  std::printf("  strain %.6g %.6g %.6g; largest difference of stress %.3g MPa\n", r.strain[0], r.strain[1], r.strain[2], largest(r.change) / 1e6);
+  CHECK(r.converged);
+  CHECK_NEAR(r.strain[0], ex, 1e-9);
+  CHECK_NEAR(r.strain[1], ey, 1e-9);
+  CHECK_NEAR(r.strain[2], gxy, 1e-9);
+  CHECK(largest(r.change) <= 1e3);
+}
+TEST_CASE("I4 salt carries equal stresses after both methods") {
+  VolumeMesh m;
+  m.unit_names = {"Rock"};
+  add_box(m, linspace(0, 900, 10), linspace(0, 900, 10), linspace(-1200, 0, 13));
+  auto in = start_of(m, nullptr, 2300);
+  in.equal_stress.assign(m.cells(), 0);
+  std::vector<std::size_t> salt;
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const Vec3 p = centre(m, c);
+    if (std::hypot(p.x - 450, p.y - 450) < 260 && p.z < -500) { in.equal_stress[c] = 1; salt.push_back(c); }
+    else if (p.x < 150 && p.y < 150) in.fit.push_back({static_cast<int>(c), 1.0});
+  }
+  in.field = [&](std::size_t c, const Vec3& p) {
+    auto s = even_field(p);
+    if (in.equal_stress[c]) s = {s[2], s[2], s[2], 0, 0, 0};
+    return s;
+  };
+  in.biot.assign(m.cells(), ALPHA);
+  for (std::size_t k = 0; k < m.cells(); ++k) in.cell_pressure.push_back(-10e3 * centre(m, k).z);
+  const auto mean = fem::cell_means(m, in.field);
+  for (bool balance : {true, false}) {
+    const auto r = balance ? geomech::balance(in, geomech::supports(m, fem::outer_faces(m))) : geomech::gravity_and_strain(in);
+    double worst = 0;
+    for (std::size_t c : salt) {
+      const double sx = mean[c][0] + r.change[c][0], sy = mean[c][1] + r.change[c][1], sz = mean[c][2] + r.change[c][2];
+      worst = std::max({worst, std::fabs(sx - sz), std::fabs(sy - sz), std::fabs(r.change[c][3]), std::fabs(r.change[c][4]), std::fabs(r.change[c][5])});
+    }
+    std::printf("  %s: largest difference between the stresses in the salt %.2f MPa, of 12 to 28 MPa\n", balance ? "balance" : "gravity and strain", worst / 1e6);
+    CHECK(r.converged);
+    CHECK(worst <= 0.8e6);
+  }
+}
+TEST_CASE("I5 sides moved outward keep the old cells; not where a fault reaches them. Cells along a line") {
+  VolumeMesh m;
+  m.unit_names = {"Rock", "Below"};
+  add_box(m, linspace(0, 300, 4), linspace(100, 500, 5), linspace(-200, 0, 5), Shape::Prisms);
+  for (std::size_t c = 0; c < m.cells(); ++c) m.cell_unit[c] = centre(m, c).z < -100;
+  const auto w = geomech::move_sides_outward(m, fem::outer_faces(m), 2.0);
+  const auto q = volume_mesh_quality(w);
+  CHECK_NEAR(q.volume, 4 * volume_mesh_quality(m).volume, 1);
+  CHECK(q.min_volume > 0);
+  CHECK(q.shared_by_more == 0);
+  CHECK(std::equal(m.cell_nodes.begin(), m.cell_nodes.end(), w.cell_nodes.begin()));
+  double below = 0;
+  for (std::size_t c = 0; c < w.cells(); ++c)
+    if (w.cell_unit[c] == 1) below += cell_volume(w, c);
+  CHECK_NEAR(below, 0.5 * q.volume, 1);
+  for (auto& f : fem::outer_faces(w))
+    if (std::fabs(f.normal.z) < 0.1)
+      for (int n : f.node)
+        if (n >= 0) {
+          const Vec3& p = w.nodes[static_cast<std::size_t>(n)];
+          CHECK(std::max(std::fabs(p.x - 150) / 300, std::fabs(p.y - 300) / 400) > 1 - 1e-9);
+        }
+  const auto walls = two_blocks();
+  CHECK(geomech::move_sides_outward(walls, fem::outer_faces(walls), 2.0).cells() == 0);
+  const auto along = geomech::cells_along(m, {{130, 230, 0}, {170, 330, -200}}, 1.0);
+  CHECK(along.size() >= 4);
+  double at = 0;
+  for (auto& s : along) {
+    CHECK(s.top <= at);
+    CHECK(s.base <= s.top);
+    at = s.base;
+    const Vec3 p = centre(m, static_cast<std::size_t>(s.cell));
+    CHECK(std::fabs(p.z - 0.5 * (s.top + s.base)) <= 25);
+  }
+  CHECK_NEAR(along.back().base, -200, 1.1);
+}
+
+// ------------------------------------------------------------------ simulate with mechanics (GM-6, section 7.2)
+TEST_CASE("S6 simulate with mechanics: checks C52 and C53, files, margins from the calculated stress, and the same bytes for any number of threads") {
+  const auto text = coarse(mechanics_text());
+  const auto a = fresh("mechanics_one"), b = fresh("mechanics_two");
+  const auto r = simulate(text, a, 1);
+  std::cout << r.report;
+  CHECK(r.converged);
+  CHECK(r.checks.passed());
+  std::map<std::string, int> n;
+  for (auto& c : r.checks.results) ++n[c.id];
+  CHECK(n["C52"] == 3);  // the balance, and two wells
+  CHECK(n["C53"] == 1);
+  CHECK(n["C55"] == 2 + 2 * 4);
+  simulate(text, b, 3);
+  int files = 0;
+  for (auto& e : fs::recursive_directory_iterator(a)) {
+    if (!e.is_regular_file() || e.path().filename() == "manifest.json") continue;
+    ++files;
+    CHECK(read_file(e.path()) == read_file(b / fs::relative(e.path(), a)));
+  }
+  CHECK(files == 3 + 3 + 2 * 2 + 2 * 2 * 4 + 4);  // as without mechanics; start: stress along wells and cells; faults: stress, and at fixed points
+  // before injection: the margin of the stress block at its place, but for what the balance changed (at most 0.5 MPa)
+  CHECK(r.stresses.size() == 1 + 2 * 4);
+  const auto& start = r.stresses.front();
+  CHECK(start.sides == "before");
+  const double d = -start.where.z, sv = 22.5e3 * d, sH = 0.85 * sv, sh = 0.72 * sv, pp = 10e3 * d, az = 20 * kPiGm / 180, s = std::sin(az), c = std::cos(az);
+  const double S[6] = {sH * s * s + sh * c * c, sH * c * c + sh * s * s, sv, (sH - sh) * s * c, 0, 0}, A[6] = {0, 0, 0, 0, 0, 0};
+  const auto q = stability::critical_pressure(S, A, pp, stability::plane_normal(0, 60 * kPiGm / 180), 0.6, 0);
+  std::printf("  margin before injection: %.3f MPa, with the stress block as given %.3f MPa\n", start.margin / 1e6, q.value() / 1e6);
+  CHECK_NEAR(start.margin, q.value(), 0.5e6);
+  for (auto& f : r.stresses) {
+    CHECK(f.margin_higher <= f.margin + 1e-6);
+    CHECK(f.margin <= start.margin + 0.05e6);  // injection beside the fault brings it closer to slip
+    // the pressure alone can take no more than its highest value; the stress it adds gives some back
+    for (auto& p : r.faults)
+      if (p.sides == f.sides && p.time == f.time) CHECK(f.margin >= start.margin - 1.5 * std::max(p.highest[0], p.highest[1]) - 0.05e6);
+  }
+  // the ground rises while the pressure is up, more with closed sides
+  const auto up = [&](const char* side, int k) {
+    const std::string v = read_file(a / "simulate" / ("cells_" + std::string(side) + "_" + std::to_string(k) + ".vtu"));
+    CHECK(v.find("Name=\"total_stress_Pa\" NumberOfComponents=\"6\"") != std::string::npos);
+    const auto at = v.find('\n', v.find("Name=\"displacement_m\" NumberOfComponents=\"3\"")) + 1;
+    std::istringstream in(v.substr(at, v.find("</DataArray>", at) - at));
+    double most = 0;
+    for (double x, y, z; in >> x >> y >> z;) most = std::max(most, z);
+    return most;
+  };
+  const double open = up("open", 3), closed = up("closed", 3);
+  CHECK(open > 1e-3);
+  CHECK(closed > 2 * open);
+}
+TEST_CASE("S7 simulate: rock heavier than the stress block says is reported against the wells, with the place, and not hidden") {
+  auto text = coarse(mechanics_text());
+  for (auto i = text.find("2300 kg/m3"); i != std::string::npos; i = text.find("2300 kg/m3", i + 1)) text.replace(i, 10, "2600 kg/m3");
+  text = swap(text, "times: \"[0.1, 1, 5, 10] yr", "times: \"[1] yr");
+  auto r = simulate(text, fresh("heavy"));
+  CHECK(!r.checks.passed());
+  int failed = 0;
+  for (auto& c : r.checks.results) {
+    if (c.passed) continue;
+    ++failed;
+    CHECK(c.id == "C52");
+    CHECK(c.detail.find("vertical stress in Underburden from depth") != std::string::npos);
+    CHECK_NEAR(c.value, (2600 * 9.80665 - 22.5e3) * 1.9e3 / 1e6, 1.0);
+  }
+  CHECK(failed == 2);
+  // a tolerance of one's own is used
+  r = simulate(text + "checks: {tolerances: {initial_stress: \"20 MPa | user_instruction | test\"}}\n", fresh("heavy_allowed"));
+  CHECK(r.checks.passed());
+}
+TEST_CASE("S8 simulate: the other start, weight and sideways strain; what mechanics cannot do yet is refused") {
+  auto text = swap(coarse(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[1] yr");
+  const auto r = simulate(swap(text, "method: balance", "method: gravity_and_strain"), fresh("strain"));
+  CHECK(r.converged);
+  CHECK(r.report.find("weight without sideways strain plus a uniform sideways strain") != std::string::npos);
+  int n = 0;
+  for (auto& c : r.checks.results)
+    if (c.id == "C52" && c.subject == "mesh") { ++n; CHECK(c.passed); }
+  CHECK(n == 1);
+  CHECK(refusal([&] { simulate(swap(text, "coupling: one_way", "coupling: two_way"), fresh("two_way")); }).find("part GM-8") != std::string::npos);
+  CHECK(refusal([&] {
+          simulate(swap(text, "{fault: F1, model: bonded,", "{fault: F1, model: friction, friction: \"0.6 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\", normal_stiffness: \"20 GPa/m | assumed | t\", shear_stiffness: \"8 GPa/m | assumed | t\","),
+                   fresh("friction"));
+        }).find("part GM-7") != std::string::npos);
 }
 STX_TEST_MAIN()

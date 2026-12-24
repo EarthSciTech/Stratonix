@@ -44,6 +44,11 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   with total stress held. Checks C46 to C51 and C55, tables, ParaView files, curves; C API 1.3
   (`stx_simulate_run`) and Python `simulate`; example `injection_near_fault`. The linear solver is
   Stratonix's own multigrid; results have the same bytes for any number of threads.
+- Movement and stress of the rock (part GM-6): with `mechanics: {coupling: one_way}`, `stratonix simulate`
+  brings the stress block's stress into balance with the weight of the rock, or fits weight and a sideways
+  strain to it, and calculates displacement, strain and stress from the pressure change, with bonded faults.
+  Fault stability uses the stress of the rock on both walls. Checks C52 and C53, tables along wells and on
+  faults, ParaView files. The last output time is repeated with the sides at twice the distance.
 
 ### Changed
 

@@ -47,6 +47,7 @@ WallPoint wall_point_at(const VolumeMesh& m, const Overlap& o, const std::array<
   WallPoint p;
   p.fault = o.fault;
   p.face0 = o.face0;
+  p.face1 = o.face1;
   p.normal = o.normal;
   shape(m.walls[static_cast<std::size_t>(o.face0)], o.corners0, at, p.node0, p.n0);
   shape(m.walls[static_cast<std::size_t>(o.face1)], o.corners1, at, p.node1, p.n1);

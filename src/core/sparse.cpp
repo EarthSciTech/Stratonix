@@ -192,8 +192,27 @@ class Multigrid final : public Preconditioner {
       Level& f = levels_.back();
       prepare(f);
       ties.measure(f.A, block, theta);
-      const auto group = aggregate(ties);
-      const size_t groups = group.empty() ? 0 : static_cast<size_t>(*std::max_element(group.begin(), group.end()) + 1);
+      auto group = aggregate(ties);
+      size_t groups = group.empty() ? 0 : static_cast<size_t>(*std::max_element(group.begin(), group.end()) + 1);
+      // thin columns of cells make small groups: with several unknowns per node the next level would hardly be smaller,
+      // and very full. Such groups are joined.
+      bool joined = false;
+      const double share = static_cast<double>(count) / static_cast<double>(f.A.rows);
+      while (count > 1 && share * static_cast<double>(groups) > (joined ? 0.3 : 1.0) * o.shrink) {
+        joined = true;
+        Ties t;
+        t.N = between(ties.N, group, groups);
+        t.given = true;
+        t.measure(f.A, 1, ties.given ? theta : theta * theta);
+        auto larger = aggregate(t);
+        int next = *std::max_element(larger.begin(), larger.end()) + 1;
+        for (int& g : larger)
+          if (g < 0) g = next++;  // on its own
+        if (static_cast<size_t>(next) == groups) break;
+        for (int& g : group)
+          if (g >= 0) g = larger[static_cast<size_t>(g)];
+        groups = static_cast<size_t>(next);
+      }
       if (groups == 0 || groups * count >= f.A.rows * 9 / 10) break;
       std::vector<double> coarse;
       const CsrMatrix T = tentative(group, groups, block, count, modes, coarse);

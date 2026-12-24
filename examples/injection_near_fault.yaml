@@ -1,5 +1,5 @@
-# Injection of CO2 beside a normal fault: pressure on the fault with open and closed sides, and what is
-# left to slip. Invented numbers. Run with: stratonix simulate examples/injection_near_fault.yaml -o <folder>
+# Injection of CO2 beside a normal fault: pressure on the fault with open and closed sides, the movement and
+# the stress it causes, and what is left to slip. Invented numbers. Run with: stratonix simulate examples/injection_near_fault.yaml -o <folder>
 stratonix_schema: 1
 model: {name: example_injection_near_fault, version: "1.0.0", status: DESIGN,
         title: "Injection into a reservoir beside a normal fault"}
@@ -14,7 +14,7 @@ wells:
     role: control
     head: "[1000, 2000] m | user_instruction | synthetic example"
     tops:
-      Base_Reservoiraprock: "900 m | user_instruction | synthetic example"
+      Top_Caprock: "900 m | user_instruction | synthetic example"
       Top_Reservoir: "1050 m | user_instruction | synthetic example"
       Base_Reservoir: "1250 m | user_instruction | synthetic example"
   - name: I1
@@ -25,9 +25,9 @@ stratigraphy:
   above_top_name: Overburden
   below_base_name: Underburden
   reference: {well: W1}
-  horizons: [{name: Base_Reservoiraprock, intended_offset: true}, {name: Top_Reservoir}, {name: Base_Reservoir, intended_offset: true}]   # the fault cuts top and base on purpose
+  horizons: [{name: Top_Caprock, intended_offset: true}, {name: Top_Reservoir}, {name: Base_Reservoir, intended_offset: true}]   # the fault cuts top and base on purpose
   units:
-    - {name: Caprock, top: Base_Reservoiraprock, base: Top_Reservoir}
+    - {name: Caprock, top: Top_Caprock, base: Top_Reservoir}
     - {name: Reservoir, top: Top_Reservoir, base: Base_Reservoir}
 structure:
   regional: {type: planar, dip: "2 deg | user_instruction | synthetic example", dip_azimuth: "90 deg | user_instruction | synthetic example"}
@@ -41,7 +41,7 @@ faults:
       strike: "0 deg | user_instruction | synthetic example"
       dip: "60 deg | user_instruction | synthetic example"
     extent:
-      upper_tip: {rule: horizon, horizon: Base_Reservoiraprock, offset: "-50 m | user_instruction | synthetic example: tip 50 m above Base_Reservoiraprock"}
+      upper_tip: {rule: horizon, horizon: Top_Caprock, offset: "-50 m | user_instruction | synthetic example: tip 50 m above Top_Caprock"}
       lower_tip: {rule: horizon, horizon: Base_Reservoir, offset: "100 m | user_instruction | synthetic example: tip 100 m below Base_Reservoir"}
       length: "3000 m | user_instruction | synthetic example"
       tip_line_shape: elliptical
@@ -78,6 +78,8 @@ simulate:
        young: "10 GPa | assumed | synthetic example", poisson: "0.25 ratio | assumed | synthetic example", biot: "0.9 ratio | assumed | synthetic example", density: "2300 kg/m3 | assumed | synthetic example"}
     - {unit: Underburden, permeability: "0.01 mD | assumed | synthetic example", vertical_permeability: "0.001 mD | assumed | synthetic example", porosity: "0.1 fraction | assumed | synthetic example",
        young: "15 GPa | assumed | synthetic example", poisson: "0.25 ratio | assumed | synthetic example", biot: "0.9 ratio | assumed | synthetic example", density: "2300 kg/m3 | assumed | synthetic example"}
+  initial_stress: {method: balance, from: stress}
+  mechanics: {coupling: one_way}
   sides: [open, closed]
   wells:
     - well: I1

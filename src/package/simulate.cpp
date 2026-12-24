@@ -1,5 +1,6 @@
 // `stratonix simulate` (STX-TN-19): mesh, rock properties, wells, pressure with open and closed sides, and the
-// margins to fault slip along the simple stress path of section 6.5.
+// margins to fault slip along the simple stress path of section 6.5. With mechanics (section 7): the stress before
+// injection in balance, its change by the pressure, and the margins from the calculated stress.
 #include "stratonix/package/simulate.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include "stratonix/core/util.hpp"
 #include "stratonix/engines/flow.hpp"
 #include "stratonix/engines/stability.hpp"
+#include "stratonix/engines/stressstate.hpp"
 #include "stratonix/engines/walls.hpp"
 #include "stratonix/engines/wells.hpp"
 #include "stratonix/figures/figures.hpp"
@@ -72,6 +74,15 @@ class Run {
   SimulateResult r_;
   struct Case { std::string name; flow::Result flow; std::vector<std::vector<double>> face; };  // face: pressure rise per wall face at every output time
   std::vector<Case> cases_;
+  // mechanics
+  static constexpr double kBonded = 1e12;  // Pa/m, for bonded faults without stiffnesses of their own
+  std::vector<char> salt_;                 // per cell
+  geomech::Input mech_;                    // rock, supports and faults; the loads change
+  geomech::Start start_;
+  geomech::State state_;                   // keeps the equations between the output times
+  struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; };  // stress and strain: the change, compression positive
+  std::map<std::string, std::vector<Moved>> moved_;  // by the kind of side
+  struct Drained { fem::Stress6 stress{}; double pressure = 0; };
 
   void say(const std::string& s) { text_ += s + "\n"; }
   void check(const std::string& id, const std::string& name, const std::string& subject, double value, double tolerance, const std::string& unit, bool passed, const std::string& detail, bool info = false) {
@@ -89,7 +100,18 @@ class Run {
   flow::FaultRock fault_rock(int fault, const Vec3& p, double host) const;
   void solve();
   void faults();
+  void initial_stress();
+  void respond();
+  void stability();
+  /// Total stress and pore pressure before injection at a point of a cell, compression positive.
+  Drained given(size_t cell, const Vec3& x) const;
+  Drained before(size_t cell, const Vec3& x) const;
+  geomech::FaultPoint fault_law(int fault) const;
+  std::pair<double, double> strength(int fault) const;  // friction coefficient, cohesion
+  std::vector<double> face_partner(const std::vector<double>& on_faces) const;
+  std::vector<std::pair<std::array<double, 2>, fem::WallPoint>> fixed_points() const;
   void write();
+  void write_stress(const fs::path& dir);
   void figures();
 };
 
@@ -725,6 +747,409 @@ void Run::faults() {
   }
 }
 
+Run::Drained Run::given(size_t cell, const Vec3& x) const {
+  Drained r;
+  double s[6];
+  repr::stress_at(stress_, model_unit_[Z(m_.cell_unit[cell])], -x.z, s, r.pressure);
+  for (size_t k = 0; k < 6; ++k) r.stress[k] = s[k];
+  if (salt_[cell]) r.stress = {s[2], s[2], s[2], 0, 0, 0};
+  return r;
+}
+Run::Drained Run::before(size_t cell, const Vec3& x) const {
+  Drained r = given(cell, x);
+  for (size_t k = 0; k < 6; ++k) r.stress[k] -= start_.change[cell][k];
+  return r;
+}
+geomech::FaultPoint Run::fault_law(int fault) const {
+  geomech::FaultPoint p;
+  p.normal_stiffness = p.shear_stiffness = kBonded;
+  for (auto& f : M_.faults)
+    if (f.fault == m_.fault_names[Z(fault)]) {
+      if (f.normal_stiffness.present) p.normal_stiffness = f.normal_stiffness.si();
+      if (f.shear_stiffness.present) p.shear_stiffness = f.shear_stiffness.si();
+    }
+  return p;
+}
+std::pair<double, double> Run::strength(int fault) const {
+  double mu = kNaN, c = kNaN;
+  if (const int k = model_fault_[Z(fault)]; k >= 0) {
+    mu = repr::fault_friction(stress_, k);
+    c = repr::fault_cohesion(stress_, k);
+  }
+  for (auto& f : M_.faults)
+    if (f.fault == m_.fault_names[Z(fault)]) {
+      if (f.friction.present) mu = f.friction.si();
+      if (f.cohesion.present) c = f.cohesion.si();
+    }
+  return {mu, std::isfinite(c) ? c : 0.0};
+}
+
+/// Section 7.1: the stress block's stress brought into balance, and compared with it along the wells (C52).
+void Run::initial_stress() {
+  const auto& info = model_->info();
+  if (!stress_.present) throw Error(ErrorCode::Validation, "rule F57: mechanics needs the stress block", "simulate.initial_stress.from");
+  // salt: between the horizons of the salt block
+  std::set<std::string> salt;
+  int s0 = -1, s1 = -1;
+  for (size_t h = 0; h < info.horizons.size(); ++h) {
+    if (d_.salt.present() && info.horizons[h].name == d_.salt.top) s0 = static_cast<int>(h);
+    if (d_.salt.present() && info.horizons[h].name == d_.salt.base) s1 = static_cast<int>(h);
+  }
+  for (size_t c = 0; c < m_.cells(); ++c) {
+    const int u = model_unit_[Z(m_.cell_unit[c])];
+    const bool in = u >= 0 && s0 >= 0 && s1 >= 0 && info.units[Z(u)].top_horizon >= s0 && info.units[Z(u)].base_horizon >= 0 && info.units[Z(u)].base_horizon <= s1;
+    salt_.push_back(in);
+    if (in) salt.insert(m_.unit_names[Z(m_.cell_unit[c])]);
+  }
+  say("\nStress before injection");
+  geomech::StartInput in;
+  in.mesh = &m_;
+  in.overlaps = &overlaps_;
+  for (size_t c = 0; c < m_.cells(); ++c) in.rock.push_back({rock_.young[c], rock_.poisson[c]});
+  in.density = rock_.density;
+  in.gravity = kGravity;
+  in.linear.tolerance = 1e-10;
+  in.field = [this](size_t cell, const Vec3& x) { return fem::flip_sign(given(cell, x).stress); };
+  in.fault = [this](int f, const Vec3&) { return fault_law(f); };
+  const auto faces = fem::outer_faces(m_);
+  double top = 0;
+  for (auto& f : faces) {
+    if (f.normal.z < 0.1) continue;
+    for (int n : f.node)
+      if (n >= 0) {
+        const auto g = given(Z(f.cell), m_.nodes[Z(n)]);
+        for (double v : g.stress)
+          if (!std::isfinite(v)) throw Error(ErrorCode::Validation, "rule F57: the stress block gives no complete stress in unit '" + m_.unit_names[Z(m_.cell_unit[Z(f.cell)])] + "'", "stress");
+        top = std::max(top, g.stress[2]);
+      }
+  }
+  mech_.linear.tolerance = 1e-10;
+  mech_.mesh = &m_;
+  mech_.overlaps = &overlaps_;
+  mech_.rock = in.rock;
+  mech_.biot = rock_.biot;
+  mech_.fault = in.fault;
+  mech_.fixed = geomech::supports(m_, faces);
+
+  // the wells: what the stress block gives in the cells they pass, down to the end of an earth model's profile
+  std::set<std::string> names;
+  const bool from_mem = !stress_.prof_z.empty();
+  if (from_mem) {
+    if (!d_.mem.well.empty()) names.insert(d_.mem.well);
+    else if (!d_.mem.wells.empty()) names.insert(d_.mem.wells.front().name);
+  }
+  struct Along { std::string well; std::vector<geomech::CellSpan> cells; };
+  std::vector<Along> wells;
+  for (auto& p : make_well_paths(d_)) {
+    if (!names.empty() && !names.count(p.name())) continue;
+    Along a{p.name(), geomech::cells_along(m_, p.points(), 2.0)};
+    if (from_mem) std::erase_if(a.cells, [&](auto& c) { return -c.base > stress_.prof_z.back(); });
+    if (!a.cells.empty()) wells.push_back(std::move(a));
+  }
+  geomech::State keep;
+  const bool balance = M_.stress_method != "gravity_and_strain";
+  if (!salt.empty()) in.equal_stress = salt_;
+  if (balance) {
+    start_ = geomech::balance(in, mech_.fixed, salt.empty() ? &keep : nullptr);
+    say("  method: the stress block's stress in every cell, brought into balance elastically (equation 13)");
+    say("  largest force without balance before: " + num(100 * start_.before) + " % of the largest weight at a node; largest elastic movement to remove it " + num(start_.moved) + " m, not kept");
+  } else {
+    if (wells.empty()) throw Error(ErrorCode::Validation, "rule F57: gravity_and_strain fits the stress along a well, and no well lies in the mesh", "simulate.initial_stress.method");
+    in.biot = rock_.biot;
+    for (size_t c = 0; c < m_.cells(); ++c) {
+      Vec3 mid;
+      for (size_t q = m_.start[c]; q < m_.start[c + 1]; ++q) mid += m_.nodes[Z(m_.cell_nodes[q])] / static_cast<double>(m_.start[c + 1] - m_.start[c]);
+      in.cell_pressure.push_back(given(c, mid).pressure);
+    }
+    for (auto& w : wells)
+      for (auto& c : w.cells) in.fit.push_back({c.cell, c.top - c.base + 2.0});
+    start_ = geomech::gravity_and_strain(in);
+    say("  method: weight without sideways strain plus a uniform sideways strain, fitted to the stress block along the wells: contraction " + num(-1e6 * start_.strain[0]) + "e-6 east-west, " + num(-1e6 * start_.strain[1]) +
+        "e-6 north-south, shear " + num(-1e6 * start_.strain[2]) + "e-6");
+  }
+  if (top > 0) say("  the top of the mesh carries up to " + mpa(top) + " MPa from the stress block (the sea, or rock above the mesh)");
+  say("  sides without movement across them, base fixed" + (m_.walls.empty() ? std::string() : "; bonded faults held by springs of " + num(kBonded / 1e9) + " GPa/m where no stiffness is given"));
+  if (!salt.empty()) {
+    std::string list;
+    for (auto& u : salt) list += (list.empty() ? "" : ", ") + u;
+    say("  salt starts with equal stresses in all directions, the vertical one of the stress block, and hardly resists shear while the balance is found: " + list);
+  }
+  check("C52", "initial stress in balance", "mesh", start_.after, 1e-6, "share", start_.converged && start_.after <= 1e-6, "forces left without balance over the forces applied");
+  const bool own = d_.tol_initial_stress.present;
+  const double tol = own ? d_.tol_initial_stress.si() : 0.5e6;
+  const auto mean = fem::cell_means(m_, [this](size_t cell, const Vec3& x) { return given(cell, x).stress; });
+  std::string t = "well,unit,depth_top_m,depth_base_m,given_xx_mpa,given_yy_mpa,given_zz_mpa,given_xy_mpa,balanced_xx_mpa,balanced_yy_mpa,balanced_zz_mpa,balanced_xy_mpa,balanced_xz_mpa,balanced_yz_mpa,largest_difference_mpa\n";
+  if (wells.empty()) say("  no well lies in the mesh: the balanced stress is not compared with a profile");
+  for (auto& w : wells) {
+    double worst = 0, over = 0, length = 0;
+    size_t at = 0;
+    for (size_t k = 0; k < w.cells.size(); ++k) {
+      const auto& c = w.cells[k];
+      double most = 0;
+      std::string line;
+      for (size_t q : {0U, 1U, 2U, 3U}) line += "," + fmt_fixed(mean[Z(c.cell)][q] / kMPa, 4);
+      for (size_t q = 0; q < 6; ++q) {
+        const double e = start_.change[Z(c.cell)][q];
+        most = std::max(most, std::fabs(e));
+        line += "," + fmt_fixed((mean[Z(c.cell)][q] - e) / kMPa, 4);
+      }
+      t += w.well + "," + m_.unit_names[Z(m_.cell_unit[Z(c.cell)])] + "," + fmt_fixed(-c.top, 1) + "," + fmt_fixed(-c.base, 1) + line + "," + fmt_fixed(most / kMPa, 4) + "\n";
+      const double h = c.top - c.base + 2.0;
+      length += h;
+      if (most > tol) over += h;
+      if (most >= worst) { worst = most; at = k; }
+    }
+    const auto& c = w.cells[at];
+    static const char* const part[6] = {"east-west", "north-south", "vertical", "xy shear", "xz shear", "yz shear"};
+    size_t which = 0;
+    for (size_t q = 1; q < 6; ++q)
+      if (std::fabs(start_.change[Z(c.cell)][q]) > std::fabs(start_.change[Z(c.cell)][which])) which = q;
+    check("C52", "against the stress along the well", w.well, worst / kMPa, tol / kMPa, "MPa", worst <= tol,
+          "largest difference of any component, cell by cell: " + std::string(part[which]) + " stress in " + m_.unit_names[Z(m_.cell_unit[Z(c.cell)])] + " from depth " + fmt_fixed(-c.top, 0) + " to " + fmt_fixed(-c.base, 0) + " m; " +
+              fmt_fixed(100 * over / length, 0) + " % of the well above the tolerance" + (own ? "" : " (0.5 MPa, proposed in STX-TN-19; set checks.tolerances.initial_stress)"));
+  }
+  fs::create_directories(out_ / "simulate");
+  write_file(out_ / "simulate" / "initial_stress.csv", t);
+
+  // C53: no pressure change, no movement
+  mech_.pressure_change.assign(m_.nodes.size(), 0.0);
+  const auto zero = geomech::solve(mech_, &keep);
+  double u = 0, slip = 0;
+  for (double v : zero.displacement) u = std::max(u, std::fabs(v));
+  for (auto& f : zero.faults) slip = std::max(slip, norm(f.slip));
+  check("C53", "no pressure change, no movement", "mesh", std::max(u, slip), 1e-9, "m", u <= 1e-9 && slip <= 1e-9, "largest movement " + num(u) + " m, largest slip " + num(slip) + " m");
+  state_ = std::move(keep);
+}
+
+/// Section 7.2: movement, strain and stress from the pressure change at every output time.
+void Run::respond() {
+  say("\nMechanics");
+  say("  the pressure change of every output time is the load (equation 14); no movement across the sides, base fixed" + std::string(m_.walls.empty() ? "" : ", bonded faults"));
+  say("  sides   time (yr)  highest uplift of the top (mm)  largest movement (mm)  largest change of total stress: east-west, north-south, vertical (MPa)");
+  std::set<int> top;
+  for (auto& f : fem::outer_faces(m_))
+    if (f.normal.z >= 0.1)
+      for (int n : f.node)
+        if (n >= 0) top.insert(n);
+  auto pad = [](std::string s, size_t n) { while (s.size() < n) s = " " + s; return s; };
+  for (auto& c : cases_)
+    for (size_t t = 0; t < c.flow.at_times.size(); ++t) {
+      mech_.pressure_change = c.flow.at_times[t];
+      auto r = geomech::solve(mech_, &state_);
+      check("C55", "mechanics solved", c.name + " sides, " + num(M_.times.si(t) / kYearS) + " yr", r.residual, 1e-8, "share", r.converged && r.residual <= 1e-8, std::to_string(r.linear_iterations) + " iterations; forces left without balance over the forces applied");
+      Moved v;
+      v.u = std::move(r.displacement);
+      double up = -1e300, move = 0, most[3] = {0, 0, 0};
+      for (int n : top) up = std::max(up, v.u[3 * Z(n) + 2]);
+      for (size_t n = 0; n < m_.nodes.size(); ++n) move = std::max(move, std::sqrt(v.u[3 * n] * v.u[3 * n] + v.u[3 * n + 1] * v.u[3 * n + 1] + v.u[3 * n + 2] * v.u[3 * n + 2]));
+      for (size_t k = 0; k < m_.cells(); ++k) {
+        v.stress.push_back(fem::flip_sign(r.stress[k]));
+        v.strain.push_back(fem::flip_sign(r.strain[k]));
+        for (size_t q = 0; q < 3; ++q)
+          if (std::fabs(v.stress[k][q]) > std::fabs(most[q])) most[q] = v.stress[k][q];
+      }
+      say("  " + c.name + std::string(8 - std::min<size_t>(8, c.name.size()), ' ') + pad(num(M_.times.si(t) / kYearS), 9) + pad(fmt_fixed(1000 * up, 2), 26) + pad(fmt_fixed(1000 * move, 2), 24) + "        " + mpa(most[0]) + ", " + mpa(most[1]) + ", " + mpa(most[2]));
+      moved_[c.name].push_back(std::move(v));
+    }
+}
+
+/// The value on the other wall for every wall face, by the area they share.
+std::vector<double> Run::face_partner(const std::vector<double>& v) const {
+  std::vector<double> sum(m_.walls.size(), 0), area(m_.walls.size(), 0);
+  for (auto& o : overlaps_) {
+    double a = 0;
+    for (size_t k = 1; k + 1 < o.polygon.size(); ++k)
+      a += 0.5 * ((o.polygon[k][0] - o.polygon[0][0]) * (o.polygon[k + 1][1] - o.polygon[0][1]) - (o.polygon[k][1] - o.polygon[0][1]) * (o.polygon[k + 1][0] - o.polygon[0][0]));
+    a *= o.area_factor;
+    sum[Z(o.face0)] += a * v[Z(o.face1)];
+    sum[Z(o.face1)] += a * v[Z(o.face0)];
+    area[Z(o.face0)] += a;
+    area[Z(o.face1)] += a;
+  }
+  for (size_t k = 0; k < sum.size(); ++k) sum[k] = area[k] > 0 ? sum[k] / area[k] : v[k];
+  return sum;
+}
+
+namespace {
+/// Effective normal stress and shear stress on a plane, and the pressure change left to slip or opening with total
+/// stress held (below zero: exceeded).
+struct OnFault { double normal = kNaN, shear = kNaN, margin = kNaN; };
+OnFault on_fault(const fem::Stress6& s, double pressure, const Vec3& n, double mu, double cohesion) {
+  const Vec3 t = fem::traction(s, n);
+  const double sn = dot(t, n);
+  OnFault r;
+  r.normal = sn - pressure;
+  r.shear = norm(t - n * sn);
+  if (mu > 0) r.margin = std::min(r.normal, r.normal - (r.shear - cohesion) / mu);
+  return r;
+}
+}  // namespace
+
+/// Fault stability with the calculated stresses: every wall face with the stress of its own cell.
+void Run::stability() {
+  const size_t nf = m_.fault_names.size();
+  if (!nf) return;
+  struct Face { Vec3 mid, normal; };
+  std::vector<Face> face;
+  for (auto& w : m_.walls) {
+    Face q;
+    const int n = w.node[3] < 0 ? 3 : 4;
+    for (int k = 0; k < n; ++k) q.mid += m_.nodes[Z(w.node[Z(k)])] / n;
+    for (int k = 1; k + 1 < n; ++k) q.normal += cross(m_.nodes[Z(w.node[Z(k)])] - m_.nodes[Z(w.node[0])], m_.nodes[Z(w.node[Z(k + 1)])] - m_.nodes[Z(w.node[0])]);
+    q.normal = normalized(q.normal);
+    face.push_back(q);
+  }
+  std::vector<std::pair<double, double>> law;
+  for (size_t f = 0; f < nf; ++f) law.push_back(strength(static_cast<int>(f)));
+  std::vector<bool> higher(nf, false);
+  for (size_t f = 0; f < nf; ++f)
+    for (auto& s : M_.faults)
+      if (s.fault == m_.fault_names[f]) higher[f] = s.pressure == "higher";
+  // `change` per cell (compression positive), pressure change per wall face
+  auto look = [&](const std::string& sides, double time, const std::vector<fem::Stress6>* change, const std::vector<double>* dp) {
+    std::vector<FaultStress> r(nf);
+    const std::vector<double> other = dp ? face_partner(*dp) : std::vector<double>();
+    for (size_t f = 0; f < nf; ++f) { r[f].sides = sides; r[f].fault = m_.fault_names[f]; r[f].time = time; }
+    for (size_t i = 0; i < face.size(); ++i) {
+      const auto& w = m_.walls[i];
+      const size_t f = Z(w.fault);
+      Drained s = before(Z(w.cell), face[i].mid);
+      if (change)
+        for (size_t k = 0; k < 6; ++k) s.stress[k] += (*change)[Z(w.cell)][k];
+      const double a = dp ? (*dp)[i] : 0, b = dp ? other[i] : 0, high = std::max(a, b), p = s.pressure + (higher[f] ? high : 0.5 * (a + b));
+      const OnFault q = on_fault(s.stress, p, face[i].normal, law[f].first, law[f].second);
+      const double m2 = on_fault(s.stress, s.pressure + high, face[i].normal, law[f].first, law[f].second).margin;
+      FaultStress& o = r[f];
+      if (q.normal > 0) o.tendency = std::fmax(o.tendency, q.shear / q.normal);
+      o.margin_higher = std::fmin(o.margin_higher, m2);
+      if (std::isfinite(q.margin) && !(q.margin >= o.margin)) { o.margin = q.margin; o.normal = q.normal; o.shear = q.shear; o.where = face[i].mid; }
+    }
+    return r;
+  };
+  for (auto& q : look("before", 0, nullptr, nullptr)) r_.stresses.push_back(q);
+  for (auto& c : cases_)
+    for (size_t t = 0; t < moved_[c.name].size(); ++t)
+      for (auto& q : look(c.name, M_.times.si(t), &moved_[c.name][t].stress, &c.face[t])) r_.stresses.push_back(q);
+  say("\nFaults with the calculated stress");
+  say("  each wall face with the stress of the rock behind it; pressure in the fault: the mean of the two walls (or the higher one where simulate.faults says so), and the higher one. The margin is the pressure change "
+      "left to slip or opening with total stress held; below zero it is exceeded. Peaks at the corners of a reservoir that a fault cuts grow with finer cells: compare meshes at the points of fault_points_stress.csv");
+  auto pad = [](std::string s, size_t n, bool right = true) { while (s.size() < n) s = right ? " " + s : s + " "; return s; };
+  say("  sides   fault            time (yr)  margin (MPa)  with the higher pressure  normal stress  shear stress  highest slip tendency  where");
+  for (auto& q : r_.stresses)
+    say("  " + pad(q.sides, 8, false) + pad(q.fault, 16, false) + pad(num(q.time / kYearS), 10) + pad(mpa(q.margin), 14) + pad(mpa(q.margin_higher), 26) + pad(mpa(q.normal), 15) + pad(mpa(q.shear), 14) +
+        pad(std::isfinite(q.tendency) ? fmt_fixed(q.tendency, 3) : "-", 23) + "  " + (std::isfinite(q.margin) ? spot(q.where) : "-"));
+  for (size_t f = 0; f < nf; ++f)
+    if (!std::isfinite(law[f].first)) say("  fault " + m_.fault_names[f] + " has no friction coefficient (stress.friction, stress.faults or simulate.faults): no margin");
+
+  // the sides moved outward, with the pressures of the last output time
+  const auto faces = fem::outer_faces(m_);
+  const VolumeMesh wide = geomech::move_sides_outward(m_, faces, 2.0);
+  if (wide.cells() == 0) {
+    say("  the sides were not moved outward for comparison: a fault reaches them");
+    return;
+  }
+  geomech::Input in = mech_;
+  in.mesh = &wide;
+  for (size_t c = m_.cells(); c < wide.cells(); ++c) {  // new cells: the rock beside them, without pressure change
+    const size_t ring = (c - m_.cells()) % ((wide.cells() - m_.cells()) / 3);
+    size_t k = 0;
+    for (auto& f : faces)
+      if (std::fabs(f.normal.z) < 0.1 && k++ == ring) { in.rock.push_back(mech_.rock[Z(f.cell)]); break; }
+    in.biot.push_back(0);
+  }
+  in.fixed = geomech::supports(wide, fem::outer_faces(wide));
+  geomech::State state;
+  for (auto& c : cases_) {
+    in.pressure_change = c.flow.at_times.back();
+    in.pressure_change.resize(wide.nodes.size(), 0.0);
+    const auto r = geomech::solve(in, &state);
+    std::vector<fem::Stress6> change;
+    for (size_t k = 0; k < m_.cells(); ++k) change.push_back(fem::flip_sign(r.stress[k]));
+    const auto far = look(c.name, M_.times.si(c.face.size() - 1), &change, &c.face.back());
+    for (auto& q : far)
+      for (auto& p : r_.stresses)
+        if (p.sides == q.sides && p.fault == q.fault && p.time == q.time)
+          say("  sides at twice the distance, " + q.sides + ", fault " + q.fault + ", " + num(q.time / kYearS) + " yr: margin " + mpa(q.margin) + " MPa (" + (q.margin >= p.margin ? "+" : "") + mpa(q.margin - p.margin) + ")");
+  }
+}
+
+void Run::write_stress(const fs::path& dir) {
+  if (!m_.fault_names.empty()) {
+    std::string t = "sides,fault,time_yr,margin_mpa,margin_higher_pressure_mpa,effective_normal_stress_mpa,shear_stress_mpa,highest_slip_tendency,x_m,y_m,depth_m\n";
+    for (auto& q : r_.stresses)
+      t += q.sides + "," + q.fault + "," + fmt_fixed(q.time / kYearS, 6) + "," + cell_text(q.margin, kMPa, 4) + "," + cell_text(q.margin_higher, kMPa, 4) + "," + cell_text(q.normal, kMPa, 4) + "," + cell_text(q.shear, kMPa, 4) + "," +
+           cell_text(q.tendency, 1.0, 4) + "," + (std::isfinite(q.margin) ? fmt_fixed(q.where.x, 1) + "," + fmt_fixed(q.where.y, 1) + "," + fmt_fixed(-q.where.z, 1) : ",,") + "\n";
+    write_file(dir / "fault_stress.csv", t);
+  }
+  if (M_.fault_points.present && !overlaps_.empty()) {
+    std::string t = "sides,fault,along_m,down_dip_m,x_m,y_m,depth_m,time_yr,footwall_normal_mpa,footwall_shear_mpa,footwall_margin_mpa,hanging_wall_normal_mpa,hanging_wall_shear_mpa,hanging_wall_margin_mpa\n";
+    const auto points = fixed_points();
+    auto rows = [&](const std::string& sides, double time, const std::vector<fem::Stress6>* change, const std::vector<double>* dp) {
+      for (auto& [uv, p] : points) {
+        t += sides + "," + m_.fault_names[Z(p.fault)] + "," + fmt_fixed(uv[0], 0) + "," + fmt_fixed(uv[1], 0) + "," + fmt_fixed(p.position.x, 1) + "," + fmt_fixed(p.position.y, 1) + "," + fmt_fixed(-p.position.z, 1) + "," + fmt_fixed(time / kYearS, 6);
+        double q[2] = {0, 0};
+        if (dp)
+          for (size_t i = 0; i < 4; ++i) {
+            if (p.node0[i] >= 0) q[0] += p.n0[i] * (*dp)[Z(p.node0[i])];
+            if (p.node1[i] >= 0) q[1] += p.n1[i] * (*dp)[Z(p.node1[i])];
+          }
+        bool higher = false;
+        for (auto& s : M_.faults)
+          if (s.fault == m_.fault_names[Z(p.fault)]) higher = s.pressure == "higher";
+        const auto [mu, cohesion] = strength(p.fault);
+        for (int face : {p.face0, p.face1}) {
+          const size_t cell = Z(m_.walls[Z(face)].cell);
+          Drained s = before(cell, p.position);
+          if (change)
+            for (size_t k = 0; k < 6; ++k) s.stress[k] += (*change)[cell][k];
+          const OnFault r = on_fault(s.stress, s.pressure + (higher ? std::max(q[0], q[1]) : 0.5 * (q[0] + q[1])), p.normal, mu, cohesion);
+          t += "," + cell_text(r.normal, kMPa, 4) + "," + cell_text(r.shear, kMPa, 4) + "," + cell_text(r.margin, kMPa, 4);
+        }
+        t += "\n";
+      }
+    };
+    rows("before", 0, nullptr, nullptr);
+    for (auto& c : cases_)
+      for (size_t q = 0; q < moved_[c.name].size(); ++q) rows(c.name, M_.times.si(q), &moved_[c.name][q].stress, &c.flow.at_times[q]);
+    write_file(dir / "fault_points_stress.csv", t);
+  }
+  // the start: balanced stress, and what the balance changed
+  std::vector<double> stress, change;
+  const auto field = fem::cell_means(m_, [&](size_t cell, const Vec3& x) { return before(cell, x).stress; });
+  for (size_t c = 0; c < m_.cells(); ++c)
+    for (size_t k : {0U, 1U, 2U, 3U, 5U, 4U}) {  // the order of VTK
+      stress.push_back(field[c][k]);
+      change.push_back(-start_.change[c][k]);
+    }
+  io::write_vtu_cells(m_, dir / "cells_before.vtu", {}, {{"total_stress_Pa", &stress, 0, 6}, {"changed_by_balance_Pa", &change, 0, 6}});
+}
+
+/// Points at a fixed spacing on every fault, by fault and place.
+std::vector<std::pair<std::array<double, 2>, fem::WallPoint>> Run::fixed_points() const {
+  const double h = M_.fault_points.si();
+  std::vector<std::pair<std::array<double, 2>, fem::WallPoint>> points;
+  std::set<std::array<long long, 3>> done;
+  for (auto& o : overlaps_) {
+    double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+    for (auto& p : o.polygon)
+      for (size_t k = 0; k < 2; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
+    for (auto i = static_cast<long long>(std::ceil(lo[0] / h)); static_cast<double>(i) * h <= hi[0]; ++i)
+      for (auto j = static_cast<long long>(std::ceil(lo[1] / h)); static_cast<double>(j) * h <= hi[1]; ++j) {
+        const std::array<double, 2> p{static_cast<double>(i) * h, static_cast<double>(j) * h};
+        bool in = !done.count({o.fault, i, j});
+        for (size_t k = 0; in && k < o.polygon.size(); ++k) {
+          const auto &a = o.polygon[k], &b = o.polygon[(k + 1) % o.polygon.size()];
+          in = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0;
+        }
+        if (!in) continue;
+        done.insert({o.fault, i, j});
+        points.push_back({p, fem::wall_point_at(m_, o, p)});
+      }
+  }
+  std::sort(points.begin(), points.end(), [](auto& a, auto& b) { return std::tie(a.second.fault, a.first[0], a.first[1]) < std::tie(b.second.fault, b.first[0], b.first[1]); });
+  return points;
+}
+
 void Run::write() {
   const fs::path dir = out_ / "simulate";
   fs::create_directories(dir);
@@ -749,46 +1174,22 @@ void Run::write() {
   }
   // points at a fixed spacing on every fault: the same whatever the mesh, for comparing meshes
   if (M_.fault_points.present && !overlaps_.empty()) {
-    const double h = M_.fault_points.si();
     t = "sides,fault,along_m,down_dip_m,x_m,y_m,depth_m,time_yr,footwall_change_mpa,hanging_wall_change_mpa\n";
-    std::vector<fem::WallPoint> points;
-    std::vector<std::array<double, 2>> uv;
-    std::set<std::array<long long, 3>> done;
-    for (auto& o : overlaps_) {
-      double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
-      for (auto& p : o.polygon)
-        for (size_t k = 0; k < 2; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
-      for (auto i = static_cast<long long>(std::ceil(lo[0] / h)); static_cast<double>(i) * h <= hi[0]; ++i)
-        for (auto j = static_cast<long long>(std::ceil(lo[1] / h)); static_cast<double>(j) * h <= hi[1]; ++j) {
-          const std::array<double, 2> p{static_cast<double>(i) * h, static_cast<double>(j) * h};
-          bool in = !done.count({o.fault, i, j});
-          for (size_t k = 0; in && k < o.polygon.size(); ++k) {
-            const auto &a = o.polygon[k], &b = o.polygon[(k + 1) % o.polygon.size()];
-            in = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0;
-          }
-          if (!in) continue;
-          done.insert({o.fault, i, j});
-          points.push_back(fem::wall_point_at(m_, o, p));
-          uv.push_back(p);
-        }
-    }
-    std::vector<size_t> order(points.size());
-    for (size_t k = 0; k < order.size(); ++k) order[k] = k;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return std::tie(points[a].fault, uv[a][0], uv[a][1]) < std::tie(points[b].fault, uv[b][0], uv[b][1]); });
+    const auto points = fixed_points();
     for (auto& c : cases_)
-      for (size_t k : order)
+      for (auto& [uv, p] : points)
         for (size_t q = 0; q < c.flow.at_times.size(); ++q) {
-          const auto& p = points[k];
           double a = 0, b = 0;
           for (size_t i = 0; i < 4; ++i) {
             if (p.node0[i] >= 0) a += p.n0[i] * c.flow.at_times[q][Z(p.node0[i])];
             if (p.node1[i] >= 0) b += p.n1[i] * c.flow.at_times[q][Z(p.node1[i])];
           }
-          t += c.name + "," + m_.fault_names[Z(p.fault)] + "," + fmt_fixed(uv[k][0], 0) + "," + fmt_fixed(uv[k][1], 0) + "," + fmt_fixed(p.position.x, 1) + "," + fmt_fixed(p.position.y, 1) + "," + fmt_fixed(-p.position.z, 1) + "," +
+          t += c.name + "," + m_.fault_names[Z(p.fault)] + "," + fmt_fixed(uv[0], 0) + "," + fmt_fixed(uv[1], 0) + "," + fmt_fixed(p.position.x, 1) + "," + fmt_fixed(p.position.y, 1) + "," + fmt_fixed(-p.position.z, 1) + "," +
                fmt_fixed(M_.times.si(q) / kYearS, 6) + "," + fmt_fixed(a / kMPa, 4) + "," + fmt_fixed(b / kMPa, 4) + "\n";
         }
     write_file(dir / "fault_points.csv", t);
   }
+  if (!start_.change.empty()) write_stress(dir);
   // meshes with results for ParaView: cells and fault walls per output time, with a time index
   for (auto& c : cases_) {
     std::string pc = "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n<Collection>\n", pw = pc;
@@ -796,7 +1197,21 @@ void Run::write() {
       const std::string cells = "cells_" + c.name + "_" + std::to_string(q + 1) + ".vtu", walls = "faults_" + c.name + "_" + std::to_string(q + 1) + ".vtu", yr = fmt_fixed(M_.times.si(q) / kYearS, 6);
       std::vector<double> kh;
       for (auto& k : rock_.k) kh.push_back(k[0] / 9.869233e-16);
-      io::write_vtu_cells(m_, dir / cells, {{"pressure_change_Pa", &c.flow.at_times[q], 0}}, {{"permeability_mD", &kh, 9}, {"porosity", &rock_.phi, 4}});
+      std::vector<io::MeshValues> at_nodes{{"pressure_change_Pa", &c.flow.at_times[q], 0}}, in_cells{{"permeability_mD", &kh, 9}, {"porosity", &rock_.phi, 4}};
+      std::vector<double> stress, strain;
+      if (const auto it = moved_.find(c.name); it != moved_.end()) {
+        const Moved& v = it->second[q];
+        const auto field = fem::cell_means(m_, [&](size_t cell, const Vec3& x) { return before(cell, x).stress; });
+        for (size_t cell = 0; cell < m_.cells(); ++cell)
+          for (size_t k : {0U, 1U, 2U, 3U, 5U, 4U}) {  // the order of VTK: xx, yy, zz, xy, yz, xz
+            stress.push_back(field[cell][k] + v.stress[cell][k]);
+            strain.push_back(1e6 * v.strain[cell][k]);
+          }
+        at_nodes.push_back({"displacement_m", &v.u, 6, 3});
+        in_cells.push_back({"total_stress_Pa", &stress, 0, 6});
+        in_cells.push_back({"strain_change_1e-6", &strain, 4, 6});
+      }
+      io::write_vtu_cells(m_, dir / cells, at_nodes, in_cells);
       pc += "<DataSet timestep=\"" + yr + "\" part=\"0\" file=\"" + cells + "\"/>\n";
       if (!m_.walls.empty()) io::write_vtu_walls(m_, dir / walls, {{"pressure_change_Pa", &c.face[q], 0}});
       pw += "<DataSet timestep=\"" + yr + "\" part=\"0\" file=\"" + walls + "\"/>\n";
@@ -809,7 +1224,9 @@ void Run::write() {
 
 SimulateResult Run::run() {
   if (!M_.present) throw Error(ErrorCode::InvalidArgument, "the description has no simulate block");
-  if (M_.coupling != "none") throw Error(ErrorCode::NotImplemented, "simulate: mechanics (coupling " + M_.coupling + ") is not implemented until part GM-6 (STX-TN-19)");
+  if (M_.coupling == "two_way") throw Error(ErrorCode::NotImplemented, "simulate: two-way coupling is not implemented until part GM-8 (STX-TN-19)");
+  for (auto& f : M_.faults)
+    if (M_.coupling != "none" && f.model != "bonded" && !f.model.empty()) throw Error(ErrorCode::NotImplemented, "simulate: fault '" + f.fault + "': the model " + f.model + " is not implemented until part GM-7 (STX-TN-19)");
   if (!o_.restart.empty()) throw Error(ErrorCode::NotImplemented, "simulate: a restart is not implemented yet (STX-TN-19 section 14.1)");
   ensure_new_output_dir(out_);
   say("Stratonix simulation (STX-TN-19)");
@@ -821,8 +1238,13 @@ SimulateResult Run::run() {
     properties();
     wells();
     sides();
+    if (M_.coupling != "none") initial_stress();
     solve();
     faults();
+    if (M_.coupling != "none") {
+      respond();
+      stability();
+    }
     say("\nChecks");
     text_ += r_.checks.text();
     write();
@@ -879,11 +1301,19 @@ void Run::figures() {
           if (std::isfinite(p.margin_held)) { h.time.push_back(p.time / kYearS); h.value.push_back(p.margin_held / kMPa); }
         }
       high.push_back(std::move(a));
-      if (!b.time.empty()) margin.push_back(std::move(b));
-      if (!h.time.empty()) margin.push_back(std::move(h));
+      if (r_.stresses.empty()) {
+        if (!b.time.empty()) margin.push_back(std::move(b));
+        if (!h.time.empty()) margin.push_back(std::move(h));
+        continue;
+      }
+      // with mechanics: the margin from the calculated stress alone; the two simple ones stay in the tables
+      fig::TimeSeries q{k.name + " sides", {}, {}};
+      for (auto& p : r_.stresses)
+        if ((p.sides == k.name || p.sides == "before") && p.fault == m_.fault_names[f] && std::isfinite(p.margin)) { q.time.push_back(p.time / kYearS); q.value.push_back(p.margin / kMPa); }
+      if (!q.time.empty()) margin.push_back(std::move(q));
     }
     std::vector<fig::TimePanel> panels{{"Highest pressure change (MPa)", high}};
-    if (!margin.empty()) panels.push_back({"Smallest margin (MPa)", margin});
+    if (!margin.empty()) panels.push_back({r_.stresses.empty() ? "Smallest margin (MPa)" : "Smallest margin, calculated stress (MPa)", margin});
     put(fig::time_series_figure(c, "fault " + m_.fault_names[f], "Highest pressure change on the fault and what is left to slip or opening, at the output times", panels), "simulate_fault", m_.fault_names[f],
         "fault " + m_.fault_names[f], "Highest pressure change and smallest margin against time.");
   }

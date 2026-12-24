@@ -108,9 +108,10 @@ stx_status stx_model_build_from(const stx_description* d, stx_model** out);
 /** Run the ensemble of a description's uncertainty block into out_dir (options_json: members,
  *  seed, threads, figures; NULL for the description's values). */
 stx_status stx_ensemble_run(const char* description_path, const char* out_dir, const char* options_json);
-/** Run the simulate block of a description into out_dir: pressure from wells and the margin to fault
- *  slip (options_json: threads, figures; NULL for the defaults). STX_E_CHECK_FAILED when the model or
- *  the simulation does not pass its checks; the reports are written all the same. Since C API 1.3. */
+/** Run the simulate block of a description into out_dir: pressure from wells, with mechanics the
+ *  movement and stress of the rock, and the margin to fault slip (options_json: threads, figures;
+ *  NULL for the defaults). STX_E_CHECK_FAILED when the model or the simulation does not pass its
+ *  checks; the reports are written all the same. Since C API 1.3. */
 stx_status stx_simulate_run(const char* description_path, const char* out_dir, const char* options_json);
 
 #ifdef __cplusplus

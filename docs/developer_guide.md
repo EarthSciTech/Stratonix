@@ -287,8 +287,27 @@ Pressure (part GM-5):
   works. Vertical flow is integrated at the corners of prisms, which avoids false undershoots in flat
   cells. Where a pressure still leaves the range of its neighbours, `run` takes the positive
   couplings of that node out and solves the step again (`Result::limited` counts these steps).
-- `package/simulate.hpp`: `run_simulate` joins the parts and writes the reports. Its checks (C46 to C51,
+- `package/simulate.hpp`: `run_simulate` joins the parts and writes the reports. Its checks (C46 to C53,
   C55) are not `Check` plug-ins, because they need the run.
+
+Mechanics (part GM-6):
+
+- `engines/fem.hpp`: cells ready for integration, with the change of volume averaged over the cell (B-bar), and
+  nodal forces of stresses, faces and fault walls. Inside, tension is positive; `flip_sign` is the only
+  place where that changes.
+- `engines/geomech.hpp`: `solve` gives displacement, strain, stress and the forces of the supports. On a
+  fault, the movement of wall 1 against wall 0 takes the place of the movement of the wall 0 node. Its
+  spring then sits on the diagonal, however stiff it is. Springs between the nodes of both walls, the first
+  version, needed hundreds of iterations. Where faults cross, a node has several jumps: the first takes the
+  node's place, the others that of a node they face. With a `State`, the matrix and its multigrid are kept
+  while only loads change.
+- The multigrid gets the six rigid movements and ties of stiffness over squared distance. Thin columns of
+  cells make groups of three nodes with six unknowns each, so the next level would hardly be smaller;
+  `MultigridOptions::shrink` joins such groups.
+- `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration
+  points, not once per cell: a stress that grows evenly with depth is then in balance on any mesh. The
+  result is the field plus one correction per cell. `move_sides_outward` adds rings of cells behind the
+  outer sides.
 
 The compilers are told not to fuse multiplications and additions (`cmake/StratonixOptions.cmake`).
 
