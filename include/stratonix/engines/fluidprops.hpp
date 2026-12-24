@@ -33,6 +33,9 @@ struct GasState {
   double log_fugacity_water = 0;  ///< of a trace of water in it
 };
 GasState gas(const Amounts& mole_fractions, double pressure, double kelvin);
+/// A state with its slopes by pressure, for a solver. `volume`: molar volume of a state nearby (0: none); the new one is left there.
+struct GasSlopes { GasState at; double density = 0, viscosity = 0; Amounts log_fugacity{}; };
+GasSlopes gas_slopes(const Amounts& mole_fractions, double pressure, double kelvin, double& volume);
 
 struct BrineState {
   double density = 0;             ///< kg/m3

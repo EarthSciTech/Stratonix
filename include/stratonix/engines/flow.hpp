@@ -10,6 +10,7 @@
 
 #include "stratonix/core/sparse.hpp"
 #include "stratonix/core/volume_mesh.hpp"
+#include "stratonix/engines/fluidprops.hpp"
 
 namespace stratonix::flow {
 
@@ -138,6 +139,16 @@ struct Corey {
 };
 /// Density and viscosity: one entry with a compressibility, or a table by pressure.
 struct Fluid { std::vector<double> pressure, density, viscosity; double compressibility = 0; };  ///< Pa, kg/m3, Pa s, 1/Pa
+/// Gases by their composition, with the properties of fluidprops.hpp, and gas that dissolves in the brine (STX-TN-20 section 5).
+struct GasMix {
+  std::vector<double> temperature;              ///< per node, K; steady
+  double molality = 0;                          ///< mol of NaCl per kg of water
+  bool dissolves = true;
+  std::vector<fluidprops::Amounts> injected;    ///< per well: mole fractions
+  fluidprops::Amounts initial{};                ///< mole fractions of the gas there at the start (none: that of the first well)
+  std::vector<double> initial_dissolved;        ///< per node without gas at the start: share of what the brine could hold (empty: none)
+  std::vector<double> diffusion;                ///< per cell, m2/s: of dissolved gas through the brine of the rock, porosity included (empty: none)
+};
 /// CO2 and brine as separate fluids (section 9.4): node-centred control volumes, upstream mobility, all unknowns together.
 struct TwoPhaseInput {
   const VolumeMesh* mesh = nullptr;
@@ -165,6 +176,7 @@ struct TwoPhaseInput {
   const Exchange* exchange = nullptr;           ///< two-way coupling, by the change of the pressure that the pores feel
   std::vector<double> opens;                    ///< per cell, 1/Pa: how the volume the rock opens at a node is divided between the rocks there (empty: by their pores)
   const Heat* heat = nullptr;
+  const GasMix* mix = nullptr;                  ///< then `water`, `gas`, the densities and viscosities above are not used, and rates above 0 are kg/s of the well's gas
 };
 /// The state at one time. Saturations of a node hold in the rock there with the lowest entry pressure.
 struct TwoPhaseState {
@@ -175,6 +187,13 @@ struct TwoPhaseState {
   std::vector<double> cell_gas, cell_free, cell_trapped;  ///< per cell: saturation; kg that can move, and that is trapped
   double injected = 0, in_place = 0, trapped = 0, outflow = 0, produced = 0;  ///< kg of CO2 so far
   std::vector<double> through_fault;            ///< kg of CO2 so far, from footwall to hanging wall
+  // with a GasMix; in_place then includes what is dissolved
+  double dissolved = 0;                         ///< kg
+  std::vector<double> cell_dissolved;           ///< per cell, kg
+  std::vector<double> dissolved_share;          ///< per node: gas in the brine over what it could hold
+  std::vector<fluidprops::Amounts> composition; ///< per node: mole fractions of the gas, or of the gas that would leave the brine first
+  struct Part { double injected = 0, free = 0, trapped = 0, dissolved = 0, outflow = 0, produced = 0; };  ///< kg
+  std::array<Part, fluidprops::kGases> part{};  ///< per gas
 };
 struct TwoPhaseResult {
   std::vector<double> pressure, gas_saturation; ///< at the end: of the brine; per node
@@ -184,6 +203,9 @@ struct TwoPhaseResult {
   std::vector<WellResult> wells;                ///< rate as given
   double backward = 0;                          ///< share of the conductances that is negative, which poor cells cause; they are left out where there is CO2
   double balance_gas = 0, balance_water = 0;    ///< kg without account over kg that moved
+  double balance_parts = 0;                     ///< the same for the worst single gas of a mixture
+  int beyond = 0;                               ///< nodes with gas at a pressure or temperature beyond the range of the equations
+  int compositions = 0;                         ///< solutions for the composition
   double coldest = 0, warmest = 0;              ///< changes of temperature at any time (K)
   int steps = 0, repeated = 0, newton_iterations = 0, linear_iterations = 0;
   int exchanges = 0, most_exchanges = 0;        ///< solutions of the rock, in all and in one step

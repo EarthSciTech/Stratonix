@@ -20,6 +20,16 @@ namespace {
 constexpr double kR = 8.314472;  // of GERG-2008, J/(mol K)
 constexpr double kZero = 273.15, kSalt = 0.0584428, kWater = 0.01801528;  // K; kg/mol
 constexpr int kParts = 5;        // the four gases, then water
+/// det_exp without its divisions, for the many terms of the equation of state.
+inline double quick(double x) {
+  constexpr double ln2 = 0.693147180559945309417232121458, back = 1 / ln2;
+  if (x < -700.0 || x > 700.0) return det_exp(x);
+  const double k = std::floor(x * back + 0.5), r = x - k * ln2;
+  constexpr double c[14] = {1.0, 1.0, 1.0 / 2, 1.0 / 6, 1.0 / 24, 1.0 / 120, 1.0 / 720, 1.0 / 5040, 1.0 / 40320, 1.0 / 362880, 1.0 / 3628800, 1.0 / 39916800, 1.0 / 479001600, 1.0 / 6227020800.0};
+  double p = c[13];
+  for (int n = 12; n >= 0; --n) p = c[n] + r * p;
+  return std::ldexp(p, static_cast<int>(k));
+}
 double power(double x, double n) { return det_exp(n * det_log(x)); }
 
 struct Term { double n; int d; double t; int c; };                       // n delta^d tau^t exp(-delta^c), the last where c > 0
@@ -128,16 +138,16 @@ class Mixture {
   Mixture(const Parts& x, double kelvin) : x_(x), r_(reducing(x)), kelvin_(kelvin) {
     const double lt = det_log(r_.temperature / kelvin);
     for (std::size_t i = 0; i < kParts; ++i)
-      for (const Term& q : kPure[i].terms) pure_[i].push_back(q.n * det_exp(q.t * lt));
+      for (std::size_t k = 0; k < kPure[i].terms.size(); ++k) pure_[i][k] = kPure[i].terms[k].n * quick(kPure[i].terms[k].t * lt);
     for (std::size_t k = 0; k < 2; ++k)
-      for (const Joint& q : *kPairs[k].joint) joint_[k].push_back(q.n * det_exp(q.g + q.t * lt));
+      for (std::size_t q = 0; q < kPairs[k].joint->size(); ++q) { const Joint& f = (*kPairs[k].joint)[q]; joint_[k][q] = f.n * quick(f.g + f.t * lt); }
   }
   /// At a density (mol/l). `all`: also what trace parts would add.
   Residual at(double density, bool all) const {
     Residual r;
     const double delta = density * r_.volume;
     std::array<double, 8> up{1}, fade{};
-    for (std::size_t k = 1; k < 8; ++k) { up[k] = up[k - 1] * delta; fade[k] = det_exp(-up[k]); }
+    for (std::size_t k = 1; k < 8; ++k) { up[k] = up[k - 1] * delta; fade[k] = quick(-up[k]); }
     auto add = [&](double share, double v, double by, double by2, double t, double& of) {  // by: delta d/ddelta over the value
       of += v;
       v *= share;
@@ -161,10 +171,10 @@ class Mixture {
       const std::size_t i = static_cast<std::size_t>(kPairs[k].a), j = static_cast<std::size_t>(kPairs[k].b);
       if (x_[i] * x_[j] == 0 && !(all && x_[i] + x_[j] > 0)) continue;
       double sum = 0;
-      for (std::size_t q = 0; q < joint_[k].size(); ++q) {
+      for (std::size_t q = 0; q < kPairs[k].joint->size(); ++q) {
         const Joint& f = (*kPairs[k].joint)[q];
         const double s = f.c * delta * delta, e = f.e * delta, by = f.d + 2 * s + e;
-        add(x_[i] * x_[j], joint_[k][q] * up[static_cast<std::size_t>(f.d)] * (s + e == 0 ? 1 : det_exp(s + e)), by, by * by - f.d + 2 * s, f.t, sum);
+        add(x_[i] * x_[j], joint_[k][q] * up[static_cast<std::size_t>(f.d)] * (s + e == 0 ? 1 : quick(s + e)), by, by * by - f.d + 2 * s, f.t, sum);
       }
       r.x[i] += x_[j] * sum;
       r.x[j] += x_[i] * sum;
@@ -172,6 +182,21 @@ class Mixture {
     return r;
   }
   double pressure(double density) const { return 1000 * density * kR * kelvin_ * (1 + at(density, false).d); }
+  /// Density (mol/l) at a pressure from one nearby; 0 when there may be another state.
+  double density_near(double pressure, double x) const {
+    if (kelvin_ < 1.02 * r_.temperature) return 0;
+    const double aim = pressure / (1000 * kR * kelvin_);
+    for (int it = 0; it < 12; ++it) {
+      const Residual q = at(x, false);
+      const double slope = 1 + 2 * q.d + q.dd;
+      if (!(slope > 0.05)) return 0;
+      const double next = x - (x * (1 + q.d) - aim) / slope;
+      if (!(next > 0.3 * x && next < 3 * x)) return 0;
+      if (std::fabs(next - x) <= 1e-12 * x) return next;
+      x = next;
+    }
+    return 0;
+  }
   /// Density (mol/l) at a pressure: of the stable state, that of the lowest Gibbs energy.
   double density(double pressure) const {
     const double most = 3.4 / r_.volume, aim = pressure / (1000 * kR * kelvin_);  // mol/l of an ideal gas
@@ -219,8 +244,8 @@ class Mixture {
   Parts x_;
   Reducing r_;
   double kelvin_;
-  std::array<std::vector<double>, kParts> pure_;
-  std::array<std::vector<double>, 2> joint_;
+  std::array<std::array<double, 24>, kParts> pure_;  // no pure gas has more terms
+  std::array<std::array<double, 6>, 2> joint_;
 };
 
 /// Viscosity of a gas at low pressure (Pa s).
@@ -248,8 +273,9 @@ double thin(int gas, double T) {
 double initial(double ratio) {
   constexpr double b[9] = {-19.572881, 219.73999, -1015.3226, 2471.01251, -3375.1717, 2491.6597, -787.26086, 14.085455, -0.34664158};
   constexpr double e[9] = {0, -0.25, -0.5, -0.75, -1, -1.25, -1.5, -2.5, -5.5};
+  const double l = det_log(ratio);
   double s = 0;
-  for (int k = 0; k < 9; ++k) s += b[k] * power(ratio, e[k]);
+  for (int k = 0; k < 9; ++k) s += b[k] * quick(e[k] * l);
   return s;
 }
 /// What pressure adds to the viscosity of a pure gas (Pa s), at a density (mol/l).
@@ -391,7 +417,8 @@ double molar_mass(const Amounts& y) {
   return m;
 }
 
-GasState gas(const Amounts& y, double pressure, double T) {
+namespace {
+GasState state(const Amounts& y, double pressure, double T, double volume, GasSlopes* slopes) {
   check(pressure, T, 0);
   double sum = 0;
   Parts x{};
@@ -401,7 +428,8 @@ GasState gas(const Amounts& y, double pressure, double T) {
   }
   if (!(std::fabs(sum - 1) < 1e-6)) throw Error(ErrorCode::InvalidArgument, "fluid properties: the mole fractions of a gas must add up to 1");
   const Mixture m(x, T);
-  const double rho = m.density(pressure);  // mol/l
+  double rho = volume > 0 ? m.density_near(pressure, 0.001 / volume) : 0;  // mol/l
+  if (rho == 0) rho = m.density(pressure);
   const Residual q = m.at(rho, true);
   GasState r;
   const double mass = molar_mass(y);
@@ -430,7 +458,23 @@ GasState gas(const Amounts& y, double pressure, double T) {
   r.viscosity = mixed_viscosity(y, T, rho);
   const Parts f = m.log_fugacity(q);
   for (std::size_t i = 0; i < kGases; ++i) r.log_fugacity[i] = f[i];
+  if (slopes) {
+    const double h = 1e-5, up = rho * r.compressibility;  // of the density by pressure
+    const Parts g = m.log_fugacity(m.at(rho * (1 + h), true));
+    slopes->density = r.density * r.compressibility;
+    slopes->viscosity = (mixed_viscosity(y, T, rho * (1 + h)) - r.viscosity) / (rho * h) * up;
+    for (std::size_t i = 0; i < kGases; ++i) slopes->log_fugacity[i] = (g[i] - f[i]) / (rho * h) * up;
+  }
   r.log_fugacity_water = water_trace(y, T, pressure, r.molar_volume);
+  return r;
+}
+
+}  // namespace
+GasState gas(const Amounts& y, double pressure, double T) { return state(y, pressure, T, 0, nullptr); }
+GasSlopes gas_slopes(const Amounts& y, double pressure, double T, double& volume) {
+  GasSlopes r;
+  r.at = state(y, pressure, T, volume, &r);
+  volume = r.at.molar_volume;
   return r;
 }
 
