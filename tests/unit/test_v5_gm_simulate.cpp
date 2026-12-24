@@ -228,7 +228,7 @@ TEST_CASE("S1 simulate: both kinds of side, checks C46 to C51 and C55, files, an
     ++files;
     CHECK(read_file(e.path()) == read_file(b / fs::relative(e.path(), a)));
   }
-  CHECK(files == 3 + 3 + 2 * 2 + 2 * 2 * 4);  // reports; wells, faults, fault points; time indices; cells and walls
+  CHECK(files == 3 + 3 + 2 * 2 + 2 * 2 * 4 + 3);  // reports; wells, faults, fault points; time indices; cells and walls; for a restart: the run and its two sides
   // the margin lies between the critical change at its place less the highest pressure, and that change
   const auto m = v2fx::build_text(text);
   const double z0 = 1e-9;
@@ -556,7 +556,7 @@ TEST_CASE("S6 simulate with mechanics: checks C52 and C53, files, margins from t
     ++files;
     CHECK(read_file(e.path()) == read_file(b / fs::relative(e.path(), a)));
   }
-  CHECK(files == 3 + 3 + 2 * 2 + 2 * 2 * 4 + 4);  // as without mechanics; start: stress along wells and cells; faults: stress, and at fixed points
+  CHECK(files == 3 + 3 + 2 * 2 + 2 * 2 * 4 + 3 + 4 + 2);  // as without mechanics; start: stress along wells and cells; faults: stress, and at fixed points; for a restart: the rock of both sides
   // before injection: the margin of the stress block at its place, but for what the balance changed (at most 0.5 MPa)
   CHECK(r.stresses.size() == 1 + 2 * 4);
   const auto& start = r.stresses.front();
