@@ -31,6 +31,9 @@ HALF = [0, 20, 45, 75, 110, 150, 200, 260, 330, 420, 540, 700, 950, 1350, 2000, 
 YEAR = 365.25 * 86400
 TIMES = [0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 5.0, 7.5, 10.0]
 RATE = 0.2e9 / YEAR  # kg/s
+# The brine of GEOS (Phillips) gives way by 5.61e-10 1/Pa here, that of Stratonix by 3.92e-10 (water without salt: 4.3e-10). So that the solvers
+# can be compared, the pores of GEOS give way by as much less than the 4.0e-10 1/Pa of the case.
+PORES = 4.0e-10 - (5.61e-10 - 3.92e-10)
 
 lst = lambda v: "{ " + ", ".join("%.10g" % x for x in v) + " }"
 ones = lambda n: "{ " + ", ".join(["1"] * n) + " }"
@@ -194,7 +197,7 @@ def write(folder):
       pressureCoordinates="{{ 1e5, 5e7 }}" pressureInterval="1e5" temperatureCoordinates="{{ 313.15, 333.15 }}" temperatureInterval="5" salinity="1.0"/>
     <CompressibleSolidConstantPermeability name="rock" solidModelName="nothing" porosityModelName="porosity" permeabilityModelName="permeability"/>
     <NullModel name="nothing"/>
-    <PressurePorosity name="porosity" defaultReferencePorosity="0.2" referencePressure="1.025e7" compressibility="4.0e-10"/>
+    <PressurePorosity name="porosity" defaultReferencePorosity="0.2" referencePressure="1.025e7" compressibility="{PORES:.4g}"/>
     <ConstantPermeability name="permeability" permeabilityComponents="{{ 1.9738466e-13, 1.9738466e-13, 1.9738466e-14 }}"/>
     <BrooksCoreyRelativePermeability name="relperm" phaseNames="{{ gas, water }}" phaseMinVolumeFraction="{{ 0.0, 0.2 }}" phaseRelPermExponent="{{ 2.0, 4.0 }}" phaseRelPermMaxValue="{{ 0.5, 1.0 }}"/>
     <BrooksCoreyCapillaryPressure name="cappres" phaseNames="{{ gas, water }}" phaseMinVolumeFraction="{{ 0.0, 0.2 }}" phaseCapPressureExponentInv="{{ 2.0, 2.0 }}" phaseEntryPressure="{{ 5.0e3, 0.0 }}" capPressureEpsilon="0.0004"/>
