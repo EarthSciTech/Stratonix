@@ -858,6 +858,88 @@ TEST_CASE("S19 simulate: salt that creeps, one-way and two-way, and faster where
   std::printf("  after 1 year %.3g in warm salt\n", warm.yielded[1].strain);
   CHECK(warm.yielded[1].strain > one.yielded[1].strain);
 }
+std::string co2_text() { return read_file(stxtest::source_dir() + "/examples/co2_near_fault.yaml"); }
+/// The CO2 example on a small mesh.
+std::string co2_small(const std::string& times) {
+  std::string s = co2_text();
+  s = swap(swap(swap(s, "{fault: \"300 m", "{fault: \"500 m"), "well: \"150 m", "well: \"300 m"), "far: \"1500 m", "far: \"3000 m");
+  s = swap(swap(s, "default: \"300 m", "default: \"400 m"), "Caprock: \"75 m", "Caprock: \"150 m");
+  return swap(s, "times: \"[1, 5, 10, 20] yr", "times: \"" + times + " yr");
+}
+std::string no_mechanics(std::string s) { return swap(swap(s, "  initial_stress: {method: balance, from: stress}\n", ""), "  mechanics: {coupling: one_way}\n", ""); }
+TEST_CASE("S20 simulate with CO2 and brine: balances, trapping after injection, the plume and its outline, the same bytes for any number of threads") {
+  const auto one = fresh("co2_1"), three = fresh("co2_3");
+  const auto text = no_mechanics(co2_small("[5, 10]"));
+  const auto r = simulate(text, one, 1);
+  CHECK(r.converged);
+  CHECK(r.checks.passed());
+  int balances = 0;
+  for (auto& q : r.checks.results) balances += q.id == "C49";
+  CHECK(balances == 4);  // CO2 and brine, open and closed sides
+  REQUIRE(r.plume.size() == 4);
+  const auto &a = r.plume[0], &b = r.plume[1];
+  std::printf("  after 5 and 10 years: put in %.4f, %.4f Mt; trapped %.4f, %.4f Mt; plume %.2f, %.2f km2\n", 1e-9 * a.injected, 1e-9 * b.injected, 1e-9 * a.trapped, 1e-9 * b.trapped, 1e-6 * a.area, 1e-6 * b.area);
+  CHECK_NEAR(a.injected, 2.5e9, 1e4);
+  CHECK_NEAR(b.injected, 2.5e9, 1e4);
+  CHECK_NEAR(a.free + a.trapped + a.outflow, a.injected, 1e-6 * a.injected);
+  CHECK_NEAR(b.free + b.trapped + b.outflow, b.injected, 1e-6 * b.injected);
+  CHECK(b.trapped > 0.1 * b.injected);
+  CHECK(a.trapped < 0.05 * a.injected);
+  CHECK(b.area >= a.area);
+  for (auto& [unit, kg] : b.in_unit)
+    if (unit == "Caprock") CHECK(kg < 1);  // its entry pressure is far above what a thin plume asks for
+  CHECK(fs::exists(one / "simulate" / "co2.csv"));
+  const auto outline = csv(one / "simulate" / "plume_outline.csv");
+  CHECK(outline.size() > 20);
+  CHECK(read_file(one / "simulate" / "cells_open_1.vtu").find("co2_saturation") != std::string::npos);
+  simulate(text, three, 3);
+  for (auto& e : fs::recursive_directory_iterator(one))
+    if (e.is_regular_file() && e.path().filename() != "manifest.json") CHECK(read_file(e.path()) == read_file(three / fs::relative(e.path(), one)));
+}
+TEST_CASE("S21 simulate: CO2 that is there before injection stays at rest") {
+  auto text = no_mechanics(co2_small("[1, 10]"));
+  text = swap(text, "rate: \"0.5 Mt/yr", "rate: \"0 Mt/yr");
+  text = swap(text, "  co2:\n", "  co2:\n    before: [{unit: Reservoir, free_water_level: " + a("1100 m") + "}]\n");
+  const auto r = simulate(text, fresh("co2_rest"));
+  CHECK(r.checks.passed() || r.converged);  // C51 compares sides, and here nothing changes with either
+  REQUIRE(r.plume.size() == 4);
+  double most = 0;
+  for (auto& f : r.faults) most = std::max({most, std::fabs(f.highest[0]), std::fabs(f.highest[1])});
+  std::printf("  %.1f Mt there; after 10 years %.3g of it left, %.3g trapped; pressure changed by %.3g Pa at the fault\n", 1e-9 * r.plume[0].free, r.plume[1].outflow / r.plume[1].free, r.plume[1].trapped / r.plume[1].free, most);
+  CHECK(r.plume[0].free > 1e9);
+  CHECK(std::fabs(r.plume[1].outflow) <= 1e-5 * r.plume[1].free);
+  CHECK(r.plume[1].trapped <= 1e-4 * r.plume[1].free);
+  CHECK(most <= 100);
+  // also on tetrahedra, where a tenth of the conductances is negative
+  const auto t = simulate(swap(swap(text, "mesher: auto", "mesher: cut_tetrahedra"), "times: \"[1, 10] yr", "times: \"[10] yr"), fresh("co2_rest_tetrahedra"));
+  CHECK(t.converged);
+  std::printf("  tetrahedra: after 10 years %.3g of it left, %.3g trapped\n", t.plume[0].outflow / t.plume[0].free, t.plume[0].trapped / t.plume[0].free);
+  CHECK(std::fabs(t.plume[0].outflow) <= 1e-5 * t.plume[0].free);
+  CHECK(t.plume[0].trapped <= 1e-4 * t.plume[0].free);
+}
+TEST_CASE("S22 simulate with CO2 and brine and two-way coupling: checks C49 and C56, pressures near those of one-way coupling; and cold CO2") {
+  const auto text = co2_small("[0.1]");
+  const auto one = simulate(text, fresh("co2_one_way")), two = simulate(swap(text, "coupling: one_way", "coupling: two_way"), fresh("co2_two_way"));
+  CHECK(one.checks.passed());
+  CHECK(two.converged);
+  CHECK(two.checks.passed());
+  for (auto& q : two.checks.results)
+    if (q.id == "C49" || q.id == "C56") std::printf("  %s %s: %.3g\n", q.id.c_str(), q.subject.c_str(), q.value);
+  REQUIRE(one.faults.size() == two.faults.size());
+  for (std::size_t k = 0; k < one.faults.size(); ++k) CHECK_NEAR(two.faults[k].highest[0], one.faults[k].highest[0], 0.2 * one.faults[k].highest[0]);
+  // CO2 of 20 degC into rock of about 45 degC
+  auto cold = no_mechanics(co2_small("[5]"));
+  cold = swap(cold, "  fluid:\n", "  fluid:\n    heat_capacity: " + a("4.1 MJ/m3/K") + "\n");
+  cold = swap(cold, "  co2:\n", "  temperature: {surface: " + a("10 degC") + ", gradient: " + a("30 K/km") + "}\n  co2:\n    heat_capacity: " + a("2 kJ/kg/K") + "\n");
+  cold = swap(cold, "      completion: C1\n", "      completion: C1\n      temperature: " + a("20 degC") + "\n");
+  for (const char* unit : {"Overburden", "Caprock", "Reservoir", "Underburden"}) cold = with_keys(cold, unit, "conductivity: " + a("2.5 W/m/K") + ", heat_capacity: " + a("2.3 MJ/m3/K"));
+  const auto c = simulate(cold, fresh("co2_cold"));
+  CHECK(c.checks.passed());
+  REQUIRE(c.warmed.size() == 2);
+  std::printf("  coldest %.2f K\n", c.warmed[0].coldest);
+  CHECK(c.warmed[0].coldest < -1);
+  CHECK(c.warmed[0].coldest > -29);
+}
 TEST_CASE("S11 weak cells give as much as a fault with the springs they stand for") {
   // two layers of 100 m with a fault between them, pressed from above without sideways strain
   VolumeMesh m;

@@ -323,7 +323,14 @@ Mechanics (parts GM-6 and GM-7):
 - More rock laws (part GM-9) are in `engines/rocklaw.hpp`, each as one step from stress and strain to stress, with its tangent:
   `softening_step`, `cam_clay_step`, `creep_step`; `layered_stiffness` replaces the elastic matrix. `solve` treats the
   first three alike (`Yielding`). A new law needs its step, a vector in `Plasticity`, and what it must remember in `State`.
-- Heat (part GM-9): `flow::Heat`. After every pressure step the change of temperature is solved with that step's flow,
+- CO2 and brine (part GM-9) are in `engines/twophase.cpp`, `run_two_phase`. Every node has a control volume; `flow::links` gives the
+  conductances between nodes, by rock. A node at the boundary of two rocks has one capillary pressure and a saturation for each
+  rock. The unknowns are the brine pressure and the saturation in the rock with the lowest entry pressure. Newton steps are
+  solved by BiCGStab with `PressureFirst`: multigrid for the pressure, then incomplete factors for both. What is left without balance
+  in a step goes into the next one. Conductances are taken at the corners of the cells and along and across the layers, so that nearly
+  all are positive; negative ones push CO2 the wrong way and are left out near CO2. A test for changes here: CO2 at rest must
+  stay at rest (S21).
+- Heat (part GM-9): `flow::HeatCarrier`, for one and for two fluids. `flow::Heat`. After every pressure step the change of temperature is solved with that step's flow,
   upwind and implicit. The rock takes it through `expansion` and `temperature_change`.
 - `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration
   points, not once per cell: a stress that grows evenly with depth is then in balance on any mesh. The

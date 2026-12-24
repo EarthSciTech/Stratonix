@@ -4988,6 +4988,56 @@
             }
           }
         },
+        "co2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "density",
+            "viscosity"
+          ],
+          "description": "CO2 and brine as separate fluids (section 9.4). One value for density and viscosity, or a table by pressure.",
+          "properties": {
+            "pressure": {
+              "$ref": "#/$defs/param"
+            },
+            "density": {
+              "$ref": "#/$defs/param"
+            },
+            "viscosity": {
+              "$ref": "#/$defs/param"
+            },
+            "compressibility": {
+              "$ref": "#/$defs/param"
+            },
+            "heat_capacity": {
+              "$ref": "#/$defs/param"
+            },
+            "outline": {
+              "$ref": "#/$defs/param",
+              "description": "CO2 saturation that bounds the plume in the reports (0.01 when not given)."
+            },
+            "before": {
+              "type": "array",
+              "description": "CO2 that is there before injection, at rest above a free water level.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "unit",
+                  "free_water_level"
+                ],
+                "properties": {
+                  "unit": {
+                    "type": "string"
+                  },
+                  "free_water_level": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
+              }
+            }
+          }
+        },
         "temperature": {
           "type": "object",
           "additionalProperties": false,
@@ -5144,6 +5194,64 @@
               "creep_temperature": {
                 "$ref": "#/$defs/param"
               },
+              "curves": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Relative permeability and capillary pressure for CO2 and brine; with `simulate.co2`. Corey curves with Brooks-Corey (pore_index) or van Genuchten capillary pressure, or a table.",
+                "properties": {
+                  "like": {
+                    "type": "string",
+                    "description": "Takes what is not given here from this unit."
+                  },
+                  "residual_water": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "residual_co2": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "water_exponent": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "co2_exponent": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "co2_end_point": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "entry_pressure": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "pore_index": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "van_genuchten": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "table": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "co2_saturation",
+                      "water_permeability",
+                      "co2_permeability"
+                    ],
+                    "properties": {
+                      "co2_saturation": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "water_permeability": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "co2_permeability": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "capillary_pressure": {
+                        "$ref": "#/$defs/param"
+                      }
+                    }
+                  }
+                }
+              },
               "young_across": {
                 "$ref": "#/$defs/param"
               },
@@ -5294,6 +5402,64 @@
               },
               "permeability_along": {
                 "$ref": "#/$defs/param"
+              },
+              "curves": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Relative permeability and capillary pressure for CO2 and brine; with `simulate.co2`. Corey curves with Brooks-Corey (pore_index) or van Genuchten capillary pressure, or a table.",
+                "properties": {
+                  "like": {
+                    "type": "string",
+                    "description": "Takes what is not given here from this unit."
+                  },
+                  "residual_water": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "residual_co2": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "water_exponent": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "co2_exponent": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "co2_end_point": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "entry_pressure": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "pore_index": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "van_genuchten": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "table": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "co2_saturation",
+                      "water_permeability",
+                      "co2_permeability"
+                    ],
+                    "properties": {
+                      "co2_saturation": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "water_permeability": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "co2_permeability": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "capillary_pressure": {
+                        "$ref": "#/$defs/param"
+                      }
+                    }
+                  }
+                }
               },
               "friction_after": {
                 "$ref": "#/$defs/param",

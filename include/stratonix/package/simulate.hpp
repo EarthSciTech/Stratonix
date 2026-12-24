@@ -43,6 +43,15 @@ struct FaultSlip {
   double slip = 0, opening = 0;                  ///< largest so far, and now (m)
   Vec3 where;                                    ///< place of the largest slip
 };
+/// Where the CO2 is at one output time; with simulate.co2. Masses in kg.
+struct Plume {
+  std::string sides;
+  double time = 0;                               ///< s
+  double injected = 0, free = 0, trapped = 0, outflow = 0, produced = 0;
+  double area = 0;                               ///< m2 of the map under which some cell holds more than the outline saturation
+  double reach = 0, top = kNaN;                  ///< m: farthest from an injection well; shallowest depth
+  std::vector<std::pair<std::string, double>> in_unit, through_fault;  ///< kg; through a fault: from footwall to hanging wall
+};
 /// Rock of one unit that yields, compacts or creeps, at one output time (0: before injection).
 struct Yielded {
   std::string sides, unit;
@@ -65,6 +74,7 @@ struct SimulateResult {
   CheckReport checks;                            ///< C46 to C56
   std::vector<FaultPressure> faults;
   std::vector<FaultStress> stresses;             ///< with mechanics only
+  std::vector<Plume> plume;                      ///< with simulate.co2 only
   std::vector<Warmed> warmed;                    ///< with simulate.temperature only
   std::vector<Yielded> yielded;                  ///< with plastic rock only
   std::vector<FaultSlip> slips;                  ///< with frictional faults only

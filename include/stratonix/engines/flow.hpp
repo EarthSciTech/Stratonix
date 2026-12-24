@@ -43,11 +43,13 @@ struct Heat {
   double fluid_capacity = 0;         ///< J/(m3 K)
   std::vector<double> initial;       ///< per node, degC
   std::vector<double> injected;      ///< per well: temperature of the fluid that enters the rock, degC
+  double gas_capacity = 0;           ///< J/(kg K): of CO2 (two fluids only)
 };
 struct Input {
   const VolumeMesh* mesh = nullptr;
   const std::vector<Overlap>* overlaps = nullptr;  ///< joins the fault walls; null when there are none
   std::vector<std::array<double, 3>> permeability; ///< per cell, m2: x, y, z
+  std::vector<Vec3> across;                        ///< per cell, or empty: across the layers; permeability is then along (x) and across (z) them
   std::vector<double> storage;                     ///< per cell, 1/Pa: S of equation 6
   double viscosity = 0;                            ///< Pa s
   std::vector<FaultRock> faults;                   ///< per fault of the mesh
@@ -61,6 +63,7 @@ struct Input {
   LinearOptions linear;
   bool limit = true;                               ///< false undershoots are removed (without two-way coupling)
   std::vector<int> restrained;                     ///< nodes whose false couplings are taken out in every step (Result::restrained of a run without two-way coupling)
+  bool at_corners = false;                         ///< conductances taken at the corners of the cells alone, as for two fluids: joins nodes along edges only
   const Heat* heat = nullptr;
   const Exchange* exchange = nullptr;              ///< two-way coupling; `storage` is then 1/M of equation 17
 };
@@ -96,23 +99,100 @@ struct Equation {
   std::vector<std::size_t> diagonal;
 };
 Equation equation(const Input& in);
+/// Carries heat through the rock and with whatever flows, one time step after the other (implicit).
+class HeatCarrier {
+ public:
+  /// Takes mesh, overlaps, faults and heat from `in`. fixed: per node, 1 where the temperature stays.
+  HeatCarrier(const Input& in, std::vector<char> fixed);
+  /// Capacity of what flows (W/K): into the row's node from the column's; into a node from wells; and that times its
+  /// temperature less the one of the node before the change (W).
+  struct Flow { Triplets inflow; std::vector<double> well, source; };
+  bool step(const Flow& f, double dt);
+  std::vector<double> warmer;        ///< per node: change of temperature so far (K)
+  double coldest = 0, warmest = 0;   ///< at any time
+
+ private:
+  Equation conduction_;
+  std::vector<double> initial_;
+  std::vector<char> fixed_;
+};
 
 /// Equivalent radius of a well's nodes in this mesh, by a local solve (m).
 double equivalent_radius(const Input& in, std::size_t well);
 
-/// Two incompressible fluids (step 5.4, first form): node-centred control volumes, upstream mobility.
-struct Corey { double residual_water = 0, residual_gas = 0, exponent_water = 1, exponent_gas = 1, end_gas = 1; };
+/// Conductance (m3) between two nodes through one kind of rock, or across or along a fault: flow from a to b is
+/// value / viscosity times the fall of the potential. `rock`: as given for the cell, or -1 - fault.
+struct Link { int a = 0, b = 0, rock = 0; double value = 0; bool through = false; };  ///< through: across a fault
+std::vector<Link> links(const Input& in, const std::vector<int>& rock_of_cell);
+/// Conductance between the bore hole and every node of a well (m3, to be divided by the viscosity); empty without a radius.
+std::vector<double> well_index(const Input& in, std::size_t well, double* equivalent_radius = nullptr);
+
+/// Relative permeability and capillary pressure of one rock (step 5.4). Corey curves: water ((1 - S - residual_water) /
+/// (1 - residual_water))^exponent_water, CO2 end_gas (S / (1 - residual_water))^exponent_gas while S grows. When it falls,
+/// CO2 is trapped after Land (1968); residual_gas is the most that stays. Capillary pressure: none, Brooks-Corey
+/// (entry_pressure, pore_index), or van Genuchten (entry_pressure is 1 / alpha, van_genuchten is m); or all from a table.
+struct Corey {
+  double residual_water = 0, residual_gas = 0, exponent_water = 1, exponent_gas = 1, end_gas = 1;
+  double entry_pressure = 0, pore_index = 0, van_genuchten = 0;  ///< Pa, -, -
+  std::vector<double> gas, water_permeability, gas_permeability, capillary;  ///< table by CO2 saturation, from 0; Pa
+};
+/// Density and viscosity: one entry with a compressibility, or a table by pressure.
+struct Fluid { std::vector<double> pressure, density, viscosity; double compressibility = 0; };  ///< Pa, kg/m3, Pa s, 1/Pa
+/// CO2 and brine as separate fluids (section 9.4): node-centred control volumes, upstream mobility, all unknowns together.
 struct TwoPhaseInput {
   const VolumeMesh* mesh = nullptr;
+  const std::vector<Overlap>* overlaps = nullptr;
   std::vector<std::array<double, 3>> permeability;
+  std::vector<Vec3> across;                     ///< as Input::across
   std::vector<double> porosity;                 ///< per cell
-  std::vector<Corey> curves;                    ///< per unit
-  double viscosity_water = 0, viscosity_gas = 0, density_water = 0, density_gas = 0, gravity = 0;
-  std::vector<std::pair<int, double>> gas_injection;  ///< node, m3/s
-  std::vector<std::pair<int, double>> fixed;          ///< node, pressure
-  double end = 0;
+  std::vector<double> storage;                  ///< per cell, 1/Pa: growth of the pores with pressure, without the fluids (empty: none)
+  std::vector<int> rock;                        ///< per cell: its curves (empty: the first)
+  std::vector<Corey> curves;                    ///< per rock
+  std::function<FaultRock(int, const Vec3&)> fault_rock;
+  std::vector<Corey> fault_curves;              ///< per fault: its rock has an entry pressure of its own
+  double viscosity_water = 0, viscosity_gas = 0, density_water = 0, density_gas = 0;  ///< constants, where `water` and `gas` are empty
+  Fluid water, gas;
+  double gravity = 0;
+  std::vector<double> initial;                  ///< brine pressure per node (Pa; empty: 0). It is taken as steady while there is brine alone
+  std::vector<double> initial_gas;              ///< CO2 saturation per node (empty: none)
+  std::vector<std::pair<int, double>> gas_injection;  ///< node, m3/s of CO2 at the start
+  std::vector<Well> wells;                      ///< rate above 0: kg/s of CO2; below 0: m3/s taken out, of what flows there; max_pressure above the initial one
+  std::vector<std::pair<int, double>> fixed;    ///< node, brine pressure: outside there is as much of the model's first state as it takes
+  double end = 0, first_step = 0, longest_step = 0;  ///< s; first_step 0: end / 1000
+  std::vector<double> steps;                    ///< the ends of the steps, to repeat those of another run (empty: chosen)
+  double change = 0.2;                          ///< steps are chosen so that no saturation changes much more than this
+  std::vector<double> output_times;
+  const Exchange* exchange = nullptr;           ///< two-way coupling, by the change of the pressure that the pores feel
+  std::vector<double> opens;                    ///< per cell, 1/Pa: how the volume the rock opens at a node is divided between the rocks there (empty: by their pores)
+  const Heat* heat = nullptr;
 };
-struct TwoPhaseResult { std::vector<double> pressure, gas_saturation; double injected = 0, in_place = 0, produced = 0; };
+/// The state at one time. Saturations of a node hold in the rock there with the lowest entry pressure.
+struct TwoPhaseState {
+  double time = 0;
+  std::vector<double> water_pressure, gas_pressure, gas_saturation;  ///< per node
+  std::vector<double> change;                   ///< per node: change of the mean pressure in the pores, by saturation (Pa)
+  std::vector<double> warmer;                   ///< per node: change of temperature (K; with heat only)
+  std::vector<double> cell_gas, cell_free, cell_trapped;  ///< per cell: saturation; kg that can move, and that is trapped
+  double injected = 0, in_place = 0, trapped = 0, outflow = 0, produced = 0;  ///< kg of CO2 so far
+  std::vector<double> through_fault;            ///< kg of CO2 so far, from footwall to hanging wall
+};
+struct TwoPhaseResult {
+  std::vector<double> pressure, gas_saturation; ///< at the end: of the brine; per node
+  double injected = 0, in_place = 0, produced = 0;  ///< m3 of CO2 at the density of the start; produced: wells and outflow
+  std::vector<TwoPhaseState> at_times;
+  std::vector<double> step_ends;                ///< s
+  std::vector<WellResult> wells;                ///< rate as given
+  double backward = 0;                          ///< share of the conductances that is negative, which poor cells cause; they are left out where there is CO2
+  double balance_gas = 0, balance_water = 0;    ///< kg without account over kg that moved
+  double coldest = 0, warmest = 0;              ///< changes of temperature at any time (K)
+  int steps = 0, repeated = 0, newton_iterations = 0, linear_iterations = 0;
+  int exchanges = 0, most_exchanges = 0;        ///< solutions of the rock, in all and in one step
+  bool converged = false;
+};
 TwoPhaseResult run_two_phase(const TwoPhaseInput& in);
+/// CO2 saturation of a rock at a capillary pressure (Pa).
+double gas_saturation(const Corey& curves, double capillary_pressure);
+/// Density (kg/m3) at a pressure (Pa).
+double density(const Fluid& f, double pressure);
 
 }  // namespace stratonix::flow

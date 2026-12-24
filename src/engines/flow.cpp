@@ -29,11 +29,12 @@ struct Cells {
   std::vector<size_t> at{0};               // first entry of a cell in `stiffness`
 };
 /// Integration points for vertical flow in prisms and hexahedra: the corners in the horizontal plane, two points in the
-/// vertical. Exact for linear pressures in prisms, and in hexahedra whose plan view is a parallelogram.
-const std::vector<ShapePoint>& corner_quadrature(CellType t) {
-  static const auto make = [](CellType c) {
+/// vertical. Exact for linear pressures in prisms, and in hexahedra whose plan view is a parallelogram. `nodes`: at the
+/// corners of the cell in all directions.
+const std::vector<ShapePoint>& corner_quadrature(CellType t, bool nodes = false) {
+  static const auto make = [](CellType c, bool nodes) {
     std::vector<ShapePoint> q;
-    const double e = 1 / std::sqrt(3.0);
+    const double e = nodes ? 1 : 1 / std::sqrt(3.0);
     static const double C[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
     for (double z : {-e, e})
       for (int at = 0; at < (c == CellType::Prism ? 3 : 4); ++at) {
@@ -55,11 +56,13 @@ const std::vector<ShapePoint>& corner_quadrature(CellType t) {
       }
     return q;
   };
-  static const std::vector<ShapePoint> prism = make(CellType::Prism), hexahedron = make(CellType::Hexahedron);
-  return t == CellType::Prism ? prism : hexahedron;
+  static const std::vector<ShapePoint> prism = make(CellType::Prism, false), hexahedron = make(CellType::Hexahedron, false), prism_nodes = make(CellType::Prism, true), hexahedron_nodes = make(CellType::Hexahedron, true);
+  return t == CellType::Prism ? (nodes ? prism_nodes : prism) : (nodes ? hexahedron_nodes : hexahedron);
 }
 
-Cells cell_matrices(const VolumeMesh& m, const std::vector<std::array<double, 3>>& mobility, const std::vector<double>& storage) {
+/// `at_nodes`: prisms and hexahedra by their corners alone, which joins nodes along edges only (in boxes) and pushes no
+/// fluid the wrong way: for two fluids. Less exact in tapering cells.
+Cells cell_matrices(const VolumeMesh& m, const std::vector<std::array<double, 3>>& mobility, const std::vector<double>& storage, bool at_nodes = false, const std::vector<Vec3>& across = {}) {
   Cells r;
   for (size_t c = 0; c < m.cells(); ++c) {
     const size_t n = m.start[c + 1] - m.start[c];
@@ -73,6 +76,7 @@ Cells cell_matrices(const VolumeMesh& m, const std::vector<std::array<double, 3>
       const int* id = &m.cell_nodes[m.start[c]];
       const size_t n = m.start[c + 1] - m.start[c];
       const auto& k = mobility[c];
+      const Vec3 up = across.empty() ? Vec3{0, 0, 1} : across[c];
       double* H = &r.stiffness[r.at[c]];
       // Cells far wider than thick need care: with the usual points, vertical flow couples neighbours in one layer with
       // the wrong sign, and pressures undershoot. Taken at the corners it does not.
@@ -90,6 +94,13 @@ Cells cell_matrices(const VolumeMesh& m, const std::vector<std::array<double, 3>
           for (size_t i = 0; i < n; ++i) { x += m.nodes[S(id[i])] * q.d[i].x; y += m.nodes[S(id[i])] * q.d[i].y; z += m.nodes[S(id[i])] * q.d[i].z; }
           corners = corners && dot(x, cross(y, z)) > 0;
         }
+      bool alone = at_nodes && (m.type[c] == CellType::Prism || m.type[c] == CellType::Hexahedron);
+      if (alone)
+        for (auto& q : corner_quadrature(m.type[c], true)) {
+          Vec3 x, y, z;
+          for (size_t i = 0; i < n; ++i) { x += m.nodes[S(id[i])] * q.d[i].x; y += m.nodes[S(id[i])] * q.d[i].y; z += m.nodes[S(id[i])] * q.d[i].z; }
+          alone = alone && dot(x, cross(y, z)) > 0;
+        }
       auto add = [&](const ShapePoint& q, bool volume, double kx, double ky, double kz) {
         Vec3 x, y, z;  // derivatives of the position by the local coordinates
         for (size_t i = 0; i < n; ++i) {
@@ -105,11 +116,17 @@ Cells cell_matrices(const VolumeMesh& m, const std::vector<std::array<double, 3>
         for (size_t i = 0; i < n; ++i) g[i] = (yz * q.d[i].x + zx * q.d[i].y + xy * q.d[i].z) / J;
         for (size_t i = 0; i < n; ++i) {
           if (volume) r.storage[m.start[c] + i] += q.n[i] * w * storage[c];
-          for (size_t j = 0; j < n; ++j) H[i * n + j] += w * (kx * g[i].x * g[j].x + ky * g[i].y * g[j].y + kz * g[i].z * g[j].z);
+          for (size_t j = 0; j < n; ++j) {
+            if (across.empty()) { H[i * n + j] += w * (kx * g[i].x * g[j].x + ky * g[i].y * g[j].y + kz * g[i].z * g[j].z); continue; }
+            const double steep = dot(g[i], up) * dot(g[j], up);
+            H[i * n + j] += w * (kx * (dot(g[i], g[j]) - steep) + kz * steep);
+          }
         }
       };
-      for (auto& q : cell_quadrature(m.type[c])) add(q, true, k[0], k[1], corners ? 0 : k[2]);
-      if (corners)
+      for (auto& q : cell_quadrature(m.type[c])) add(q, true, alone ? 0 : k[0], alone ? 0 : k[1], corners || alone ? 0 : k[2]);
+      if (alone)
+        for (auto& q : corner_quadrature(m.type[c], true)) add(q, false, k[0], k[1], k[2]);
+      else if (corners)
         for (auto& q : corner_quadrature(m.type[c])) add(q, false, 0, 0, k[2]);
     }
   });
@@ -132,7 +149,7 @@ System assemble(const Input& in) {
   std::vector<std::array<double, 3>> mobility = in.permeability;
   for (auto& k : mobility)
     for (double& v : k) v /= in.viscosity;
-  const Cells cells = cell_matrices(m, mobility, in.storage);
+  const Cells cells = cell_matrices(m, mobility, in.storage, in.at_corners, in.across);
   s.storage.assign(n, 0.0);
   for (size_t q = 0; q < m.cell_nodes.size(); ++q) s.storage[S(m.cell_nodes[q])] += cells.storage[q];
   Triplets t;
@@ -239,6 +256,7 @@ void validate(const Input& in, bool coupled = false) {
     if (!(in.storage[k] > 0) && !(coupled && in.storage[k] == 0)) refuse("the storage of cell " + std::to_string(k) + " is not positive");
   }
   if (!(in.viscosity > 0)) refuse("the viscosity is not positive");
+  if (!in.across.empty() && in.across.size() != c) refuse("the direction across the layers is needed for every cell, or for none");
   if (!in.initial.empty() && in.initial.size() != n) refuse("the initial pressure is needed for every node");
   if (in.end > 0 && !(in.first_step > 0)) refuse("the first time step is not positive");
   if (!(in.growth >= 1)) refuse("time steps cannot shrink");
@@ -377,6 +395,7 @@ double equivalent_radius(const Input& in, size_t well) {
   l.storage.assign(b.cells(), 1.0);
   l.viscosity = 1;
   l.linear.tolerance = 1e-13;
+  l.at_corners = in.at_corners;
   for (auto& [from, to] : id) {
     const Vec3& p = m.nodes[S(from)];
     if (on.count(from) || !(outside.count(from) || off(p) >= reach - eps)) continue;
@@ -407,6 +426,148 @@ double equivalent_radius(const Input& in, size_t well) {
   return reach * det_exp(-2 * kPiF * height * p);
 }
 
+HeatCarrier::HeatCarrier(const Input& in, std::vector<char> fixed) : fixed_(std::move(fixed)) {
+  // Linear elements for conduction, capacity on the diagonal, and what the flow carries taken from where it comes from
+  // (upwind). No temperature can then leave the range of those around it.
+  const Heat& h = *in.heat;
+  const VolumeMesh& m = *in.mesh;
+  if (h.capacity.size() != m.cells() || h.conductivity.size() != m.cells() || h.initial.size() != m.nodes.size() || !(h.fluid_capacity > 0))
+    throw Error(ErrorCode::InvalidArgument, "heat: capacity and conductivity are needed for every cell, and the temperature for every node");
+  Input q;
+  q.mesh = in.mesh;
+  q.overlaps = in.overlaps;
+  q.viscosity = 1;
+  q.storage = h.capacity;
+  double mean = 0;
+  for (double k : h.conductivity) { q.permeability.push_back({k, k, k}); mean += k / static_cast<double>(m.cells()); }
+  q.faults = in.faults;
+  for (auto& f : q.faults) f = {mean, f.thickness, 0};
+  if (in.fault_rock) q.fault_rock = [&, mean](int f, const Vec3& p) { return FaultRock{mean, in.fault_rock(f, p).thickness, 0}; };
+  for (size_t i = 0; i < fixed_.size(); ++i)
+    if (fixed_[i]) q.fixed.push_back({static_cast<int>(i), 0.0});
+  validate(q);
+  conduction_ = assemble(q);
+  initial_ = h.initial;
+  warmer.assign(m.nodes.size(), 0.0);
+}
+bool HeatCarrier::step(const Flow& f, double dt) {
+  const size_t n = warmer.size();
+  const CsrMatrix I = csr_from_triplets(n, n, f.inflow);
+  std::vector<double> enters = f.well;
+  for (size_t i = 0; i < n; ++i)
+    for (size_t k = I.start[i]; k < I.start[i + 1]; ++k) enters[i] += I.val[k];
+  double fastest = 0;
+  for (size_t i = 0; i < n; ++i) fastest = std::max(fastest, enters[i] * dt / conduction_.storage[i]);
+  const int parts = std::clamp(static_cast<int>(std::ceil(0.5 * fastest)), 1, 20);
+  const double step = dt / parts;
+  Triplets e;
+  std::vector<double> still(n, 0.0);  // what the flow does to the temperature before injection
+  for (size_t i = 0; i < n; ++i) {
+    if (fixed_[i]) { e.add(static_cast<int>(i), static_cast<int>(i), 1.0); continue; }
+    e.add(static_cast<int>(i), static_cast<int>(i), conduction_.storage[i] / step + enters[i]);
+    for (size_t k = conduction_.H.start[i]; k < conduction_.H.start[i + 1]; ++k) e.add(static_cast<int>(i), conduction_.H.col[k], conduction_.H.val[k]);
+    for (size_t k = I.start[i]; k < I.start[i + 1]; ++k) {
+      const size_t j = S(I.col[k]);
+      if (!fixed_[j]) e.add(static_cast<int>(i), static_cast<int>(j), -I.val[k]);
+      still[i] += I.val[k] * (initial_[j] - initial_[i]);
+    }
+  }
+  const CsrMatrix B = csr_from_triplets(n, n, e);
+  const auto D = diagonal_preconditioner(B);
+  LinearOptions o;
+  o.tolerance = 1e-10;
+  for (int k = 0; k < parts; ++k) {
+    std::vector<double> b(n, 0.0);
+    for (size_t i = 0; i < n; ++i)
+      if (!fixed_[i]) b[i] = conduction_.storage[i] / step * warmer[i] + still[i] + f.source[i];
+    if (dot(b, b) == 0) { std::fill(warmer.begin(), warmer.end(), 0.0); continue; }
+    if (!solve_bicgstab(B, b, warmer, o, D.get()).converged) return false;
+  }
+  for (double v : warmer) { coldest = std::min(coldest, v); warmest = std::max(warmest, v); }
+  return true;
+}
+
+std::vector<double> well_index(const Input& in, size_t w, double* radius) {
+  const VolumeMesh& m = *in.mesh;
+  const Well& W = in.wells.at(w);
+  if (!(W.radius > 0)) return {};
+  const double re = equivalent_radius(in, w);
+  if (radius) *radius = re;
+  const double ln = det_log(re / W.radius) + W.skin;
+  if (!(ln > 0)) throw Error(ErrorCode::InvalidArgument, "well " + W.name + ": the cells around it are too small for its radius (equivalent radius " + fmt_shortest(re) + " m)");
+  std::vector<double> index;
+  // permeability x height: of the cells around each node, by half the distance to its neighbours in the well
+  std::vector<double> k(W.nodes.size(), 0.0), v(W.nodes.size(), 0.0);
+  std::map<int, size_t> at;
+  for (size_t i = 0; i < W.nodes.size(); ++i) at[W.nodes[i]] = i;
+  double top = -1e300, base = 1e300;
+  for (int i : W.nodes) { top = std::max(top, m.nodes[S(i)].z); base = std::min(base, m.nodes[S(i)].z); }
+  const auto beside = open_layers(m, {W.nodes.begin(), W.nodes.end()}, top, base, true);
+  for (size_t c = 0; c < m.cells(); ++c) {
+    if (!beside[c]) continue;
+    const double vol = cell_volume(m, c), kh = std::sqrt(in.permeability[c][0] * in.permeability[c][1]);
+    for (size_t q = m.start[c]; q < m.start[c + 1]; ++q)
+      if (const auto i = at.find(m.cell_nodes[q]); i != at.end()) { k[i->second] += vol * kh; v[i->second] += vol; }
+  }
+  std::vector<std::pair<double, size_t>> z;
+  for (size_t i = 0; i < W.nodes.size(); ++i) z.push_back({m.nodes[S(W.nodes[i])].z, i});
+  std::sort(z.begin(), z.end());
+  index.assign(W.nodes.size(), 0.0);
+  for (size_t i = 0; i + 1 < z.size(); ++i)
+    for (size_t j : {z[i].second, z[i + 1].second}) index[j] += 0.5 * (z[i + 1].first - z[i].first) * k[j] / std::max(v[j], 1e-300);
+  for (double& c : index) c *= 2 * kPiF / ln;
+  return index;
+}
+
+std::vector<Link> links(const Input& in, const std::vector<int>& rock_of_cell) {
+  const VolumeMesh& m = *in.mesh;
+  const Cells cells = cell_matrices(m, in.permeability, std::vector<double>(m.cells(), 1.0), true, in.across);
+  std::map<std::tuple<int, int, int, bool>, double> sum;
+  auto add = [&](int a, int b, int rock, bool through, double v) {
+    if (a != b && v != 0) sum[{std::min(a, b), std::max(a, b), rock, through}] += v;
+  };
+  for (size_t c = 0; c < m.cells(); ++c) {
+    const int* id = &m.cell_nodes[m.start[c]];
+    const size_t k = m.start[c + 1] - m.start[c];
+    for (size_t i = 0; i < k; ++i)
+      for (size_t j = i + 1; j < k; ++j) add(id[i], id[j], rock_of_cell.empty() ? 0 : rock_of_cell[c], false, -cells.stiffness[cells.at[c] + i * k + j]);
+  }
+  std::vector<Link> across;
+  if (in.overlaps && !in.overlaps->empty()) {
+    auto rock_at = [&](int fault, const Vec3& p) { return in.fault_rock ? in.fault_rock(fault, p) : in.faults.at(S(fault)); };
+    std::map<std::tuple<int, int, int>, double> walls;
+    for (auto& j : fem::facing_nodes(fem::wall_points(m, *in.overlaps))) {
+      const FaultRock f = rock_at(j.fault, m.nodes[S(j.node)]);
+      const double c = f.permeability / f.thickness * j.area;
+      // from every node of one wall to every node of the other, so that no two nodes of one wall push each other
+      for (auto& [a, wa] : j.weight)
+        for (auto& [b, wb] : j.weight)
+          if (wa < 0 && wb > 0 && c > 0) walls[{a, b, j.fault}] -= c * wa * wb;
+    }
+    for (auto& [k, v] : walls) across.push_back({std::get<0>(k), std::get<1>(k), -1 - std::get<2>(k), v, true});
+    for (auto& w : m.walls) {
+      Vec3 mid;
+      const int corners = w.node[3] < 0 ? 3 : 4;
+      for (int k = 0; k < corners; ++k) mid += m.nodes[S(w.node[S(k)])] / corners;
+      const FaultRock f = rock_at(w.fault, mid);
+      if (f.along == 0) continue;
+      for (int k = 1; k + 1 < corners; ++k) {
+        const int id[3] = {w.node[0], w.node[S(k)], w.node[S(k + 1)]};
+        const Vec3 p[3] = {m.nodes[S(id[0])], m.nodes[S(id[1])], m.nodes[S(id[2])]};
+        const double twice = norm(cross(p[1] - p[0], p[2] - p[0]));
+        if (!(twice > 0)) continue;
+        for (int i = 0; i < 3; ++i)
+          for (int q = i + 1; q < 3; ++q) add(id[i], id[q], -1 - w.fault, false, -0.5 * f.along * f.thickness * dot(p[(i + 2) % 3] - p[(i + 1) % 3], p[(q + 2) % 3] - p[(q + 1) % 3]) / (2 * twice));
+      }
+    }
+  }
+  std::vector<Link> r;
+  for (auto& [k, v] : sum)
+    if (v != 0) r.push_back({std::get<0>(k), std::get<1>(k), std::get<2>(k), v, false});
+  r.insert(r.end(), across.begin(), across.end());
+  return r;
+}
+
 Result run(const Input& in) {
   validate(in, in.exchange != nullptr);
   if (in.exchange && (in.exchange->relaxation.size() != (in.mesh ? in.mesh->nodes.size() : 0) || !in.exchange->opened)) throw Error(ErrorCode::InvalidArgument, "pressure: two-way coupling needs its relaxation for every node and the answer of the rock");
@@ -423,30 +584,9 @@ Result run(const Input& in) {
   for (size_t w = 0; w < in.wells.size(); ++w) {
     const Well& W = in.wells[w];
     if (!(W.radius > 0)) continue;
-    const double re = r.wells[w].equivalent_radius = equivalent_radius(in, w);
-    const double ln = det_log(re / W.radius) + W.skin;
-    if (!(ln > 0)) throw Error(ErrorCode::InvalidArgument, "well " + W.name + ": the cells around it are too small for its radius (equivalent radius " + fmt_shortest(re) + " m)");
-    // permeability x height: of the cells around each node, by half the distance to its neighbours in the well
-    std::vector<double> k(W.nodes.size(), 0.0), v(W.nodes.size(), 0.0);
-    std::map<int, size_t> at;
-    for (size_t i = 0; i < W.nodes.size(); ++i) at[W.nodes[i]] = i;
-    double top = -1e300, base = 1e300;
-    for (int i : W.nodes) { top = std::max(top, m.nodes[S(i)].z); base = std::min(base, m.nodes[S(i)].z); }
-    const auto beside = open_layers(m, {W.nodes.begin(), W.nodes.end()}, top, base, true);
-    for (size_t c = 0; c < m.cells(); ++c) {
-      if (!beside[c]) continue;
-      const double vol = cell_volume(m, c), kh = std::sqrt(in.permeability[c][0] * in.permeability[c][1]);
-      for (size_t q = m.start[c]; q < m.start[c + 1]; ++q)
-        if (const auto i = at.find(m.cell_nodes[q]); i != at.end()) { k[i->second] += vol * kh; v[i->second] += vol; }
-    }
-    std::vector<std::pair<double, size_t>> z;
-    for (size_t i = 0; i < W.nodes.size(); ++i) z.push_back({m.nodes[S(W.nodes[i])].z, i});
-    std::sort(z.begin(), z.end());
-    bore[w].index.assign(W.nodes.size(), 0.0);
-    for (size_t i = 0; i + 1 < z.size(); ++i)
-      for (size_t j : {z[i].second, z[i + 1].second}) bore[w].index[j] += 0.5 * (z[i + 1].first - z[i].first) * k[j] / std::max(v[j], 1e-300);
+    bore[w].index = well_index(in, w, &r.wells[w].equivalent_radius);
     for (double& c : bore[w].index) {
-      c *= 2 * kPiF / (in.viscosity * ln);
+      c /= in.viscosity;
       bore[w].total += c;
     }
   }
@@ -732,40 +872,18 @@ Result run(const Input& in) {
 
   std::vector<double> rate(in.wells.size(), 0.0), hole(in.wells.size(), 0.0), now = x;
 
-  // Heat: linear elements for conduction, capacity on the diagonal, and what the flow carries taken from where it comes
-  // from (upwind), node by node with the flows of the pressure equation. No temperature can then leave the range of
-  // those around it.
-  std::vector<double> warmer;
-  Equation conduction;
+  std::unique_ptr<HeatCarrier> heat;
   if (in.heat) {
-    const Heat& h = *in.heat;
-    if (h.capacity.size() != m.cells() || h.conductivity.size() != m.cells() || h.initial.size() != n || h.injected.size() != in.wells.size() || !(h.fluid_capacity > 0))
-      throw Error(ErrorCode::InvalidArgument, "heat: capacity and conductivity are needed for every cell, the temperature for every node and every well");
-    Input q;
-    q.mesh = in.mesh;
-    q.overlaps = in.overlaps;
-    q.viscosity = 1;
-    q.storage = h.capacity;
-    double mean = 0;
-    for (double k : h.conductivity) { q.permeability.push_back({k, k, k}); mean += k / static_cast<double>(m.cells()); }
-    q.faults = in.faults;
-    for (auto& f : q.faults) f = {mean, f.thickness, 0};
-    if (in.fault_rock) q.fault_rock = [&, mean](int f, const Vec3& p) { return FaultRock{mean, in.fault_rock(f, p).thickness, 0}; };
-    for (size_t i = 0; i < n; ++i)
-      if (s.fixed[i]) q.fixed.push_back({static_cast<int>(i), 0.0});
-    validate(q);
-    conduction = assemble(q);
-    warmer.assign(n, 0.0);
+    if (in.heat->injected.size() != in.wells.size()) throw Error(ErrorCode::InvalidArgument, "heat: every well needs the temperature of its fluid");
+    heat = std::make_unique<HeatCarrier>(in, s.fixed);
   }
+  // heat goes with the flows of the pressure equation, node by node
   auto carry_heat = [&](const std::vector<double>& p, double t, double dt) {
     const Heat& h = *in.heat;
-    Triplets inflow;                     // m3/s into the row's node from the column's
-    std::vector<double> enters(n, 0.0);  // all of it, without wells
+    HeatCarrier::Flow f{{}, std::vector<double>(n, 0.0), std::vector<double>(n, 0.0)};
     auto flow = [&](size_t i, size_t j, double v) {
-      const double q = -v * (p[j] - p[i]);  // from j to i
-      if (i == j || !(q > 0)) return;
-      inflow.add(static_cast<int>(i), static_cast<int>(j), q);
-      enters[i] += q;
+      const double q = -v * (p[j] - p[i]);  // m3/s from j to i
+      if (i != j && q > 0) f.inflow.add(static_cast<int>(i), static_cast<int>(j), h.fluid_capacity * q);
     };
     for (size_t i = 0; i < n; ++i) {
       for (size_t k = s.H.start[i]; k < s.H.start[i + 1]; ++k)
@@ -773,42 +891,15 @@ Result run(const Input& in) {
       for (auto& [j, v] : s.row[i])  // from a fixed node: outside water, as warm as the rock there was
         if (!s.fixed[S(j)]) flow(S(j), i, v);
     }
-    std::vector<double> source(n, 0.0), well(n, 0.0);
     for (size_t w = 0; w < in.wells.size(); ++w)
       for (size_t i = 0; i < in.wells[w].nodes.size(); ++i) {
         const size_t k = S(in.wells[w].nodes[i]);
         const double q = bore[w].on_limit ? bore[w].index[i] * (period(w, t).max_pressure - p[k]) : rate[w] * in.wells[w].share[i];
-        if (q > 0) { well[k] += q; source[k] += q * (h.injected[w] - h.initial[k]); }
+        if (q > 0) { f.well[k] += h.fluid_capacity * q; f.source[k] += h.fluid_capacity * q * (h.injected[w] - h.initial[k]); }
       }
-    double fastest = 0;
-    for (size_t i = 0; i < n; ++i) fastest = std::max(fastest, h.fluid_capacity * (enters[i] + well[i]) * dt / conduction.storage[i]);
-    const int parts = std::clamp(static_cast<int>(std::ceil(0.5 * fastest)), 1, 20);
-    const double step = dt / parts;
-    const CsrMatrix I = csr_from_triplets(n, n, inflow);
-    Triplets e;
-    std::vector<double> still(n, 0.0);  // what the flow does to the temperature before injection
-    for (size_t i = 0; i < n; ++i) {
-      if (s.fixed[i]) { e.add(static_cast<int>(i), static_cast<int>(i), 1.0); continue; }
-      e.add(static_cast<int>(i), static_cast<int>(i), conduction.storage[i] / step + h.fluid_capacity * (enters[i] + well[i]));
-      for (size_t k = conduction.H.start[i]; k < conduction.H.start[i + 1]; ++k) e.add(static_cast<int>(i), conduction.H.col[k], conduction.H.val[k]);
-      for (size_t k = I.start[i]; k < I.start[i + 1]; ++k) {
-        const size_t j = S(I.col[k]);
-        if (!s.fixed[j]) e.add(static_cast<int>(i), static_cast<int>(j), -h.fluid_capacity * I.val[k]);
-        still[i] += h.fluid_capacity * I.val[k] * (h.initial[j] - h.initial[i]);
-      }
-    }
-    const CsrMatrix B = csr_from_triplets(n, n, e);
-    const auto D = diagonal_preconditioner(B);
-    LinearOptions o;
-    o.tolerance = 1e-10;
-    for (int k = 0; k < parts; ++k) {
-      std::vector<double> b(n, 0.0);
-      for (size_t i = 0; i < n; ++i)
-        if (!s.fixed[i]) b[i] = conduction.storage[i] / step * warmer[i] + still[i] + h.fluid_capacity * source[i];
-      if (dot(b, b) == 0) { std::fill(warmer.begin(), warmer.end(), 0.0); continue; }
-      if (!solve_bicgstab(B, b, warmer, o, D.get()).converged) return false;
-    }
-    for (double v : warmer) { r.coldest = std::min(r.coldest, v); r.warmest = std::max(r.warmest, v); }
+    if (!heat->step(f, dt)) return false;
+    r.coldest = heat->coldest;
+    r.warmest = heat->warmest;
     return true;
   };
   auto record = [&](double t) {
@@ -865,11 +956,11 @@ Result run(const Input& in) {
     }
     x = now;
     t = lands ? stop : t + d;
-    if (in.exchange && in.exchange->accept) in.exchange->accept(t, warmer);
+    if (in.exchange && in.exchange->accept) in.exchange->accept(t, heat ? heat->warmer : std::vector<double>());
     record(t);
     while (written < times.size() && times[written] <= t * (1 + 1e-12)) {
       r.at_times.push_back(x);
-      if (in.heat) r.warmer.push_back(warmer);
+      if (in.heat) r.warmer.push_back(heat->warmer);
       ++written;
     }
     dt *= in.growth;
@@ -886,7 +977,5 @@ Result run(const Input& in) {
   r.restrained.assign(needed.begin(), needed.end());
   return r;
 }
-
-TwoPhaseResult run_two_phase(const TwoPhaseInput&) { throw Error(ErrorCode::NotImplemented, "flow::run_two_phase: not implemented until part GM-9 (STX-TN-19)"); }
 
 }  // namespace stratonix::flow

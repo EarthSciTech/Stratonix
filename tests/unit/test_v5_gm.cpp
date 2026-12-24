@@ -244,6 +244,8 @@ struct Patch {
 }  // namespace
 
 // ------------------------------------------------------------------ description block (GM-0)
+/// Text with one piece replaced.
+std::string swap(std::string s, const std::string& a, const std::string& b) { return s.replace(s.find(a), a.size(), b); }
 TEST_CASE("D1 stress.faults and stress.pressure_change: accepted, and refused where they are wrong (rule F53)") {
   using namespace v2fx;
   const std::string fault = planar_fault("F1", "1", "[5000, 5000] m", "1300 m", "0 deg", "60 deg", "100000 m", "max: " + q("100 m"), "dip_slip");
@@ -348,6 +350,33 @@ TEST_CASE("D2 simulate block: the note's form is accepted; missing rock properti
   CHECK(refused(mesh + fluid_hot + "  temperature: {from: heat}\n" + hot + wells_hot + mech + output, "F55", "no heat block"));
   CHECK(refused(mesh + fluid_hot + "  temperature: {surface: " + q("10 degC") + "}\n" + hot + wells_hot + mech + output, "F55", "surface and gradient"));
   CHECK(refused(mesh + fluid + hot + wells + mech + output, "F55", "only with simulate.temperature"));
+  // CO2 and brine (section 9.4)
+  const std::string sand = "curves: {residual_water: " + q("0.2 fraction") + ", residual_co2: " + q("0.25 fraction") + ", water_exponent: " + q("4 ratio") + ", co2_exponent: " + q("2 ratio") + ", co2_end_point: " + q("0.5 ratio") + ", entry_pressure: " + q("0.005 MPa") +
+                           ", pore_index: " + q("2 ratio") + "}", tight = "curves: {like: U2, entry_pressure: " + q("1 MPa") + "}";
+  const std::string brine = "  fluid: {viscosity: " + q("0.6 mPa.s") + ", compressibility: " + q("4.5e-10 1/Pa") + ", density: " + q("1020 kg/m3") + "}\n", co2 = "  co2: {density: " + q("700 kg/m3") + ", viscosity: " + q("0.05 mPa.s") + "}\n";
+  auto two = [&](const std::string& u2, const std::string& others) {
+    std::string t = "  units:\n";
+    for (const char* u : {"U1", "U2", "U3", "Over", "Under"}) t += more(u, std::string(u) == "U2" ? u2 : others);
+    return t;
+  };
+  std::string sealed = mech;
+  sealed.insert(sealed.find("model: friction"), tight + ", ");
+  desc::Description e;
+  r = validate(text(mesh + brine + co2 + two(sand, tight) + wells + sealed + output), &e);
+  if (!r.ok()) std::cerr << r.text();
+  REQUIRE(r.ok());
+  CHECK(e.simulate.co2.present);
+  CHECK_NEAR(e.simulate.faults.at(0).curves.entry_pressure.si(), 1e6, 1e-3);
+  const std::string saturations = q("[0, 0.4, 0.8] fraction"), table = "curves: {table: {co2_saturation: " + saturations + ", water_permeability: " + q("[1, 0.2, 0] ratio") + ", co2_permeability: " + q("[0, 0.1, 0.5] ratio") + ", capillary_pressure: " + q("[5, 10, 100] kPa") + "}}";
+  CHECK(validate(text(mesh + brine + co2 + two(table, sand) + wells + sealed + output)).ok());
+  CHECK(refused(mesh + brine + co2 + two(swap(table, "[1, 0.2, 0] ratio", "[1, 0.2, 0.3] ratio"), sand) + wells + sealed + output, "F55", "does not rise"));
+  CHECK(refused(mesh + brine + co2 + two(sand, tight) + wells + mech + output, "F55", "the fault needs its relative permeabilities"));
+  CHECK(refused(mesh + brine + co2 + two(sand, "biot: " + q("0.9 ratio")).substr(0, 0) + units + wells + sealed + output, "F55", "the unit needs its relative permeabilities"));
+  CHECK(refused(mesh + fluid + co2 + two(sand, tight) + wells + sealed + output, "F55", "the brine needs its density"));
+  CHECK(refused(mesh + brine + two(sand, tight) + wells + sealed + output, "F55", "only with simulate.co2"));
+  CHECK(refused(mesh + brine + "  co2: {density: " + q("[600, 700] kg/m3") + ", viscosity: " + q("[0.05, 0.06] mPa.s") + "}\n" + two(sand, tight) + wells + sealed + output, "F55", "as many pressures"));
+  CHECK(refused(mesh + brine + co2 + two(swap(sand, ", pore_index: " + q("2 ratio"), ""), tight) + wells + sealed + output, "F55", "pore_index (Brooks-Corey) or van_genuchten"));
+  CHECK(refused(mesh + brine + co2 + two(sand, "curves: {like: U9, entry_pressure: " + q("1 MPa") + "}") + wells + sealed + output, "F55", "names no other unit"));
   CHECK(refused("  mesh: {source: file, path: a.msh, length_unit: m, units: {U1: 1, U9: 2}}\n" + fluid + units + wells + output, "F54", "unknown unit 'U9'"));
   CHECK(refused("  mesh: {source: generate}\n" + fluid + units + output, "F54"));
   CHECK(refused(mesh + fluid + units + "  sides: [open]\n" + output, "F56"));
@@ -1612,12 +1641,245 @@ TEST_CASE("T5.7 CO2 front in one-dimensional displacement (Welge)") {
   for (int k : nodes_where(m, [](const Vec3& p) { return p.x < 1e-9; })) in.gas_injection.push_back({k, rate / 4});
   for (int k : nodes_where(m, [](const Vec3& p) { return p.x > 1 - 1e-9; })) in.fixed.push_back({k, 0.0});
   in.end = 0.4 / best * PHI / rate;  // the front has then moved 0.4 of the column
+  in.longest_step = in.end / 800;    // it passes one cell in a step
   const auto r = flow::run_two_phase(in);
   double at = 0;
   for (std::size_t i = 0; i < m.nodes.size(); ++i)
     if (r.gas_saturation.at(i) > front / 2) at = std::max(at, m.nodes[i].x);
   CHECK(relative("front position", 0.4, at, "of the column") <= 0.01);
   CHECK(relative("CO2 volume", r.injected, r.in_place + r.produced, "m3") <= 1e-9);
+}
+
+/// A sealed upright column of cells of one size, 10 m x 10 m, with its top at 0.
+VolumeMesh column(double height, int n) {
+  VolumeMesh m;
+  add_box(m, {0, 10}, {0, 10}, linspace(-height, 0, n + 1));
+  return m;
+}
+/// Brooks-Corey rock for CO2 and brine.
+flow::Corey rock_curves(double entry, double trapped = 0) {
+  flow::Corey c{.2, trapped, 4, 2, .5};
+  c.entry_pressure = entry;
+  c.pore_index = 2;
+  return c;
+}
+flow::TwoPhaseInput upright(const VolumeMesh& m) {
+  flow::TwoPhaseInput in;
+  in.mesh = &m;
+  in.permeability.assign(m.cells(), iso(100 * kMilliDarcy));
+  in.porosity.assign(m.cells(), 0.2);
+  in.viscosity_water = 6e-4;
+  in.viscosity_gas = 5e-5;
+  in.density_water = 1020;
+  in.density_gas = 620;
+  in.gravity = 9.81;
+  in.storage.assign(m.cells(), 1e-10);
+  for (auto& p : m.nodes) in.initial.push_back(20e6 - 1020 * 9.81 * p.z);
+  return in;
+}
+TEST_CASE("T5.7b CO2 at rest under a seal: its saturation follows from height and capillary pressure") {
+  const auto m = column(50, 50);
+  auto in = upright(m);
+  in.curves = {rock_curves(50e3)};
+  in.curves[0].exponent_water = 3;
+  // CO2 mixed evenly at the start; it rises and settles
+  in.initial_gas.assign(m.nodes.size(), 0.1);
+  in.end = 30000 * kYear;
+  const auto r = flow::run_two_phase(in);
+  CHECK(r.converged);
+  std::printf("  %d steps, %d Newton steps; CO2 without account %.2g of it, brine %.2g\n", r.steps, r.newton_iterations, r.balance_gas, r.balance_water);
+  CHECK(r.balance_gas <= 1e-9);
+  // known: capillary pressure = (1020 - 620) g x height above some level; the level from one node
+  auto pc = [&](double s) { return 50e3 / std::sqrt(1 - s / 0.8); };
+  double level = 0, top = 0;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i)
+    if (std::fabs(m.nodes[i].z + 10) < 1e-6) level = -10 - pc(r.gas_saturation[i]) / (400 * 9.81);
+  double worst = 0;
+  int seen = 0;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const double z = m.nodes[i].z, want = 400 * 9.81 * (z - level);
+    top = std::max(top, r.gas_saturation[i]);
+    if (want < 1.1 * 50e3) { if (want < 0.8 * 50e3) CHECK(r.gas_saturation[i] < 0.02); continue; }
+    const double known = 0.8 * (1 - std::pow(50e3 / want, 2));
+    worst = std::max(worst, std::fabs(r.gas_saturation[i] - known));
+    ++seen;
+  }
+  std::printf("  level %.2f m, saturation at the top %.3f, off by at most %.4f at %d nodes\n", level, top, worst, seen);
+  CHECK(seen > 30);
+  CHECK(worst <= 0.01);
+}
+TEST_CASE("T5.7c a tighter rock holds CO2 back up to its entry pressure") {
+  // 20 m of sand under 20 m of a tighter rock. CO2 is fed in half way up the sand, whose brine can leave at the base; the
+  // column in the sand then presses with up to 400 g x 20 m = 80 kPa
+  const auto m = column(40, 40);
+  for (bool strong : {true, false}) {
+    auto in = upright(m);
+    in.curves = {rock_curves(5e3), rock_curves(strong ? 200e3 : 20e3)};
+    for (std::size_t c = 0; c < m.cells(); ++c) {
+      in.rock.push_back(m.nodes[static_cast<std::size_t>(m.cell_nodes[m.start[c]])].z > -20.5 ? 1 : 0);
+      if (in.rock.back()) in.permeability[c] = iso(1 * kMilliDarcy);
+    }
+    for (int k : nodes_where(m, [](const Vec3& p) { return std::fabs(p.z + 30) < 0.1; })) in.gas_injection.push_back({k, 250.0 / 4 / (100 * kYear)});  // 250 m3 in 100 years
+    for (int k : nodes_where(m, [](const Vec3& p) { return p.z > -0.1 || p.z < -39.9; })) in.fixed.push_back({k, in.initial[static_cast<std::size_t>(k)]});
+    in.end = 100 * kYear;
+    const auto r = flow::run_two_phase(in);
+    CHECK(r.converged);
+    double above = 0, below = 0;
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      if (m.nodes[i].z > -19.5 && m.nodes[i].z < -0.5) above = std::max(above, r.gas_saturation[i]);
+      if (m.nodes[i].z < -19.5) below = std::max(below, r.gas_saturation[i]);
+    }
+    std::printf("  entry pressure %.0f kPa: largest saturation below %.3f, above %.3g; without account %.2g\n", strong ? 200.0 : 20.0, below, above, r.balance_gas);
+    CHECK(r.balance_gas <= 1e-9);
+    CHECK(below > 0.3);
+    if (strong) CHECK(above == 0);  // the column presses with less than 0.1 MPa
+    else CHECK(above > 0.05);
+  }
+}
+TEST_CASE("T5.7d trapping: brine that follows CO2 leaves the share behind that Land (1968) gives") {
+  VolumeMesh m;
+  add_box(m, linspace(0, 100, 51), {0, 10}, {0, 10});
+  flow::TwoPhaseInput in;
+  in.mesh = &m;
+  in.permeability.assign(m.cells(), iso(100 * kMilliDarcy));
+  in.porosity.assign(m.cells(), 0.2);
+  in.curves = {{.2, .3, 3, 2, .5}};
+  in.viscosity_water = 6e-4;
+  in.viscosity_gas = 5e-5;
+  in.density_water = 1020;
+  in.density_gas = 620;
+  in.initial_gas.assign(m.nodes.size(), 0.6);
+  // brine pressed through from the left; what lies outside there holds brine alone
+  for (int k : nodes_where(m, [](const Vec3& p) { return p.x < 1e-9; })) { in.fixed.push_back({k, 2e6}); in.initial_gas[static_cast<std::size_t>(k)] = 0; }
+  for (int k : nodes_where(m, [](const Vec3& p) { return p.x > 100 - 1e-9; })) in.fixed.push_back({k, 0.0});
+  in.end = 60 * kYear;
+  const auto r = flow::run_two_phase(in);
+  CHECK(r.converged);
+  const double C = 1 / 0.3 - 1 / 0.8, known = 0.6 / (1 + C * 0.6);
+  double middle = 0;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i)
+    if (std::fabs(m.nodes[i].x - 20) < 1e-9) middle = r.gas_saturation[i];
+  CHECK(relative("saturation left behind", known, middle, "-") <= 0.02);
+}
+TEST_CASE("T5.7e fault rock holds CO2 back up to its own entry pressure, and lets brine through") {
+  VolumeMesh m;
+  m.fault_names = {"F1"};
+  add_box(m, linspace(0, 50, 11), {0, 10}, {0, 10});
+  const std::size_t second = m.cells();
+  add_box(m, linspace(50, 100, 11), {0, 5, 10}, {0, 5, 10});
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const int* n = &m.cell_nodes[m.start[c]];
+    const bool right = c >= second;
+    std::vector<int> face;
+    for (int k = 0; k < 8; ++k)
+      if (std::fabs(m.nodes[static_cast<std::size_t>(n[k])].x - 50) < 1e-9) face.push_back(n[k]);
+    if (face.size() != 4) continue;
+    // around the face
+    std::sort(face.begin(), face.end(), [&](int a, int b) {
+      const Vec3 &p = m.nodes[static_cast<std::size_t>(a)], &q = m.nodes[static_cast<std::size_t>(b)];
+      return std::make_pair(p.z, p.y) < std::make_pair(q.z, q.y);
+    });
+    m.walls.push_back({0, right ? 1 : 0, {face[0], face[1], face[3], face[2]}, static_cast<int>(c)});
+  }
+  const auto ov = plane_overlaps(m);
+  for (double entry : {3e6, 30e3}) {
+    flow::TwoPhaseInput in;
+    in.mesh = &m;
+    in.overlaps = &ov;
+    in.permeability.assign(m.cells(), iso(100 * kMilliDarcy));
+    in.porosity.assign(m.cells(), 0.2);
+    in.curves = {rock_curves(2e3)};
+    in.fault_curves = {rock_curves(entry)};
+    in.fault_rock = [](int, const Vec3&) { return flow::FaultRock{0.1 * kMilliDarcy, 0.5, 0}; };
+    in.viscosity_water = 6e-4;
+    in.viscosity_gas = 5e-5;
+    in.density_water = 1020;
+    in.density_gas = 620;
+    // fed in between two open ends; only a few 0.1 MPa build up, so that one of the two faults must stay closed for ever
+    for (int k : nodes_where(m, [](const Vec3& p) { return std::fabs(p.x - 25) < 1e-6; })) in.gas_injection.push_back({k, 6000.0 / 4 / kYear});
+    for (int k : nodes_where(m, [](const Vec3& p) { return p.x < 1e-9 || p.x > 100 - 1e-9; })) in.fixed.push_back({k, 0.0});
+    in.end = 10 * kYear;
+    in.output_times = {in.end};
+    const auto r = flow::run_two_phase(in);
+    CHECK(r.converged);
+    REQUIRE(r.at_times.size() == 1);
+    double across = 0, before = 0;
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      if (m.nodes[i].x > 50.1) across = std::max(across, r.gas_saturation[i]);
+      if (m.nodes[i].x < 49.9) before = std::max(before, r.gas_saturation[i]);
+    }
+    std::printf("  entry pressure of the fault %.0f kPa: saturation before it %.3f, behind it %.3g; %.3g kg through the fault\n", entry / 1e3, before, across, r.at_times[0].through_fault[0]);
+    CHECK(r.balance_gas <= 1e-9);
+    if (entry > 1e6) { CHECK(across == 0); CHECK(r.at_times[0].through_fault[0] == 0); }
+    else {
+      CHECK(across > 0.01);
+      double behind = 0;  // what went through is behind the fault, or left the block
+      for (std::size_t c = second; c < m.cells(); ++c) behind += r.at_times[0].cell_free[c] + r.at_times[0].cell_trapped[c];
+      CHECK(behind > 0);
+      CHECK(behind <= r.at_times[0].through_fault[0] * (1 + 1e-6));
+    }
+  }
+}
+TEST_CASE("T5.7f two fluids that are alike give the pressure of one fluid, with a well, its limit, and a tighter layer") {
+  VolumeMesh m;
+  add_box(m, linspace(-1000, 1000, 21), linspace(-1000, 1000, 21), linspace(-40, 0, 5));
+  std::vector<std::array<double, 3>> k;
+  std::vector<double> storage, phi;
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const bool tight = m.nodes[static_cast<std::size_t>(m.cell_nodes[m.start[c]])].z > -10.5;
+    k.push_back({(tight ? 1 : 100) * kMilliDarcy, (tight ? 1 : 100) * kMilliDarcy, (tight ? 0.1 : 10) * kMilliDarcy});
+    storage.push_back(1e-9);
+    phi.push_back(0.2);
+  }
+  flow::Well w;
+  w.name = "W";
+  w.nodes = nodes_where(m, [](const Vec3& p) { return std::fabs(p.x) < 1e-6 && std::fabs(p.y) < 1e-6 && p.z < -9.9; });
+  w.share.assign(w.nodes.size(), 1.0 / static_cast<double>(w.nodes.size()));
+  w.radius = 0.1;
+  const double cf = 4e-10, year = kYear;
+  for (double limit : {0.0, 1.5e6}) {
+    flow::Input one;
+    one.mesh = &m;
+    one.permeability = k;
+    one.viscosity = 5e-4;
+    one.at_corners = true;
+    for (std::size_t c = 0; c < m.cells(); ++c) one.storage.push_back(storage[c] + phi[c] * cf);
+    w.schedule = {{0, 0.01, limit}, {0.5 * year, 0, limit}};
+    one.wells = {w};
+    one.end = year;
+    one.first_step = 3600;
+    one.growth = 1.3;
+    one.longest_step = year / 40;
+    one.output_times = {0.5 * year, year};
+    const auto a = flow::run(one);
+    flow::TwoPhaseInput two;
+    two.mesh = &m;
+    two.permeability = k;
+    two.porosity = phi;
+    two.storage = storage;
+    two.curves = {{0, 0, 1, 1, 1}};  // straight curves up to 1: the sum of the mobilities is always the same
+    two.water = two.gas = {{0}, {1000}, {5e-4}, cf};
+    w.schedule = {{0, 10, limit}, {0.5 * year, 0, limit}};  // kg/s
+    two.wells = {w};
+    two.end = year;
+    two.first_step = 3600;
+    two.longest_step = year / 40;
+    two.output_times = {0.5 * year, year};
+    const auto b = flow::run_two_phase(two);
+    CHECK(b.converged);
+    REQUIRE(b.at_times.size() == 2);
+    for (std::size_t t = 0; t < 2; ++t) {
+      double worst = 0, most = 0;
+      for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+        worst = std::max(worst, std::fabs(b.at_times[t].change[i] - a.at_times[t][i]));
+        most = std::max(most, std::fabs(a.at_times[t][i]));
+      }
+      std::printf("  limit %.1f MPa, after %.1f years: largest pressure %.4f MPa, difference %.3g of it; %.4g kg in, one fluid %.4g\n", limit / 1e6, t ? 1.0 : 0.5, most / 1e6, worst / most, b.at_times[t].injected, 1000 * a.injected);
+      CHECK(worst <= 0.02 * most);
+    }
+    CHECK_NEAR(b.at_times[1].injected, 1000 * a.injected, 0.01 * 1000 * a.injected);
+    CHECK(b.balance_gas <= 1e-9);
+  }
 }
 
 STX_TEST_MAIN()

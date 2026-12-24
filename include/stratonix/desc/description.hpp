@@ -483,6 +483,19 @@ struct UncertaintyDesc {
 
 /// A complete, validated model description.
 /// Geomechanical simulation (STX-TN-19 section 15; rules F54 to F58). Run by `stratonix simulate`;
+/// Relative permeability and capillary pressure of a rock for CO2 and brine (STX-TN-19 section 9.4).
+struct SimCurvesDesc {
+  bool present = false;
+  std::string like;                             ///< takes what is not given from this unit
+  Param residual_water, residual_co2, water_exponent, co2_exponent, co2_end_point, entry_pressure, pore_index, van_genuchten;
+  Param table_co2, table_water_permeability, table_co2_permeability, table_capillary;
+};
+struct SimContactDesc { std::string unit; Param depth; };  ///< CO2 before injection: free water level
+struct SimCo2Desc {
+  bool present = false;
+  Param pressure, density, viscosity, compressibility, heat_capacity, outline;
+  std::vector<SimContactDesc> contacts;
+};
 /// a build ignores the block.
 struct SimRockDesc {
   std::string unit;
@@ -492,6 +505,7 @@ struct SimRockDesc {
   Param yield_pressure, overconsolidation, critical_slope, plastic_compressibility;        ///< rock that compacts
   Param creep_rate, creep_stress, creep_exponent, creep_activation, creep_temperature;  ///< salt that creeps
   Param young_across, poisson_across, shear_across;                     ///< layered rock
+  SimCurvesDesc curves;                                                 ///< with simulate.co2
 };
 struct SimFaultTags { std::string fault; bool shared = false; int wall0 = 0, wall1 = 0, surface = 0; };
 struct SimMeshDesc {
@@ -511,12 +525,14 @@ struct SimFaultDesc {
   std::string fault, model, pressure = "mean";
   Param friction, cohesion, dilation_angle, tensile, normal_stiffness, shear_stiffness, permeability, thickness, permeability_along;
   Param friction_after, weakening_slip;         ///< friction that weakens with slip
+  SimCurvesDesc curves;
 };
 struct SimulateDesc {
   bool present = false;
   SimMeshDesc mesh;
   std::string stress_method, stress_from;       ///< balance | gravity_and_strain; stress
   Param viscosity, compressibility, density, injected_density, contact_depth, fluid_heat_capacity;
+  SimCo2Desc co2;
   bool temperature = false, temperature_from_heat = false;
   Param surface_temperature, temperature_gradient;
   std::vector<std::pair<std::string, std::string>> properties;  ///< rock property, grid property

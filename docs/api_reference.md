@@ -381,8 +381,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   stage 4C (STX-TN-16 section 3): pick and velocity uncertainty carried into depth
 - `struct Sensitivity { bool present = false; std::string method; Param base_samples, bootstrap, confidence; } sensitivity;`  
   stage 4D (STX-TN-17 section 3): total-effect sensitivity by a Saltelli design
+- `struct SimCurvesDesc`  
+  A complete, validated model description. Geomechanical simulation (STX-TN-19 section 15; rules F54 to F58). Run by `stratonix simulate`; Relative permeability and capillary pressure of a rock for CO2 and brine (STX-TN-19 section 9.4).
 - `struct SimRockDesc`  
-  A complete, validated model description. Geomechanical simulation (STX-TN-19 section 15; rules F54 to F58). Run by `stratonix simulate`; a build ignores the block.
+  a build ignores the block.
 - `struct VelocityPerturbation { bool present = false; Param v0_sigma, k_sigma, correlation_length; std::uint64_t seed = 0; };`  
   stage 4C (STX-TN-16 section 2.3, decision 23): layer-cake velocity model one realisation of a layer's velocity uncertainty (STX-TN-16 section 3; written by the ensemble)
 - `struct SeismicDesc { bool present = false; std::string input, domain; int il = 0, xl = 0, x = 0, y = 0; } seismic;`  
@@ -706,10 +708,28 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Heat that moves with the fluid and through the rock (section 9.3). The temperature before injection is steady; the change is solved, from the flow at the end of every time step. Pressure does not depend on temperature.
 - `struct Equation`  
   The pressure equation without time and wells: conductance with the rows and columns of fixed nodes taken out, storage on the diagonal.
+- `class HeatCarrier`  
+  Carries heat through the rock and with whatever flows, one time step after the other (implicit).
+- `HeatCarrier(const Input& in, std::vector<char> fixed);`  
+  Takes mesh, overlaps, faults and heat from `in`. fixed: per node, 1 where the temperature stays.
+- `struct Flow { Triplets inflow; std::vector<double> well, source; };`  
+  Capacity of what flows (W/K): into the row's node from the column's; into a node from wells; and that times its temperature less the one of the node before the change (W).
 - `double equivalent_radius(const Input& in, std::size_t well);`  
   Equivalent radius of a well's nodes in this mesh, by a local solve (m).
-- `struct Corey { double residual_water = 0, residual_gas = 0, exponent_water = 1, exponent_gas = 1, end_gas = 1; };`  
-  Two incompressible fluids (step 5.4, first form): node-centred control volumes, upstream mobility.
+- `struct Link { int a = 0, b = 0, rock = 0; double value = 0; bool through = false; };  ///< through: across a fault std::vector<Link> links(const Input& in, const std::vector<int>& rock_of_cell);`  
+  Conductance (m3) between two nodes through one kind of rock, or across or along a fault: flow from a to b is value / viscosity times the fall of the potential. `rock`: as given for the cell, or -1 - fault.
+- `std::vector<double> well_index(const Input& in, std::size_t well, double* equivalent_radius = nullptr);`  
+  Conductance between the bore hole and every node of a well (m3, to be divided by the viscosity); empty without a radius.
+- `struct Corey`  
+  Relative permeability and capillary pressure of one rock (step 5.4). Corey curves: water ((1 - S - residual_water) / (1 - residual_water))^exponent_water, CO2 end_gas (S / (1 - residual_water))^exponent_gas while S grows. When it falls, CO2 is trapped after Land (1968); residual_gas is the most that stays. Capillary pressure: none, Brooks-Corey (entry_pressure, pore_index), or van Genuchten (entry_pressure is 1 / alpha, van_genuchten is m); or all from a table.
+- `struct Fluid { std::vector<double> pressure, density, viscosity; double compressibility = 0; };  ///< Pa, kg/m3, Pa s, 1/Pa`  
+  Density and viscosity: one entry with a compressibility, or a table by pressure.
+- `struct TwoPhaseState`  
+  The state at one time. Saturations of a node hold in the rock there with the lowest entry pressure.
+- `double gas_saturation(const Corey& curves, double capillary_pressure);`  
+  CO2 saturation of a rock at a capillary pressure (Pa).
+- `double density(const Fluid& f, double pressure);`  
+  Density (kg/m3) at a pressure (Pa).
 
 ## include/stratonix/engines/foldframe.hpp
 
@@ -1635,6 +1655,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   One fault at one output time (0: before injection) with the stresses calculated in the rock on its two sides (STX-TN-19 section 7): pressures in Pa, NaN when not available.
 - `struct FaultSlip`  
   What one frictional fault did by one output time.
+- `struct Plume`  
+  Where the CO2 is at one output time; with simulate.co2. Masses in kg.
 - `struct Yielded`  
   Rock of one unit that yields, compacts or creeps, at one output time (0: before injection).
 - `struct Warmed`  

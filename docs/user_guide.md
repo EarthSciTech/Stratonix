@@ -1114,9 +1114,26 @@ movement of the rock and the change of its stress. `stratonix build` only checks
   for example `permeability: PERMX`), which are read in the grid column at each cell, in the same unit:
   mean values, and the harmonic mean for `vertical_permeability` and `young`. Where the grid has no value, the
   constant of the unit is used, and the report says in how many cells. Without a vertical
-  permeability the permeability is used in every direction. Without `pore_compressibility` it follows
+  permeability the permeability is used in every direction. `permeability` holds along the layers of the unit and
+  `vertical_permeability` across them, also where they dip. Without `pore_compressibility` it follows
   from `young`, `poisson` and `biot`. Nothing is defaulted: what is missing is refused, by unit and name.
-- **Fluid.** One fluid, brine. CO2 is a volume of brine: rate / `injected_density`.
+- **Fluid.** Without `simulate.co2` there is one fluid, brine, and CO2 is a volume of brine: rate / `injected_density`.
+- **CO2 and brine** (`simulate.co2`). Two fluids that do not mix: CO2 rises, spreads under the seal, enters a tighter rock only above
+  its entry pressure, and is partly trapped once brine follows it. Example: `co2_near_fault` (about 20 seconds).
+  - `co2`: `density` and `viscosity`, as one value or as a table by `pressure`; one value may have a `compressibility`. They are
+    your values for the temperature of the reservoir; Stratonix has no table of its own. The `stress` block must give the
+    pore pressure, and `fluid.density` the density of the brine.
+  - `curves` for every unit: `residual_water`, `residual_co2` (the most that stays trapped, after Land 1968), `water_exponent`,
+    `co2_exponent`, `co2_end_point` (Corey curves), `entry_pressure`, and `pore_index` (Brooks-Corey) or `van_genuchten` (its m;
+    `entry_pressure` is then 1 / alpha). Or a `table` with `co2_saturation`, `water_permeability`, `co2_permeability` and
+    `capillary_pressure`. `like: <unit>` takes from another unit what is not given.
+  - `curves` for every fault: its rock has an `entry_pressure` of its own, which must be given.
+  - `co2.before` puts CO2 at rest above a `free_water_level` in a unit. Without it there is brine alone.
+  - Results: CO2 that can move and that is trapped, CO2 in every unit and through every fault (`co2.csv`), the outline of the
+    plume on the map (`plume_outline.csv`, at the saturation `co2.outline`), saturation and both pressures for ParaView, and a figure.
+  - Mechanics and margins take the mean of the two pressures by saturation. `contact_depth` and `injected_density` are not used.
+  - CO2 does not dissolve in the brine, and brine does not dry out into the CO2. The weight of the rock does not change with the CO2 in it.
+  - A plume is often thinner than a cell. Its reach then depends on the thickness of the layers under the seal: compare two meshes.
 - **Wells.** Each completion has a `schedule` of rates (mass, or volume at reservoir conditions; negative
   for production), and optionally `max_pressure`, the highest pressure in the hole. At the limit the
   rate falls; it returns when it can. A limit needs `radius` and the pore pressure of the `stress` block.

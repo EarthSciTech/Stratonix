@@ -211,9 +211,17 @@ std::vector<const Param*> Description::all_params() const {
   if (simulate.present) {
     const auto& M = simulate;
     for (auto* q : {&M.mesh.size_fault, &M.mesh.size_well, &M.mesh.size_far, &M.mesh.layer_default, &M.mesh.burden_below, &M.mesh.burden_sides,
-                    &M.mesh.smallest_angle, &M.viscosity, &M.compressibility, &M.density, &M.injected_density, &M.contact_depth, &M.times, &M.fault_points, &M.fluid_heat_capacity, &M.surface_temperature, &M.temperature_gradient})
+                    &M.mesh.smallest_angle, &M.viscosity, &M.compressibility, &M.density, &M.injected_density, &M.contact_depth, &M.times, &M.fault_points, &M.fluid_heat_capacity, &M.co2.pressure, &M.co2.density, &M.co2.viscosity, &M.co2.compressibility, &M.co2.heat_capacity, &M.co2.outline, &M.surface_temperature, &M.temperature_gradient})
       add(*q);
     for (auto& l : M.mesh.layers) add(l.second);
+    for (auto& k : M.co2.contacts) add(k.depth);
+    auto add_curves = [&](const SimCurvesDesc& q) {
+      for (auto* p : {&q.residual_water, &q.residual_co2, &q.water_exponent, &q.co2_exponent, &q.co2_end_point, &q.entry_pressure, &q.pore_index, &q.van_genuchten, &q.table_co2, &q.table_water_permeability,
+                      &q.table_co2_permeability, &q.table_capillary})
+        add(*p);
+    };
+    for (auto& r : M.units) add_curves(r.curves);
+    for (auto& f : M.faults) add_curves(f.curves);
     for (auto& r : M.units)
       for (auto* q : {&r.permeability, &r.vertical_permeability, &r.porosity, &r.pore_compressibility, &r.young, &r.poisson, &r.biot, &r.density, &r.ucs,
                       &r.friction_angle, &r.dilation_angle, &r.tensile, &r.conductivity, &r.heat_capacity, &r.thermal_expansion, &r.ucs_after, &r.friction_angle_after, &r.softening_slip, &r.yield_pressure, &r.overconsolidation, &r.critical_slope, &r.plastic_compressibility, &r.creep_rate, &r.creep_stress, &r.creep_exponent, &r.creep_activation, &r.creep_temperature, &r.young_across, &r.poisson_across, &r.shear_across})
@@ -533,6 +541,39 @@ struct Typer {
       M.contact_depth = P(x, "contact_depth", fb, Dimension::Length, false, 1);
       M.fluid_heat_capacity = P(x, "heat_capacity", fb, Dimension::HeatCapacity, false, 1);
     }
+    auto read_curves = [&](const Node* x, const std::string& cb) {
+      SimCurvesDesc q;
+      if (!x) return q;
+      q.present = true;
+      q.like = S(x, "like");
+      q.residual_water = P(x, "residual_water", cb, Dimension::Dimensionless, false, 1);
+      q.residual_co2 = P(x, "residual_co2", cb, Dimension::Dimensionless, false, 1);
+      q.water_exponent = P(x, "water_exponent", cb, Dimension::Dimensionless, false, 1);
+      q.co2_exponent = P(x, "co2_exponent", cb, Dimension::Dimensionless, false, 1);
+      q.co2_end_point = P(x, "co2_end_point", cb, Dimension::Dimensionless, false, 1);
+      q.entry_pressure = P(x, "entry_pressure", cb, Dimension::Pressure, false, 1);
+      q.pore_index = P(x, "pore_index", cb, Dimension::Dimensionless, false, 1);
+      q.van_genuchten = P(x, "van_genuchten", cb, Dimension::Dimensionless, false, 1);
+      if (const Node* t = x->get("table")) {
+        q.table_co2 = P(t, "co2_saturation", cb + ".table", Dimension::Dimensionless, true);
+        q.table_water_permeability = P(t, "water_permeability", cb + ".table", Dimension::Dimensionless, true);
+        q.table_co2_permeability = P(t, "co2_permeability", cb + ".table", Dimension::Dimensionless, true);
+        q.table_capillary = P(t, "capillary_pressure", cb + ".table", Dimension::Pressure, false);
+      }
+      return q;
+    };
+    if (const Node* x = n.get("co2")) {
+      const std::string cb = b + ".co2";
+      M.co2.present = true;
+      M.co2.pressure = P(x, "pressure", cb, Dimension::Pressure, false);
+      M.co2.density = P(x, "density", cb, Dimension::Density, true);
+      M.co2.viscosity = P(x, "viscosity", cb, Dimension::Viscosity, true);
+      M.co2.compressibility = P(x, "compressibility", cb, Dimension::Compressibility, false, 1);
+      M.co2.heat_capacity = P(x, "heat_capacity", cb, Dimension::MassHeatCapacity, false, 1);
+      M.co2.outline = P(x, "outline", cb, Dimension::Dimensionless, false, 1);
+      if (const Node* q = x->get("before"))
+        for (std::size_t k = 0; k < q->seq.size(); ++k) M.co2.contacts.push_back({S(&q->seq[k], "unit"), P(&q->seq[k], "free_water_level", cb + ".before[" + std::to_string(k) + "]", Dimension::Length, true, 1)});
+    }
     if (const Node* x = n.get("temperature")) {
       const std::string tb = b + ".temperature";
       M.temperature = true;
@@ -578,6 +619,7 @@ struct Typer {
         r.young_across = P(&x, "young_across", ub, Dimension::Pressure, false, 1);
         r.poisson_across = P(&x, "poisson_across", ub, Dimension::Dimensionless, false, 1);
         r.shear_across = P(&x, "shear_across", ub, Dimension::Pressure, false, 1);
+        r.curves = read_curves(x.get("curves"), ub + ".curves");
         M.units.push_back(std::move(r));
       }
     if (const Node* x = n.get("sides"))
@@ -620,6 +662,7 @@ struct Typer {
         f.permeability_along = P(&x, "permeability_along", fb, Dimension::Permeability, false, 1);
         f.friction_after = P(&x, "friction_after", fb, Dimension::Dimensionless, false, 1);
         f.weakening_slip = P(&x, "weakening_slip", fb, Dimension::Length, false, 1);
+        f.curves = read_curves(x.get("curves"), fb + ".curves");
         M.faults.push_back(std::move(f));
       }
     if (const Node* x = n.get("output")) {
@@ -703,6 +746,78 @@ struct Typer {
       positive(*p, b + nm, "F55");
     if (M.contact_depth.present && (!M.density.present || !M.injected_density.present))
       c.err(b + ".fluid.contact_depth", "F55", "the buoyancy correction needs density and injected_density");
+    // CO2 and brine as separate fluids (section 9.4)
+    if (M.co2.present) {
+      const std::string cb = b + ".co2";
+      const std::size_t k = M.co2.density.values.size();
+      if (M.co2.viscosity.values.size() != k || (k > 1 && (!M.co2.pressure.present || M.co2.pressure.values.size() != k))) c.err(cb, "F55", "density and viscosity need the same number of values, and a table also as many pressures");
+      if (k == 1 && M.co2.compressibility.present != M.co2.pressure.present) c.err(cb, "F55", "compressibility needs the pressure at which the density holds, and nothing else does");
+      if (k > 1 && M.co2.compressibility.present) c.err(cb + ".compressibility", "F55", "a table of densities already says how they change with pressure");
+      if (M.co2.pressure.present)
+        for (std::size_t q = 1; q < M.co2.pressure.values.size(); ++q)
+          if (!(M.co2.pressure.si(q) > M.co2.pressure.si(q - 1))) { c.err(cb + ".pressure", "F55", "pressures must rise"); break; }
+      for (auto* p : {&M.co2.density, &M.co2.viscosity})
+        for (std::size_t q = 0; q < p->values.size(); ++q)
+          if (!(p->si(q) > 0)) { c.err(cb, "F55", "density and viscosity must be positive"); break; }
+      if (M.co2.outline.present && !(M.co2.outline.si() > 0 && M.co2.outline.si() < 1)) c.err(cb + ".outline", "F55", "a saturation between 0 and 1");
+      if (!M.density.present) c.err(b + ".fluid.density", "F55", "CO2 rises by the difference of the densities: the brine needs its density");
+      if (M.contact_depth.present) c.err(b + ".fluid.contact_depth", "F55", "the buoyancy correction is for one fluid; with simulate.co2 buoyancy is calculated (give co2.before for CO2 that is already there)");
+      if (M.injected_density.present) c.err(b + ".fluid.injected_density", "F55", "with simulate.co2 the density is given there");
+      if (!d.stress.present) c.err(cb, "F55", "CO2 and brine need the pressure before injection: give the stress block with its pore pressure");
+      if (M.temperature != M.co2.heat_capacity.present) c.err(cb + ".heat_capacity", "F55", "heat_capacity of CO2 goes with simulate.temperature");
+      for (std::size_t q = 0; q < M.co2.contacts.size(); ++q)
+        if (std::none_of(M.units.begin(), M.units.end(), [&](auto& u) { return u.unit == M.co2.contacts[q].unit; })) c.err(cb + ".before[" + std::to_string(q) + "].unit", "F55", "unknown unit '" + M.co2.contacts[q].unit + "'");
+    }
+    auto check_curves = [&](const SimCurvesDesc& q, const std::string& qb, const std::string& self, bool fault) {
+      if (!M.co2.present) {
+        if (q.present) c.err(qb, "F55", "curves are used only with simulate.co2");
+        return;
+      }
+      if (!q.present) { c.err(qb, "F55", std::string(fault ? "the fault" : "the unit") + " needs its relative permeabilities and capillary pressure (curves)"); return; }
+      const SimCurvesDesc* from = nullptr;
+      if (!q.like.empty()) {
+        for (auto& u : M.units)
+          if (u.unit == q.like && (fault || u.unit != self)) from = &u.curves;
+        if (!from || !from->present || !from->like.empty()) { c.err(qb + ".like", "F55", "names no other unit with curves of its own"); return; }
+      }
+      const bool table = q.table_co2.present || (from && from->table_co2.present);
+      if (table) {
+        if (q.table_co2.present) {
+          const std::size_t k = q.table_co2.values.size();
+          if (k < 2 || q.table_water_permeability.values.size() != k || q.table_co2_permeability.values.size() != k || (q.table_capillary.present && q.table_capillary.values.size() != k)) c.err(qb + ".table", "F55", "every column needs the same number of values, two at least");
+          for (std::size_t j = 0; j < k && j < q.table_water_permeability.values.size() && j < q.table_co2_permeability.values.size(); ++j) {
+            const bool first = j == 0;
+            if ((first && q.table_co2.si(0) != 0) || !(q.table_co2.si(j) >= 0 && q.table_co2.si(j) <= 1) || (!first && (!(q.table_co2.si(j) > q.table_co2.si(j - 1)) || q.table_water_permeability.si(j) > q.table_water_permeability.si(j - 1) || q.table_co2_permeability.si(j) < q.table_co2_permeability.si(j - 1)))) {
+              c.err(qb + ".table", "F55", "CO2 saturation rises from 0 to at most 1, its permeability does not fall, and that for water does not rise");
+              break;
+            }
+          }
+          if (q.table_capillary.present)
+            for (std::size_t j = 1; j < q.table_capillary.values.size(); ++j)
+              if (q.table_capillary.si(j) < q.table_capillary.si(j - 1)) { c.err(qb + ".table.capillary_pressure", "F55", "capillary pressure does not fall as CO2 saturation rises"); break; }
+        }
+        if (fault && q.table_co2.present && !q.table_capillary.present) c.err(qb + ".table.capillary_pressure", "F55", "a fault needs the entry pressure of its rock");
+      } else {
+        auto has = [&](Param SimCurvesDesc::*p) { return (q.*p).present || (from && (from->*p).present); };
+        for (auto [p, nm] : {std::pair{&SimCurvesDesc::residual_water, "residual_water"}, {&SimCurvesDesc::residual_co2, "residual_co2"}, {&SimCurvesDesc::water_exponent, "water_exponent"}, {&SimCurvesDesc::co2_exponent, "co2_exponent"},
+                             {&SimCurvesDesc::co2_end_point, "co2_end_point"}, {&SimCurvesDesc::entry_pressure, "entry_pressure"}})
+          if (!has(p)) c.err(qb, "F55", std::string("no ") + nm);
+        if (!has(&SimCurvesDesc::pore_index) && !has(&SimCurvesDesc::van_genuchten)) c.err(qb, "F55", "capillary pressure needs pore_index (Brooks-Corey) or van_genuchten");
+        if ((q.pore_index.present || (from && from->pore_index.present && !q.van_genuchten.present)) && q.van_genuchten.present) c.err(qb, "F55", "pore_index or van_genuchten, not both");
+      }
+      if (fault && !q.entry_pressure.present && !q.table_co2.present) c.err(qb + ".entry_pressure", "F55", "a fault needs the entry pressure of its own rock");
+      auto within = [&](const Param& p, const char* nm, double lo, double hi) { if (p.present && !(p.si() >= lo && p.si() <= hi)) c.err(qb + "." + nm, "F55", "outside " + fmt_shortest(lo) + " to " + fmt_shortest(hi)); };
+      within(q.residual_water, "residual_water", 0, 0.95);
+      within(q.residual_co2, "residual_co2", 0, 0.95);
+      within(q.water_exponent, "water_exponent", 1, 10);
+      within(q.co2_exponent, "co2_exponent", 1, 10);
+      within(q.co2_end_point, "co2_end_point", 1e-6, 1);
+      within(q.pore_index, "pore_index", 0.1, 20);
+      within(q.van_genuchten, "van_genuchten", 0.05, 0.95);
+      positive(q.entry_pressure, qb + ".entry_pressure", "F55");
+    };
+    for (std::size_t k = 0; k < M.units.size(); ++k) check_curves(M.units[k].curves, b + ".units[" + std::to_string(k) + "].curves", M.units[k].unit, false);
+    for (std::size_t k = 0; k < M.faults.size(); ++k) check_curves(M.faults[k].curves, b + ".faults[" + std::to_string(k) + "].curves", "", true);
     if (!M.properties.empty() && !d.grid.present) c.err(b + ".properties", "F55", "properties by name come from the grid block; there is none");
     std::map<std::string, const SimRockDesc*> rock;
     for (std::size_t k = 0; k < M.units.size(); ++k) {
@@ -829,7 +944,9 @@ struct Typer {
         if (s.rate.present) {
           if (s.rate.dim != Dimension::MassRate && s.rate.dim != Dimension::VolumeRate)
             c.err(sb + ".rate", "F56", "a rate is a mass rate (kg/s, Mt/yr) or a volume rate at reservoir conditions (m3/s, m3/d)");
-          else if (s.rate.dim == Dimension::MassRate && s.rate.si() != 0 && !M.injected_density.present)
+          else if (s.rate.dim == Dimension::MassRate && s.rate.si() < 0 && M.co2.present)
+            c.err(sb + ".rate", "F56", "with simulate.co2, what a well takes out is given as a volume rate");
+          else if (s.rate.dim == Dimension::MassRate && s.rate.si() != 0 && !M.injected_density.present && !M.co2.present)
             c.err(sb + ".rate", "F56", "a mass rate needs simulate.fluid.injected_density");
         }
         positive(s.max_pressure, sb + ".max_pressure", "F56");

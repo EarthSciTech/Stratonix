@@ -62,6 +62,11 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 - Four more rock laws for units in `simulate.units` (step 5.2): strength that falls with slip, rock that compacts
   (modified Cam-Clay), salt that creeps, and stiffness that differs along and across the layers. Units
   `1/yr` and `kJ/mol`.
+- CO2 and brine as separate fluids (step 5.4): with `simulate.co2`, CO2 rises, spreads under a seal, enters rock and faults
+  only above their entry pressure, and is partly trapped after injection; relative permeability and capillary
+  pressure as Corey, Brooks-Corey or van Genuchten curves or as tables; CO2 that is there before injection;
+  masses by unit and through faults, outline of the plume, saturation for ParaView. Works with mechanics,
+  two-way coupling and temperature. Example `co2_near_fault`. Unit `kJ/kg/K`.
 
 ### Changed
 
