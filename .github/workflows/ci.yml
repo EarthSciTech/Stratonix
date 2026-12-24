@@ -3,6 +3,7 @@
 name: ci
 on:
   push:
+    paths-ignore: ['tests/geos/**', .github/workflows/geos.yml]   # these have a workflow of their own (not looked at for tags)
   pull_request:
 
 concurrency:

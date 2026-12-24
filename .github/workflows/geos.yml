@@ -128,3 +128,41 @@ jobs:
         with:
           path: geos-program.tar.zst
           key: geos-program-${{ env.GEOS_SHA }}
+  # the problems of tests/geos in GEOS; the tables are kept in tests/data/geos, where the tests of Stratonix read them
+  run:
+    needs: build-2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: geos-program.tar.zst
+          key: geos-program-${{ env.GEOS_SHA }}
+          fail-on-cache-miss: true
+      - name: Run GEOS
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          docker pull -q $GEOS_IMAGE
+          tar --zstd -xf geos-program.tar.zst
+          python3 tests/geos/geos_cases.py write work
+          for c in pvt_co2 pvt_mix patch rock flow; do
+            echo "== $c"; date
+            timeout -k 60 5400 docker run --rm --name geos-$c -v $PWD/geos:/geos -v $PWD/work:/work -w /work -e LD_LIBRARY_PATH=/geos/lib -e OMP_NUM_THREADS=4 -e OMPI_ALLOW_RUN_AS_ROOT=1 -e OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
+              $GEOS_IMAGE bash -c "ldd /geos/bin/geosx | grep 'not found'; /geos/bin/geosx -i $c.xml" > $c.log 2>&1 && echo "finished" || echo "FAILED $c"
+            docker stop geos-$c 2>/dev/null || true
+            tail -n 25 $c.log
+          done
+          sudo chown -R $USER work
+      - name: Tables
+        run: |
+          pip install --quiet vtk numpy
+          python3 tests/geos/geos_cases.py read work
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: geos-tables
+          path: |
+            work/tables
+            work/*.xml
+            *.log
