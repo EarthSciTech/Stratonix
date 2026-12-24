@@ -78,7 +78,7 @@ def write(folder):
 """
     held = lambda name, component, sets: f"""    <FieldSpecification name="{name}" objectPath="nodeManager" fieldName="totalDisplacement" component="{component}" scale="0.0" setNames="{{ {sets} }}"/>
 """
-    start = lambda name, field, component, value, sets="all": f"""    <FieldSpecification name="{name}" initialCondition="1" setNames="{{ {sets} }}" objectPath="ElementRegions" fieldName="{field}"{f' component="{component}"' if component is not None else ''} scale="{value:.10g}"/>
+    start = lambda name, field, component, value, sets="all", path="ElementRegions": f"""    <FieldSpecification name="{name}" initialCondition="1" setNames="{{ {sets} }}" objectPath="{path}" fieldName="{field}"{f' component="{component}"' if component is not None else ''} scale="{value:.10g}"/>
 """
     space = """  <NumericalMethods>
     <FiniteElements>
@@ -149,7 +149,7 @@ def write(folder):
   <FieldSpecifications>
     <FieldSpecification name="frac" initialCondition="1" setNames="{{ fracture }}" objectPath="faceManager" fieldName="ruptureState" scale="1"/>
     <FieldSpecification name="separable" initialCondition="1" setNames="{{ fracture }}" objectPath="faceManager" fieldName="isFaceSeparable" scale="1"/>
-{held("x", 0, "xneg, xpos, zneg, zpos")}{held("y", 1, "yneg, ypos")}{held("z", 2, "xneg, xpos, zneg, zpos")}{start("sxx", "solid_stress", 0, -NORMAL)}{start("syy", "solid_stress", 1, -NORMAL)}{start("szz", "solid_stress", 2, -NORMAL)}{start("sxz", "solid_stress", 4, SHEAR)}  </FieldSpecifications>
+{held("x", 0, "xneg, xpos, zneg, zpos")}{held("y", 1, "yneg, ypos")}{held("z", 2, "xneg, xpos, zneg, zpos")}{start("sxx", "solid_stress", 0, -NORMAL, path="ElementRegions/Region")}{start("syy", "solid_stress", 1, -NORMAL, path="ElementRegions/Region")}{start("szz", "solid_stress", 2, -NORMAL, path="ElementRegions/Region")}{start("sxz", "solid_stress", 4, SHEAR, path="ElementRegions/Region")}  </FieldSpecifications>
   <Events maxTime="2.0">
     <SoloEvent name="first" target="/Solvers/cut"/>
     <SoloEvent name="output" targetTime="1.0" targetExactTimestep="1" target="/Outputs/vtk"/>
@@ -274,8 +274,7 @@ def read(folder):
         print("rock:", names(g))
         x, u = vtk_to_numpy(g.GetPoints().GetData()), vtk_to_numpy(g.GetPointData().GetArray("totalDisplacement"))
         table("rock_movement.csv", ["x_m", "y_m", "z_m", "ux_m", "uy_m", "uz_m"], [list(map(float, [*p, *v])) for p, v in zip(x, u) if abs(p[1]) < 1 and p[0] > -1])
-        s = next(n for n in names(g)[1] if n.endswith("stress"))
-        c, v = centres(g), vtk_to_numpy(g.GetCellData().GetArray(s))
+        c, v = centres(g), vtk_to_numpy(g.GetCellData().GetArray("averageStress"))
         table("rock_stress.csv", ["x_m", "y_m", "z_m", "sxx_pa", "syy_pa", "szz_pa", "syz_pa", "sxz_pa", "sxy_pa"], [list(map(float, [*p, *q])) for p, q in zip(c, v) if 0 < p[1] < 250 and p[0] > 0])
     except Exception as e:
         print("rock failed:", repr(e))
@@ -306,7 +305,7 @@ def read(folder):
             for q in np.where(on & (c[:, 0] > -1))[0]:
                 rows.append([round(step / YEAR, 4), float(c[q, 0]), float(c[q, 2]), float(p[q] - first[q]), float(s[q, 0])])
         table("flow_section.csv", ["time_yr", "x_m", "z_m", "rise_pa", "gas_saturation"], rows)
-        lines = list(csv.reader(open(next(iter(glob.glob(str(folder / "**" / "mesh.csv"), recursive=True))))))
+        lines = list(csv.reader(open(next(iter(glob.glob(str(folder / "**" / "Level0.csv"), recursive=True))))))
         table("flow_masses.csv", [h.strip() for h in lines[0]], [[v.strip() for v in l] for l in lines[1:]])
     except Exception as e:
         print("flow failed:", repr(e))
