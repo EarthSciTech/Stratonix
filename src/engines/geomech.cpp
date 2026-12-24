@@ -23,9 +23,6 @@ namespace stratonix::geomech {
 namespace {
 using std::size_t;
 size_t S(int i) { return static_cast<size_t>(i); }
-[[noreturn]] void todo(const char* f, const char* part) {
-  throw Error(ErrorCode::NotImplemented, std::string(f) + ": not implemented until part " + part + " (STX-TN-19)");
-}
 [[noreturn]] void refuse(const std::string& w) { throw Error(ErrorCode::InvalidArgument, "mechanics: " + w); }
 double at(const Vec3& v, size_t d) { return d == 0 ? v.x : d == 1 ? v.y : v.z; }
 
@@ -513,6 +510,9 @@ struct System {
   CsrMatrix rock, A;               // without and with the springs of the faults; `rock` only with friction
   std::unique_ptr<Preconditioner> M;
   bool friction = false;
+  std::vector<double> volume;      // per cell
+  std::vector<Vec3> push;          // per cell node: mean gradient times volume, the force of a unit pressure
+  std::vector<double> share;       // per cell node: volume that belongs to it
 };
 
 namespace {
@@ -605,6 +605,19 @@ std::shared_ptr<System> build(const Input& in) {
   for (auto& f : in.fixed) y.held.push_back(3 * f.node + f.direction);
   std::sort(y.held.begin(), y.held.end());
   y.M = preconditioner(in, A, links, contacts);
+  y.volume.resize(m.cells());
+  y.push.resize(m.cell_nodes.size());
+  y.share.assign(m.cell_nodes.size(), 0.0);
+  parallel_for(m.cells(), 256, [&](size_t a, size_t b) {
+    for (size_t c = a; c < b; ++c) {
+      const fem::CellShape s = fem::cell_shape(m, c);
+      y.volume[c] = s.volume;
+      for (size_t i = 0; i < s.n; ++i) {
+        y.push[m.start[c] + i] = s.mean[i] * s.volume;
+        for (size_t q = 0; q < s.points; ++q) y.share[m.start[c] + i] += s.point[q].weight * s.point[q].n[i];
+      }
+    }
+  });
   return system;
 }
 }  // namespace
@@ -776,6 +789,18 @@ Result solve(const Input& in, State* state) {
       const size_t w = 3 * (m.start[c + 1] - m.start[c]);
       if (group_of_cell[c] >= 0)
         for (size_t p = 0; p < w; ++p) moved = moved || constant[3 * S(id[p / 3]) + p % 3] != 0;
+      if (!moved && in.density.empty() && in.expansion.empty()) {  // pressure alone
+        double p = 0;
+        if (!in.biot.empty()) {
+          if (!in.cell_pressure_change.empty()) p = in.cell_pressure_change[c];
+          else if (!in.pressure_change.empty())
+            for (size_t i = m.start[c]; i < m.start[c + 1]; ++i) p += system->share[i] / system->volume[c] * in.pressure_change[S(m.cell_nodes[i])];
+          p *= in.biot[c];
+        }
+        for (size_t i = m.start[c]; i < m.start[c + 1]; ++i)
+          for (size_t d = 0; d < 3; ++d) part[3 * i + d] = p * at(system->push[i], d);
+        continue;
+      }
       const Cell e = moved ? cell_matrix(in, c) : cell_load(in, c);
       for (size_t p = 0; p < w; ++p) {
         double f = e.f[p];
@@ -840,7 +865,13 @@ Result solve(const Input& in, State* state) {
     fault_forces(right, -1);
     for (size_t d = 0; d < dofs; ++d)
       if (links.gone[d]) right[d] = 0;
-    const LinearReport report = solve_cg(system->A, right, x, in.linear, system->M.get());
+    LinearReport report;
+    report.converged = true;
+    if (size_of(right) > 0) {
+      if (state && state->unknown.size() == dofs) x = state->unknown;  // where the last load step ended
+      report = solve_cg(system->A, right, x, in.linear, system->M.get());
+    }
+    if (state) state->unknown = x;
     r.converged = report.converged;
     r.newton_iterations = 1;
     r.linear_iterations = report.iterations;
@@ -917,15 +948,29 @@ Result solve(const Input& in, State* state) {
     links.each(d, [&](int k, double w) { u[d] += w * x[S(k)]; });
   }
 
-  r.stress.resize(m.cells());
-  r.strain.resize(m.cells());
-  parallel_for(m.cells(), 1024, [&](size_t a, size_t b) {
+  if (!in.biot.empty()) {
+    std::vector<double> strain(m.cells());
+    parallel_for(m.cells(), 1024, [&](size_t a, size_t b) {
+      for (size_t c = a; c < b; ++c) {
+        strain[c] = 0;
+        for (size_t i = m.start[c]; i < m.start[c + 1]; ++i)
+          for (size_t d = 0; d < 3; ++d) strain[c] += at(system->push[i], d) * u[3 * S(m.cell_nodes[i]) + d];
+        strain[c] *= in.biot[c] / system->volume[c];
+      }
+    });
+    r.opened.assign(n, 0.0);
+    for (size_t c = 0; c < m.cells(); ++c)
+      for (size_t i = m.start[c]; i < m.start[c + 1]; ++i) r.opened[S(m.cell_nodes[i])] += strain[c] * system->share[i];
+  }
+  r.stress.resize(in.brief ? 0 : m.cells());
+  r.strain.resize(r.stress.size());
+  parallel_for(r.stress.size(), 1024, [&](size_t a, size_t b) {
     for (size_t c = a; c < b; ++c) std::tie(r.strain[c], r.stress[c]) = cell_response(in, c, u);
   });
   // what the supports carry: the forces of the rock on its nodes less all other loads
   r.reaction.assign(dofs, 0.0);
   std::vector<double> inner(m.cells() ? 3 * m.cell_nodes.size() : 0, 0.0);
-  parallel_for(m.cells(), 256, [&](size_t a, size_t b) {
+  parallel_for(r.stress.size(), 256, [&](size_t a, size_t b) {
     for (size_t c = a; c < b; ++c) {
       bool any = false;
       for (size_t q = m.start[c]; q < m.start[c + 1]; ++q)
@@ -978,6 +1023,176 @@ Result solve(const Input& in, State* state) {
   r.displacement = std::move(u);
   return r;
 }
-CoupledState coupled_step(const CoupledInput&, const CoupledState&, double, CoupledReport*) { todo("geomech::coupled_step", "GM-8"); }
+std::vector<double> opened_pores(const VolumeMesh& m, const std::vector<double>& biot, const std::vector<double>& displacement) {
+  std::vector<double> part(m.cell_nodes.size(), 0.0), r(m.nodes.size(), 0.0);
+  parallel_for(m.cells(), 256, [&](size_t a, size_t b) {
+    for (size_t c = a; c < b; ++c) {
+      const fem::CellShape s = fem::cell_shape(m, c);
+      double strain = 0;
+      for (size_t i = 0; i < s.n; ++i)
+        for (size_t d = 0; d < 3; ++d) strain += at(s.mean[i], d) * displacement[3 * S(m.cell_nodes[m.start[c] + i]) + d];
+      for (size_t q = 0; q < s.points; ++q)
+        for (size_t i = 0; i < s.n; ++i) part[m.start[c] + i] += biot[c] * strain * s.point[q].weight * s.point[q].n[i];
+    }
+  });
+  for (size_t q = 0; q < part.size(); ++q) r[S(m.cell_nodes[q])] += part[q];
+  return r;
+}
+std::vector<double> to_nodes(const VolumeMesh& m, const std::vector<double>& per_cell) {
+  std::vector<double> r(m.nodes.size(), 0.0);
+  for (size_t c = 0; c < m.cells(); ++c) {
+    const fem::CellShape s = fem::cell_shape(m, c);
+    for (size_t q = 0; q < s.points; ++q)
+      for (size_t i = 0; i < s.n; ++i) r[S(m.cell_nodes[m.start[c] + i])] += per_cell[c] * s.point[q].weight * s.point[q].n[i];
+  }
+  return r;
+}
+CsrMatrix stabilisation(const VolumeMesh& m, const std::vector<Elastic>& rock, double s) {
+  Triplets t;
+  for (size_t c = 0; c < m.cells(); ++c) {
+    // tetrahedra have one integration point, where the shape functions equal their mean: the exact integral instead
+    const auto points = m.type[c] == CellType::Tetrahedron ? size_t{0} : size_t{1};
+    const fem::CellShape q = fem::cell_shape(m, c);
+    const double f = s / (2 * moduli(rock[c]).shear);
+    std::array<double, 8> mean{};
+    for (size_t k = 0; k < q.points; ++k)
+      for (size_t i = 0; i < q.n; ++i) mean[i] += q.point[k].weight * q.point[k].n[i] / q.volume;
+    for (size_t i = 0; i < q.n; ++i)
+      for (size_t j = 0; j < q.n; ++j) {
+        double v = 0;
+        if (points)
+          for (size_t k = 0; k < q.points; ++k) v += q.point[k].weight * (q.point[k].n[i] - mean[i]) * (q.point[k].n[j] - mean[j]);
+        else v = q.volume * ((i == j ? 0.1 : 0.05) - 1.0 / 16);
+        t.add(m.cell_nodes[m.start[c] + i], m.cell_nodes[m.start[c] + j], f * v);
+      }
+  }
+  return csr_from_triplets(m.nodes.size(), m.nodes.size(), t);
+}
+
+CoupledState coupled_step(const CoupledInput& in, const CoupledState& s, double dt, CoupledReport* report) {
+  if (!in.mechanics.mesh || in.mechanics.mesh != in.flow.mesh) refuse("coupling needs one mesh for pressure and mechanics");
+  if (!(dt > 0)) refuse("coupling needs a time step above 0");
+  if (!in.flow.wells.empty()) refuse("a coupled step has no wells; use flow::Input::exchange for them");
+  const VolumeMesh& m = *in.mechanics.mesh;
+  const size_t n = m.nodes.size(), dofs = 3 * n;
+  if (s.pressure.size() != n || s.displacement.size() != dofs) refuse("the state of a coupled step does not fit the mesh");
+  if (in.mechanics.biot.size() != m.cells()) refuse("coupling needs a Biot coefficient for every cell");
+  const flow::Equation e = flow::equation(in.flow);
+  std::vector<double> loose = in.relaxation;
+  if (loose.empty())
+    for (size_t c = 0; c < m.cells(); ++c) loose.push_back(in.mechanics.biot[c] * in.mechanics.biot[c] / moduli(in.mechanics.rock[c]).bulk);
+  const std::vector<double> relax = to_nodes(m, loose), before = opened_pores(m, in.mechanics.biot, s.displacement);
+  const CsrMatrix damp = stabilisation(m, in.mechanics.rock, in.stabilisation);
+
+  // storage, damping and conductance times dt, plus the relaxation, between the free nodes
+  Triplets t;
+  for (size_t r = 0; r < n; ++r) {
+    for (size_t k = e.H.start[r]; k < e.H.start[r + 1]; ++k) t.add(static_cast<int>(r), e.H.col[k], S(e.H.col[k]) == r && e.fixed[r] ? 1.0 : dt * e.H.val[k]);
+    if (e.fixed[r]) continue;
+    t.add(static_cast<int>(r), static_cast<int>(r), e.storage[r] + relax[r]);
+    for (size_t k = damp.start[r]; k < damp.start[r + 1]; ++k)
+      if (!e.fixed[S(damp.col[k])] && damp.val[k] != 0) t.add(static_cast<int>(r), damp.col[k], damp.val[k]);
+  }
+  const CsrMatrix A = csr_from_triplets(n, n, t);
+  MultigridOptions mg;
+  mg.ties = &e.ties;
+  mg.strength = 0.25;
+  const auto M = n > 2000 ? multigrid_preconditioner(A, mg) : diagonal_preconditioner(A);
+  LinearOptions tight = in.flow.linear;
+
+  State history = s.mechanics, latest;
+  Input rock = in.mechanics;
+  auto answer = [&](const std::vector<double>& p) {
+    rock.pressure_change = p;
+    latest = history;
+    Result r = solve(rock, &latest);
+    history.system = latest.system;
+    if (!r.converged) throw Error(ErrorCode::Build, "mechanics: the faults did not settle within a coupled step");
+    return r.displacement;
+  };
+  // what is left of the volume balance: rest = dt load - (storage + damping) (p - old) - dt H p - (opened - opened before)
+  auto rest = [&](const std::vector<double>& p, const std::vector<double>& opened) {
+    std::vector<double> d(n), Hp, Td, r(n, 0.0);
+    for (size_t i = 0; i < n; ++i) d[i] = p[i] - s.pressure[i];
+    std::vector<double> free = p;
+    for (size_t i = 0; i < n; ++i)
+      if (e.fixed[i]) free[i] = 0;
+    multiply(e.H, free, Hp);
+    multiply(damp, d, Td);
+    for (size_t i = 0; i < n; ++i)
+      if (!e.fixed[i]) r[i] = dt * e.load[i] - e.storage[i] * d[i] - Td[i] - dt * Hp[i] - (opened[i] - before[i]);
+    return r;
+  };
+  CoupledState now;
+  now.pressure = s.pressure;
+  for (size_t i = 0; i < n; ++i)
+    if (e.fixed[i]) now.pressure[i] = e.value[i];
+  CoupledReport rep;
+  std::vector<double> u = answer(now.pressure);
+  std::vector<double> r = rest(now.pressure, opened_pores(m, in.mechanics.biot, u));
+  if (!in.monolithic) {
+    while (rep.iterations < in.max_iterations) {
+      ++rep.iterations;
+      std::vector<double> step(n, 0.0);
+      if (!solve_cg(A, r, step, tight, M.get()).converged) break;
+      double most = 0, size = 0;
+      for (size_t i = 0; i < n; ++i) {
+        now.pressure[i] += step[i];
+        most = std::max(most, std::fabs(step[i]));
+        size = std::max(size, std::fabs(now.pressure[i]));
+      }
+      u = answer(now.pressure);
+      if (most <= in.tolerance * size) { rep.converged = true; break; }
+      r = rest(now.pressure, opened_pores(m, in.mechanics.biot, u));
+    }
+  } else {
+    // One system. With the displacements eliminated its matrix for the pressure is symmetric and positive: conjugate
+    // gradients, every product with one solution of the rock, and one fixed-stress step as preconditioner.
+    if (in.mechanics.overlaps && std::any_of(in.mechanics.fault_nodes.begin(), in.mechanics.fault_nodes.end(), [](const FaultPoint& f) { return !f.bonded; })) refuse("faults that slide need fixed-stress iterations");
+    Input linear = in.mechanics;  // the answer to pressure alone
+    linear.force.clear();
+    linear.density.clear();
+    linear.expansion.clear();
+    linear.temperature_change.clear();
+    linear.wall_traction = nullptr;
+    for (auto& f : linear.fixed) f.value = 0;
+    for (auto& g : linear.tied) g.force = 0;
+    State same;
+    same.system = history.system;
+    auto times = [&](const std::vector<double>& p) {
+      linear.pressure_change = p;
+      const auto o = opened_pores(m, in.mechanics.biot, solve(linear, &same).displacement);
+      std::vector<double> Hp, Tp, q(n, 0.0);
+      multiply(e.H, p, Hp);
+      multiply(damp, p, Tp);
+      for (size_t i = 0; i < n; ++i)
+        if (!e.fixed[i]) q[i] = e.storage[i] * p[i] + Tp[i] + dt * Hp[i] + o[i];
+      return q;
+    };
+    const double size = std::sqrt(dot(r, r));
+    std::vector<double> z(n, 0.0), p;
+    rep.converged = size == 0;
+    double rz = 0;
+    for (; !rep.converged && rep.iterations < in.max_iterations;) {
+      ++rep.iterations;
+      std::fill(z.begin(), z.end(), 0.0);
+      if (!solve_cg(A, r, z, tight, M.get()).converged) break;
+      const double next = dot(r, z);
+      if (p.empty()) p = z;
+      else for (size_t i = 0; i < n; ++i) p[i] = z[i] + next / rz * p[i];
+      rz = next;
+      const auto q = times(p);
+      const double a = rz / dot(p, q);
+      for (size_t i = 0; i < n; ++i) { now.pressure[i] += a * p[i]; r[i] -= a * q[i]; }
+      rep.converged = std::sqrt(dot(r, r)) <= 1e-3 * in.tolerance * size;
+    }
+    u = answer(now.pressure);
+  }
+  if (!rep.converged && !report) throw Error(ErrorCode::Build, "coupling: pressure and rock did not agree after " + std::to_string(rep.iterations) + " iterations");
+  if (report) *report = rep;
+  now.displacement = std::move(u);
+  now.mechanics = std::move(latest);
+  return now;
+}
 
 }  // namespace stratonix::geomech

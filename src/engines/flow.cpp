@@ -118,16 +118,7 @@ Cells cell_matrices(const VolumeMesh& m, const std::vector<std::array<double, 3>
   return r;
 }
 
-struct System {
-  CsrMatrix ties;               // conductance over squared distance between nodes, for the multigrid
-  CsrMatrix H;                  // conductance with faults, fixed rows and columns taken out
-  std::vector<double> storage;  // per node
-  std::vector<double> load;     // from the fixed values
-  std::vector<char> fixed;
-  std::vector<double> value;    // of fixed nodes
-  std::vector<std::vector<std::pair<int, double>>> row;  // full rows of the fixed nodes, for the outflow
-  std::vector<size_t> diagonal;
-};
+using System = Equation;
 System assemble(const Input& in) {
   const VolumeMesh& m = *in.mesh;
   const size_t n = m.nodes.size();
@@ -237,7 +228,7 @@ System assemble(const Input& in) {
   return s;
 }
 
-void validate(const Input& in) {
+void validate(const Input& in, bool coupled = false) {
   auto refuse = [](const std::string& w) { throw Error(ErrorCode::InvalidArgument, "pressure: " + w); };
   if (!in.mesh || in.mesh->cells() == 0) refuse("no mesh");
   const size_t c = in.mesh->cells(), n = in.mesh->nodes.size();
@@ -245,7 +236,7 @@ void validate(const Input& in) {
   for (size_t k = 0; k < c; ++k) {
     for (double v : in.permeability[k])
       if (!(v > 0)) refuse("the permeability of cell " + std::to_string(k) + " is not positive");
-    if (!(in.storage[k] > 0)) refuse("the storage of cell " + std::to_string(k) + " is not positive");
+    if (!(in.storage[k] > 0) && !(coupled && in.storage[k] == 0)) refuse("the storage of cell " + std::to_string(k) + " is not positive");
   }
   if (!(in.viscosity > 0)) refuse("the viscosity is not positive");
   if (!in.initial.empty() && in.initial.size() != n) refuse("the initial pressure is needed for every node");
@@ -261,6 +252,11 @@ void validate(const Input& in) {
   }
 }
 }  // namespace
+
+Equation equation(const Input& in) {
+  validate(in, true);
+  return assemble(in);
+}
 
 double equivalent_radius(const Input& in, size_t well) {
   // A block of cells around the well with unit mobility: a line source gives p_w at the well, and the logarithmic
@@ -362,7 +358,8 @@ double equivalent_radius(const Input& in, size_t well) {
 }
 
 Result run(const Input& in) {
-  validate(in);
+  validate(in, in.exchange != nullptr);
+  if (in.exchange && (in.exchange->relaxation.size() != (in.mesh ? in.mesh->nodes.size() : 0) || !in.exchange->opened)) throw Error(ErrorCode::InvalidArgument, "pressure: two-way coupling needs its relaxation for every node and the answer of the rock");
   const VolumeMesh& m = *in.mesh;
   const size_t n = m.nodes.size();
   System s = assemble(in);
@@ -435,6 +432,12 @@ Result run(const Input& in) {
   // pressure up; the others are looked at anew in every step.
   std::vector<char> limited(n, 0);
   std::vector<int> low;
+  std::set<int> needed;
+  auto restrain = [&] {
+    for (int i : in.restrained)
+      if (!s.fixed.at(S(i)) && !limited[S(i)]) { limited[S(i)] = 1; low.push_back(i); }
+  };
+  restrain();
   std::vector<char> on_wall(n, 0);
   for (auto& w : m.walls)
     for (int k : w.node)
@@ -458,6 +461,71 @@ Result run(const Input& in) {
       A.val[place(j, i)] = 0;
       A.val[s.diagonal[i]] += v;
       A.val[s.diagonal[j]] += v;
+    }
+  };
+
+  std::vector<double> opened(n, 0.0);  // by the rock in this step, for the pressure `now`
+  std::vector<double> carried(n, 0.0), left_over(n, 0.0);  // volume without balance after the last step, and after this one
+  std::vector<double> older;           // pressure one step back, and that step: where the search starts
+  double older_dt = 0;
+  // The pressure of a step for which the rock opens the pores that the pressure asks for. `solve` gives the pressure for
+  // a right-hand side. The sequence is speeded up by combining the last solutions (Anderson 1965).
+  auto exchange = [&](const std::vector<double>& old, double dt, const std::vector<double>& right, std::vector<double>& now, const std::function<bool(const std::vector<double>&, std::vector<double>&)>& solve) {
+    const Exchange& E = *in.exchange;
+    std::vector<double> x = now, g, b(n);
+    if (older.size() == n)
+      for (size_t i = 0; i < n; ++i)
+        if (!s.fixed[i]) x[i] = old[i] + (old[i] - older[i]) * dt / older_dt;
+    std::vector<std::vector<double>> dx, dr;
+    std::vector<double> last_g, last_r, rest(n);
+    int count = 0;
+    while (true) {
+      opened = E.opened(x);
+      if (opened.size() != n) return false;
+      ++r.exchanges;
+      r.most_exchanges = std::max(r.most_exchanges, ++count);
+      for (size_t i = 0; i < n; ++i) b[i] = s.fixed[i] ? 0 : right[i] + (E.relaxation[i] * x[i] - opened[i] + carried[i]) / dt;
+      g = x;
+      if (!solve(b, g)) return false;
+      double most = 0, size = 0;
+      for (size_t i = 0; i < n; ++i) {
+        rest[i] = g[i] - x[i];
+        most = std::max(most, std::fabs(rest[i]));
+        size = std::max(size, std::fabs(g[i] - old[i]));
+      }
+      if (most <= E.tolerance * size || size == 0) {
+        // volume that the pressure x leaves without balance: the equation at g less the one at x
+        multiply(A, rest, left_over);
+        for (size_t i = 0; i < n; ++i) left_over[i] = s.fixed[i] ? 0 : left_over[i] * dt;
+        now = x;
+        return true;
+      }
+      if (count >= E.max_iterations) return false;
+      if (!last_r.empty()) {
+        dx.emplace_back(n);
+        dr.emplace_back(n);
+        for (size_t i = 0; i < n; ++i) { dx.back()[i] = g[i] - last_g[i]; dr.back()[i] = rest[i] - last_r[i]; }
+        if (dx.size() > 6) { dx.erase(dx.begin()); dr.erase(dr.begin()); }
+      }
+      last_g = g;
+      last_r = rest;
+      // least squares by orthogonal directions; those that add nothing are left out
+      std::vector<double> target = rest;
+      std::vector<std::vector<double>> q = dr, y = dx;
+      x = g;
+      for (size_t k = 0; k < q.size(); ++k) {
+        const double before = dot(q[k], q[k]);
+        for (size_t j = 0; j < k; ++j) {
+          const double jj = dot(q[j], q[j]);
+          if (!(jj > 0)) continue;
+          const double f = dot(q[k], q[j]) / jj;
+          for (size_t i = 0; i < n; ++i) { q[k][i] -= f * q[j][i]; y[k][i] -= f * y[j][i]; }
+        }
+        const double left = dot(q[k], q[k]);
+        if (!(left > 1e-16 * before)) { std::fill(q[k].begin(), q[k].end(), 0.0); continue; }
+        const double f = dot(target, q[k]) / left;
+        for (size_t i = 0; i < n; ++i) { x[i] -= f * y[k][i]; target[i] -= f * q[k][i]; }
+      }
     }
   };
 
@@ -490,6 +558,7 @@ Result run(const Input& in) {
         if (!s.fixed[i] && dt > 0) {
           extra[i] = s.storage[i] / dt;
           b[i] += extra[i] * old[i];
+          if (in.exchange) extra[i] += in.exchange->relaxation[i] / dt;
         }
       for (size_t w = 0; w < in.wells.size(); ++w) {
         const WellPeriod p = period(w, t);
@@ -516,8 +585,24 @@ Result run(const Input& in) {
         built_wells = state;
         usual = 0;
       }
-      auto rep = solve_cg(A, b, now, in.linear, M.get());
-      r.iterations += rep.iterations;
+      LinearReport rep;
+      if (in.exchange && dt > 0) {
+        for (size_t i = 0; i < n; ++i)
+          if (s.fixed[i]) now[i] = s.value[i];
+        const bool good = exchange(old, dt, b, now, [&](const std::vector<double>& right, std::vector<double>& p) {
+          for (size_t i = 0; i < n; ++i)
+            if (s.fixed[i]) p[i] = 0;
+          rep = solve_cg(A, right, p, in.linear, M.get());
+          r.iterations += rep.iterations;
+          for (size_t i = 0; i < n; ++i)
+            if (s.fixed[i]) p[i] = s.value[i];
+          return rep.converged;
+        });
+        if (!good) return done(false);
+      } else {
+        rep = solve_cg(A, b, now, in.linear, M.get());
+        r.iterations += rep.iterations;
+      }
       r.solver = M->describe();
       if (!usual) usual = std::max(5, rep.iterations);
       if (!rep.converged || rep.iterations > 2 * usual) {
@@ -552,6 +637,7 @@ Result run(const Input& in) {
         }
       }
       if (again) continue;
+      if (in.exchange || !in.limit) return done(true);  // with the exchange pressures may truly fall, where rock is stretched
       double size = 0;
       for (double p : now) size = std::max(size, std::fabs(p));
       bool more = false;
@@ -586,7 +672,7 @@ Result run(const Input& in) {
     std::vector<double> part;
     double out = 0, kept = 0;
     for (size_t i = 0; i < n; ++i) {
-      if (!s.fixed[i]) { kept += s.storage[i] * (now[i] - old[i]); continue; }
+      if (!s.fixed[i]) { kept += s.storage[i] * (now[i] - old[i]) + (in.exchange ? opened[i] : 0); continue; }
       double q = 0;  // what flows from the node into the rock
       for (auto& [c, v] : s.row[i]) q += v * now[S(c)];
       out -= q * dt;
@@ -638,13 +724,21 @@ Result run(const Input& in) {
     book(x, now, d, rate);
     extremes(now);
     ++r.steps;
+    for (int i : low)
+      if (on_wall[S(i)]) needed.insert(i);
     low.erase(std::remove_if(low.begin(), low.end(), [&](int i) {  // only the fault walls stay
       if (on_wall[S(i)]) return false;
       limited[S(i)] = 0;
       return true;
     }), low.end());
+    if (in.exchange) {
+      older = x;
+      older_dt = d;
+      carried = left_over;
+    }
     x = now;
     t = lands ? stop : t + d;
+    if (in.exchange && in.exchange->accept) in.exchange->accept(t);
     record(t);
     while (written < times.size() && times[written] <= t * (1 + 1e-12)) {
       r.at_times.push_back(x);
@@ -653,11 +747,14 @@ Result run(const Input& in) {
     dt *= in.growth;
     if (lands && changes.count(stop)) {
       dt = in.first_step;
+      older.clear();
       std::fill(limited.begin(), limited.end(), 0);
       low.clear();
+      restrain();
     }
   }
   r.pressure = x;
+  r.restrained.assign(needed.begin(), needed.end());
   return r;
 }
 

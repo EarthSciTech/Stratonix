@@ -694,6 +694,12 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 
 - `(file)`  
   Finite-element pressure solver (STX-TN-19 section 6): the pressure rise above the initial state, wells with rate and pressure control, and flow across faults.
+- `struct Exchange`  
+  Two-way coupling (STX-TN-19 section 9.1): how the rock answers to pressure within a time step. The step is solved again and again with the pores opened by the last pressure, plus `relaxation` times the change (equation 18).
+- `std::function<std::vector<double>(const std::vector<double>& pressure)> opened;`  
+  Volume the pores have opened since the start of the step, for a pressure at its end (m3 per node); empty: no answer found.
+- `struct Equation`  
+  The pressure equation without time and wells: conductance with the rows and columns of fixed nodes taken out, storage on the diagonal.
 - `double equivalent_radius(const Input& in, std::size_t well);`  
   Equivalent radius of a well's nodes in this mesh, by a local solve (m).
 - `struct Corey { double residual_water = 0, residual_gas = 0, exponent_water = 1, exponent_gas = 1, end_gas = 1; };`  
@@ -737,8 +743,14 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Extra traction through the walls, on the footwall by the hanging wall (tension positive, Pa); may be empty.
 - `struct State`  
   Carried from one load step to the next. While `system` is kept, only loads, pressures and the distances of given movements may change between the calls: the mesh and the stiffnesses stay as they were in the first one. Per fault node: the slip so far, the opening it caused, and whether the fault has opened there.
+- `std::vector<double> opened_pores(const VolumeMesh& m, const std::vector<double>& biot, const std::vector<double>& displacement);`  
+  The parts of two-way coupling (section 9.1), per node. Volume that the pores open where the rock is strained (m3): Biot's coefficient times the change of volume of every cell, shared by its shape functions.
+- `std::vector<double> to_nodes(const VolumeMesh& m, const std::vector<double>& per_cell);`  
+  A value per cell times the volume that belongs to each node.
+- `CsrMatrix stabilisation(const VolumeMesh& m, const std::vector<Elastic>& rock, double s);`  
+  Equation 19: damps false pressure oscillations in rock that hardly drains (White and Borja 2008).
 - `struct CoupledInput`  
-  Two-way coupling (section 9.1): one implicit step of pressure and mechanics together.
+  One implicit step of pressure and mechanics together.
 
 ## include/stratonix/engines/geophysics.hpp
 

@@ -1102,7 +1102,7 @@ starts the rock column at its first 10-ft sample below the air gap).
 calculates how pressure spreads from wells through a mesh with clean faults, and how much of the
 pressure change to fault slip is left. With `mechanics: {coupling: one_way}` it also calculates the
 movement of the rock and the change of its stress. `stratonix build` only checks the block. Example:
-`injection_near_fault` (about one minute). Two-way coupling is not built yet.
+`injection_near_fault` (about one minute).
 
 - **Mesh** (`simulate.mesh`). `source: generate` makes it from the model: give the cell size at faults,
   at wells and far away, the thickest layer (`layers.default`, and thinner ones by unit), and the rock
@@ -1135,6 +1135,11 @@ movement of the rock and the change of its stress. `stratonix build` only checks
   `friction_after` with `weakening_slip` (friction falls evenly over that slip). Weakening needs cells at the
   fault several times smaller than the patch in which slip starts; if they are too large the run is refused,
   with the size it needs. This is slow slip in balance at every output time, not an earthquake.
+- **Two-way coupling** (`mechanics: {coupling: two_way}`). The pores also open and close as the rock is strained, so
+  pressure and movement are solved in turn within every time step. It takes roughly ten times longer than
+  one-way coupling. Use it where rock hardly drains, where the reservoir is small against the rock around it, or to
+  see how much it matters. Pressure can then truly fall a little in caprock while injection goes on. Storage comes
+  from porosity, fluid compressibility, `biot`, `young` and `poisson`; `pore_compressibility` is not used.
 - **Weak cells** (`model: weak_cells`). The cells beside the fault become softer by as much as the two
   stiffnesses give. Meant for comparison and coarse models. They show no slip.
 - **Stress before injection** (`initial_stress`). `method: balance` starts from the `stress` block (also
@@ -1252,12 +1257,13 @@ exports and figures.
 | C47 cells | `simulate` only: a cell is folded or empty, cells do not fit together, or an angle is below `simulate.mesh.smallest_angle` |
 | C48 walls cover each other | `simulate` only: part of a fault wall has no partner |
 | C49 volume balance | `simulate` only: injected volume differs from stored plus outflow by more than 1e-6 |
-| C50 no pressure below the initial value | `simulate` only, without production: a pressure falls below its initial value |
+| C50 no pressure below the initial value | `simulate` only, without production: a pressure falls below its initial value (information with two-way coupling) |
 | C51 open against closed sides | `simulate` only: reports the largest difference at each fault |
 | C52 initial stress | `simulate` with mechanics: the stress before injection is not in balance, or differs from the stress block along a well by more than `checks.tolerances.initial_stress` (0.5 MPa) |
 | C53 no pressure change, no movement | `simulate` with mechanics: the rock moves or a fault slips without a pressure change |
 | C54 friction limit | `simulate` with frictional faults: a closed fault carries more shear stress than its friction allows, or more tension than its tensile strength |
 | C55 every step converged | `simulate` only: a time step of the pressure did not converge (it is not written), or the mechanics did not |
+| C56 coupling off gives the one-way result | `simulate` with two-way coupling: its time steps, with rock that answers as one-way coupling assumes, give other pressures than a one-way run |
 
 Targets are reported, never used to tune the model.
 

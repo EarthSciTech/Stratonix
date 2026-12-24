@@ -39,6 +39,15 @@ std::string coarse(std::string s) {
   s = swap(s, "Reservoir: \"50 m", "Reservoir: \"100 m");
   return swap(s, "Caprock: \"50 m", "Caprock: \"75 m");
 }
+/// Coarser still, for the runs with mechanics: the debug and sanitizer builds are many times slower.
+std::string small(std::string s) {
+  s = swap(s, "fault: \"150 m", "fault: \"500 m");
+  s = swap(s, "well: \"100 m", "well: \"400 m");
+  s = swap(s, "far: \"1500 m", "far: \"3000 m");
+  s = swap(s, "default: \"150 m", "default: \"400 m");
+  s = swap(s, "Reservoir: \"50 m", "Reservoir: \"100 m");
+  return swap(s, "Caprock: \"50 m", "Caprock: \"150 m");
+}
 fs::path fresh(const std::string& name) {
   const fs::path p = fs::path(stxtest::tmp_dir()) / "gm_simulate" / name;
   fs::remove_all(p);
@@ -528,7 +537,7 @@ TEST_CASE("I5 sides moved outward keep the old cells; not where a fault reaches 
 
 // ------------------------------------------------------------------ simulate with mechanics (GM-6, section 7.2)
 TEST_CASE("S6 simulate with mechanics: checks C52 and C53, files, margins from the calculated stress, and the same bytes for any number of threads") {
-  const auto text = coarse(mechanics_text());
+  const auto text = small(mechanics_text());
   const auto a = fresh("mechanics_one"), b = fresh("mechanics_two");
   const auto r = simulate(text, a, 1);
   std::cout << r.report;
@@ -578,7 +587,7 @@ TEST_CASE("S6 simulate with mechanics: checks C52 and C53, files, margins from t
   CHECK(closed > 2 * open);
 }
 TEST_CASE("S7 simulate: rock heavier than the stress block says is reported against the wells, with the place, and not hidden") {
-  auto text = coarse(mechanics_text());
+  auto text = small(mechanics_text());
   for (auto i = text.find("2300 kg/m3"); i != std::string::npos; i = text.find("2300 kg/m3", i + 1)) text.replace(i, 10, "2600 kg/m3");
   text = swap(text, "times: \"[0.1, 1, 5, 10] yr", "times: \"[1] yr");
   auto r = simulate(text, fresh("heavy"));
@@ -597,7 +606,7 @@ TEST_CASE("S7 simulate: rock heavier than the stress block says is reported agai
   CHECK(r.checks.passed());
 }
 TEST_CASE("S8 simulate: the other start, weight and sideways strain; what mechanics cannot do yet is refused") {
-  auto text = swap(coarse(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[1] yr");
+  auto text = swap(small(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[1] yr");
   const auto r = simulate(swap(text, "method: balance", "method: gravity_and_strain"), fresh("strain"));
   CHECK(r.converged);
   CHECK(r.report.find("weight without sideways strain plus a uniform sideways strain") != std::string::npos);
@@ -605,7 +614,6 @@ TEST_CASE("S8 simulate: the other start, weight and sideways strain; what mechan
   for (auto& c : r.checks.results)
     if (c.id == "C52" && c.subject == "mesh") { ++n; CHECK(c.passed); }
   CHECK(n == 1);
-  CHECK(refusal([&] { simulate(swap(text, "coupling: one_way", "coupling: two_way"), fresh("two_way")); }).find("part GM-8") != std::string::npos);
   auto says = [&](const std::string& fault, const char* what) { return v2fx::validate(swap(text, "{fault: F1, model: bonded,", "{fault: F1, " + fault + ","), nullptr).text().find(what) != std::string::npos; };
   const std::string k = ", normal_stiffness: \"20 GPa/m | assumed | t\", shear_stiffness: \"8 GPa/m | assumed | t\"", f = "model: friction, friction: \"0.6 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\"";
   CHECK(says(f, "a frictional fault needs"));
@@ -616,7 +624,7 @@ TEST_CASE("S8 simulate: the other start, weight and sideways strain; what mechan
 }
 /// Frictional or weak F1, and output after one and five years.
 std::string with_fault(const std::string& model) {
-  auto t = swap(coarse(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[1, 5] yr");
+  auto t = swap(small(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[1, 5] yr");
   return swap(t, "{fault: F1, model: bonded,", "{fault: F1, " + model + ", normal_stiffness: \"20 GPa/m | assumed | t\", shear_stiffness: \"8 GPa/m | assumed | t\",");
 }
 TEST_CASE("S9 simulate: a frictional fault slides when injection takes its margin, down the dip, and never beyond its strength") {
@@ -671,6 +679,41 @@ TEST_CASE("S10 simulate: friction below the stress before injection fails C53, w
     for (std::size_t c : {8U, 9U, 11U, 12U}) worst = std::max(worst, std::fabs(std::stod(p[k][c]) - std::stod(q[k][c])));
   std::printf("  largest difference of the stresses beside the fault %.4f MPa\n", worst);
   CHECK(worst <= 0.03);
+}
+TEST_CASE("S12 simulate with two-way coupling: checks C49 and C56, the same bytes for any number of threads, and pressures near those of one-way coupling") {
+  auto text = swap(small(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[0.1] yr");
+  const auto a = fresh("coupled_one"), b = fresh("coupled_two"), c = fresh("coupled_not");
+  const auto one = simulate(text, c);
+  text = swap(text, "coupling: one_way", "coupling: two_way");
+  const auto two = simulate(text, a, 1);
+  CHECK(two.converged);
+  CHECK(two.checks.passed());
+  std::map<std::string, int> n;
+  for (auto& q : two.checks.results) {
+    ++n[q.id];
+    if (q.id == "C49" || q.id == "C56") std::printf("  %s %s: %.3g\n", q.id.c_str(), q.subject.c_str(), q.value);
+  }
+  CHECK(n["C49"] == 2);
+  CHECK(n["C56"] == 1);
+  CHECK(two.report.find("the rock solved") != std::string::npos);
+  // a wide reservoir answers nearly as one-way coupling assumes; the rock around it takes over a part
+  for (std::size_t k = 0; k < one.faults.size(); ++k) {
+    std::printf("  %s sides: highest rise on the footwall %.4f MPa one-way, %.4f MPa two-way\n", one.faults[k].sides.c_str(), one.faults[k].highest[0] / 1e6, two.faults[k].highest[0] / 1e6);
+    CHECK_NEAR(two.faults[k].highest[0], one.faults[k].highest[0], 0.2 * one.faults[k].highest[0]);
+  }
+  simulate(text, b, 3);
+  for (auto& e : fs::recursive_directory_iterator(a))
+    if (e.is_regular_file() && e.path().filename() != "manifest.json") CHECK(read_file(e.path()) == read_file(b / fs::relative(e.path(), a)));
+}
+TEST_CASE("S13 simulate: two-way coupling with a fault that slides") {
+  auto text = with_fault("model: friction, friction: \"0.345 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\"");
+  text = swap(swap(text, "times: \"[1, 5] yr", "times: \"[5] yr"), "coupling: one_way", "coupling: two_way");
+  const auto r = simulate(text, fresh("coupled_slides"));
+  CHECK(r.converged);
+  CHECK(r.checks.passed());
+  for (auto& s : r.slips) std::printf("  %s sides: %.1f %% of the fault slides, largest slip %.3f mm\n", s.sides.c_str(), 100 * s.sliding / s.area, 1e3 * s.slip);
+  CHECK(r.slips.size() == 2);
+  CHECK(r.slips.back().slip > 1e-4);
 }
 TEST_CASE("S11 weak cells give as much as a fault with the springs they stand for") {
   // two layers of 100 m with a fault between them, pressed from above without sideways strain

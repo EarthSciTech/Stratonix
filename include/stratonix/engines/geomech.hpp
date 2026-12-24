@@ -50,6 +50,7 @@ struct Input {
   std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;
   double newton_tolerance = 1e-9;           ///< forces left without balance over the forces acting
   int newton_iterations = 40;
+  bool brief = false;                       ///< no stress, strain and reactions: within two-way coupling
   LinearOptions linear;
 };
 enum class FaultStatus { Stick, Slip, Open };
@@ -82,23 +83,32 @@ struct Result {
   std::vector<fem::Stress6> strain;      ///< cell averages, extension positive; the last three are engineering shear strains
   std::vector<double> reaction;          ///< 3 per node (N): force of the supports on the rock
   std::vector<FaultNodeResult> faults;
+  std::vector<double> opened;            ///< per node (m3): as opened_pores, when Biot's coefficient is given
   int newton_iterations = 0, linear_iterations = 0;
   double residual = 0;                   ///< forces left without balance over the forces applied
   bool converged = false;
 };
 Result solve(const Input& in, State* state = nullptr);
 
-/// Two-way coupling (section 9.1): one implicit step of pressure and mechanics together.
+/// The parts of two-way coupling (section 9.1), per node. Volume that the pores open where the rock is strained (m3):
+/// Biot's coefficient times the change of volume of every cell, shared by its shape functions.
+std::vector<double> opened_pores(const VolumeMesh& m, const std::vector<double>& biot, const std::vector<double>& displacement);
+/// A value per cell times the volume that belongs to each node.
+std::vector<double> to_nodes(const VolumeMesh& m, const std::vector<double>& per_cell);
+/// Equation 19: damps false pressure oscillations in rock that hardly drains (White and Borja 2008).
+CsrMatrix stabilisation(const VolumeMesh& m, const std::vector<Elastic>& rock, double s);
+
+/// One implicit step of pressure and mechanics together.
 struct CoupledInput {
   Input mechanics;                       ///< pressure loads come from the coupling
   flow::Input flow;                      ///< storage is 1/M of equation 17
-  bool monolithic = false;               ///< true: one system; false: fixed-stress iterations
+  bool monolithic = false;               ///< true: solved as one system; false: fixed-stress iterations, one after the other
   std::vector<double> relaxation;        ///< per cell, 1/Pa: alpha^2/K of equation 18 (empty: this value)
   double stabilisation = 0;              ///< s of equation 19
   double tolerance = 1e-8;
   int max_iterations = 200;
 };
-struct CoupledState { std::vector<double> displacement, pressure; };
+struct CoupledState { std::vector<double> displacement, pressure; State mechanics; };
 struct CoupledReport { int iterations = 0; bool converged = false; };
 CoupledState coupled_step(const CoupledInput& in, const CoupledState& s, double dt, CoupledReport* report = nullptr);
 

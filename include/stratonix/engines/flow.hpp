@@ -23,6 +23,16 @@ struct Well {
 };
 struct FaultRock { double permeability = 0, thickness = 0, along = 0; };  ///< m2, m; equation 10. `along`: permeability along the fault (m2; 0: no flow along it)
 
+/// Two-way coupling (STX-TN-19 section 9.1): how the rock answers to pressure within a time step. The step is solved
+/// again and again with the pores opened by the last pressure, plus `relaxation` times the change (equation 18).
+struct Exchange {
+  std::vector<double> relaxation;  ///< per node, m3/Pa
+  /// Volume the pores have opened since the start of the step, for a pressure at its end (m3 per node); empty: no answer found.
+  std::function<std::vector<double>(const std::vector<double>& pressure)> opened;
+  std::function<void(double time)> accept;  ///< the step ends with the pressure `opened` was asked for last
+  double tolerance = 1e-4;         ///< largest change of a pressure between two solutions over the largest pressure change; what is left of the volume goes into the next step
+  int max_iterations = 60;
+};
 struct Input {
   const VolumeMesh* mesh = nullptr;
   const std::vector<Overlap>* overlaps = nullptr;  ///< joins the fault walls; null when there are none
@@ -38,6 +48,9 @@ struct Input {
   double first_step = 0, growth = 1, longest_step = 0;  ///< s; steps restart after every change of a schedule
   std::vector<double> output_times;
   LinearOptions linear;
+  bool limit = true;                               ///< false undershoots are removed (without two-way coupling)
+  std::vector<int> restrained;                     ///< nodes whose false couplings are taken out in every step (Result::restrained of a run without two-way coupling)
+  const Exchange* exchange = nullptr;              ///< two-way coupling; `storage` is then 1/M of equation 17
 };
 struct WellResult { std::vector<double> time, rate, bottom_hole; std::vector<bool> on_limit; double equivalent_radius = 0; };
 struct Result {
@@ -48,11 +61,27 @@ struct Result {
   double lowest = 0;                            ///< smallest pressure rise at any node after any step (Pa)
   double highest = 0;                           ///< largest one
   int steps = 0, iterations = 0;                ///< time steps; iterations of the linear solver in all of them
-  int limited = 0;                              ///< time steps in which false undershoots were removed
+  int limited = 0;                              ///< time steps in which false undershoots were removed (not with two-way coupling, where pressures fall truly)
+  std::vector<int> restrained;                  ///< nodes of fault walls where that was needed
+  int exchanges = 0, most_exchanges = 0;        ///< solutions of the rock, in all and in one step
   std::string solver;                           ///< what the linear solver used
   bool converged = false;
 };
 Result run(const Input& in);
+
+/// The pressure equation without time and wells: conductance with the rows and columns of fixed nodes taken out, storage
+/// on the diagonal.
+struct Equation {
+  CsrMatrix ties;                  ///< conductance over squared distance between nodes, for the multigrid
+  CsrMatrix H;
+  std::vector<double> storage;     ///< per node, m3/Pa
+  std::vector<double> load;        ///< from the fixed values
+  std::vector<char> fixed;
+  std::vector<double> value;       ///< of fixed nodes
+  std::vector<std::vector<std::pair<int, double>>> row;  ///< full rows of the fixed nodes, for the outflow
+  std::vector<std::size_t> diagonal;
+};
+Equation equation(const Input& in);
 
 /// Equivalent radius of a well's nodes in this mesh, by a local solve (m).
 double equivalent_radius(const Input& in, std::size_t well);

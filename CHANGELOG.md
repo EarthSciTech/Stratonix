@@ -53,6 +53,8 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   not match, with cohesion, tensile strength, dilation, and friction that weakens with slip; slip, opening,
   stresses and margin per fault node; check C54. `model: weak_cells` stands for a fault by softer cells. New keys
   `friction_after` and `weakening_slip`.
+- Two-way coupling (part GM-8): with `mechanics: {coupling: two_way}` the strain of the rock changes the pressure as
+  well, solved in every time step until both agree, with bonded and with sliding faults. Check C56.
 
 ### Changed
 

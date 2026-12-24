@@ -44,7 +44,7 @@ std::string num(double v) {  // short, for reports
 std::string spot(const Vec3& p) { return "(" + fmt_fixed(p.x, 0) + ", " + fmt_fixed(p.y, 0) + ", depth " + fmt_fixed(-p.z, 0) + " m)"; }
 
 /// Rock properties of every cell, SI units.
-struct Rock { std::vector<std::array<double, 3>> k; std::vector<double> phi, storage, young, poisson, biot, density; };
+struct Rock { std::vector<std::array<double, 3>> k; std::vector<double> phi, storage, fluid, young, poisson, biot, density; };  // storage: equation 6 with 8; fluid: 1/M of equation 17
 
 class Run {
  public:
@@ -79,9 +79,12 @@ class Run {
   std::vector<char> salt_;                 // per cell
   geomech::Input mech_;                    // rock, supports and faults; the loads change
   geomech::Start start_;
+  std::set<int> restrained_;               // nodes whose false couplings the coupled runs leave out
+  std::vector<double> guess_;              // start of the next solution of the rock
   geomech::State state_;                   // keeps the equations between the output times
   struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; std::vector<geomech::FaultNodeResult> faults; std::vector<double> higher; };  // stress and strain: the change, compression positive; higher: of the walls' pressures over the one used, per fault node
   std::map<std::string, std::vector<Moved>> moved_;  // by the kind of side
+  std::map<std::string, std::vector<geomech::Result>> coupled_;  // with two-way coupling: the rock at the output times
   struct Drained { fem::Stress6 stress{}; double pressure = 0; };
   std::vector<fem::WallJump> fault_node_;  // the fault nodes, in the order of the results
   std::vector<geomech::FaultPoint> law_;   // per fault node, before injection
@@ -105,6 +108,8 @@ class Run {
   void solve();
   void faults();
   void initial_stress();
+  flow::Result coupled(flow::Input in, const std::string& side);
+  void compare_uncoupled(flow::Input in);
   void respond();
   void stability();
   /// Total stress and pore pressure before injection at a point of a cell, compression positive.
@@ -386,6 +391,11 @@ void Run::properties() {
       ++derived;
     }
     rock_.storage.push_back(rock_.phi[c] * cw + pore);
+    if (M_.coupling == "two_way") {
+      const double al = rock_.biot[c], K = rock_.young[c] / (3 * (1 - 2 * rock_.poisson[c]));
+      rock_.fluid.push_back(rock_.phi[c] * cw + (al - rock_.phi[c]) * (1 - al) / K);  // equation 17
+      if (!(rock_.fluid[c] >= 0)) throw Error(ErrorCode::Validation, "rule F55: unit '" + m_.unit_names[Z(m_.cell_unit[c])] + "' has a Biot coefficient below its porosity", "simulate.units");
+    }
     if (!(rock_.storage[c] > 0)) throw Error(ErrorCode::Validation, "rule F55: the storage of unit '" + m_.unit_names[Z(m_.cell_unit[c])] + "' is not positive (Biot's coefficient below the porosity?)", "simulate.units");
     auto [it, first] = range.try_emplace(m_.unit_names[Z(m_.cell_unit[c])], std::array<double, 10>{1e300, -1e300, 1e300, -1e300, 1e300, -1e300, 1e300, -1e300, 0, 0});
     const double v[4] = {kh[c], kv[c], rock_.phi[c], rock_.storage[c]};
@@ -616,6 +626,10 @@ void Run::solve() {
   in.growth = 1.2;
   say("\nPressure");
   say("  linear shape functions, storage on the diagonal, backward Euler; steps from " + num(in.first_step / 3600) + " h, each 1.2 times the last, restarted when a schedule changes");
+  const bool two_way = M_.coupling == "two_way";
+  if (two_way)
+    say("  two-way coupling: the pores open as the rock is strained; pressure and rock are solved in turn in every step until they agree (fixed stress, equations 17 and 18), with the term of White and Borja (2008) against "
+        "false oscillations in rock that hardly drains (equation 19). pore_compressibility is not used");
   say("  top and base closed; the outer sides (" + std::to_string(sides_.size()) + " nodes) once held at the initial pressure (open) and once closed");
   r_.converged = true;
   for (const char* side : {"open", "closed"}) {
@@ -624,12 +638,13 @@ void Run::solve() {
       for (int n : sides_) in.fixed.push_back({n, 0.0});
     Case c;
     c.name = side;
-    c.flow = flow::run(in);
+    c.flow = two_way ? coupled(in, side) : flow::run(in);
     const auto& r = c.flow;
     const bool done = r.converged && r.at_times.size() == in.output_times.size();
     r_.converged = r_.converged && done;
     say("  " + c.name + ": " + std::to_string(r.steps) + " steps, " + std::to_string(r.iterations) + " iterations of the linear solver, pressure change " + mpa(r.lowest) + " to " + mpa(r.highest) + " MPa" +
-        (r.limited ? "; false undershoots of the elements removed in " + std::to_string(r.limited) + " steps" : ""));
+        (r.limited ? "; false undershoots of the elements removed in " + std::to_string(r.limited) + " steps" : "") +
+        (two_way ? "; the rock solved " + std::to_string(r.exchanges) + " times, at most " + std::to_string(r.most_exchanges) + " times in a step" : ""));
     double in_volume = 0;
     for (auto& w : r.wells)
       for (size_t k = 0; k < w.time.size(); ++k) in_volume += std::fabs(w.rate[k]) * (w.time[k] - (k ? w.time[k - 1] : 0));
@@ -639,7 +654,7 @@ void Run::solve() {
     bool only_in = true;
     for (auto& w : wells_)
       for (auto& p : w.schedule) only_in = only_in && p.rate >= 0;
-    if (only_in) check("C50", "no pressure below the initial value", c.name + " sides", r.lowest, 0, "Pa", r.lowest >= 0, "smallest pressure change at any node after any step");
+    if (only_in) check("C50", "no pressure below the initial value", c.name + " sides", r.lowest, 0, "Pa", r.lowest >= 0, std::string("smallest pressure change at any node after any step") + (two_way ? "; information: with two-way coupling pressure can truly fall where the rock is stretched" : ""), two_way);
     check("C55", "every step converged", c.name + " sides", done ? 0 : 1, 0, "steps", done, std::to_string(r.steps) + " steps" + (done ? "" : "; the run stopped and the unconverged step is not written"));
     for (auto& p : r.at_times) {
       std::vector<double> f;
@@ -654,12 +669,104 @@ void Run::solve() {
     }
     cases_.push_back(std::move(c));
   }
+  if (two_way) compare_uncoupled(in);
   constexpr double mD = 9.869233e-16;
   for (size_t f = 0; f < seen.size(); ++f)
     if (seen[f][0] <= seen[f][1])
       say("  fault " + m_.fault_names[f] + ": fault rock " + num(seen[f][0] / mD) + (seen[f][0] < seen[f][1] ? " to " + num(seen[f][1] / mD) : "") + " mD, " + num(seen[f][2]) + (seen[f][2] < seen[f][3] ? " to " + num(seen[f][3]) : "") + " m thick");
   for (size_t w = 0; w < wells_.size(); ++w)
     if (wells_[w].radius > 0) say("  well " + wells_[w].name + ": equivalent radius of the cells " + fmt_fixed(cases_[0].flow.wells[w].equivalent_radius, 2) + " m, bore hole " + fmt_fixed(wells_[w].radius, 3) + " m");
+}
+
+/// Pressure with the rock answering in every step (section 9.1).
+flow::Result Run::coupled(flow::Input in, const std::string& side) {
+  // at faults whose walls do not match, elements undershoot beside steep fronts. A run without the rock shows where; there
+  // the same couplings are left out as without two-way coupling.
+  in.restrained = flow::run(in).restrained;
+  restrained_.insert(in.restrained.begin(), in.restrained.end());
+  in.storage = rock_.fluid;
+  geomech::State history, latest;  // at the start of the step, and at its end
+  history.system = state_.system;
+  geomech::State before = history;
+  guess_.clear();
+  geomech::Result now;
+  std::vector<double> start(m_.nodes.size(), 0.0), last(m_.nodes.size(), 0.0), open_start(m_.nodes.size(), 0.0), loose, damping;
+  const CsrMatrix damp = geomech::stabilisation(m_, mech_.rock, 1.0);
+  for (size_t c = 0; c < m_.cells(); ++c) {
+    const double E = mech_.rock[c].young, nu = mech_.rock[c].poisson;
+    loose.push_back(rock_.biot[c] * rock_.biot[c] * 3 * (1 - 2 * nu) / E + (1 + nu) / E);  // alpha^2 / K, and 1 / 2G for the damping
+  }
+  flow::Exchange x;
+  x.relaxation = geomech::to_nodes(m_, loose);
+  geomech::Input rock = mech_;
+  rock.brief = true;
+  rock.linear.tolerance = 1e-8;
+  x.opened = [&](const std::vector<double>& p) {
+    set_pressure(rock, p);
+    latest = history;
+    if (!guess_.empty()) latest.unknown = guess_;
+    now = geomech::solve(rock, &latest);
+    if (!now.converged) return std::vector<double>();
+    guess_ = latest.unknown;
+    last = p;
+    auto o = now.opened;
+    std::vector<double> d(p.size()), t;
+    for (size_t i = 0; i < d.size(); ++i) d[i] = p[i] - start[i];
+    multiply(damp, d, t);
+    for (size_t i = 0; i < o.size(); ++i) o[i] += t[i] - open_start[i];
+    return o;
+  };
+  x.accept = [&](double time) {
+    history = latest;
+    start = last;
+    open_start = now.opened;
+    for (double t : in.output_times) {
+      if (std::fabs(time - t) > 1e-9 * t) continue;
+      set_pressure(mech_, last);  // once more, with stresses
+      geomech::State same = before;
+      same.unknown = guess_;
+      coupled_[side].push_back(geomech::solve(mech_, &same));
+    }
+    before = history;
+  };
+  in.exchange = &x;
+  return flow::run(in);
+}
+
+/// C56: the same time steps with rock that answers as in a wide, flat reservoir, which is what one-way coupling puts
+/// into the storage: the pressures must be those of the one-way run.
+void Run::compare_uncoupled(flow::Input in) {
+  in.limit = false;  // as in the coupled runs
+  in.restrained.assign(restrained_.begin(), restrained_.end());
+  std::vector<double> simple, loose;
+  for (size_t c = 0; c < m_.cells(); ++c) {
+    const double E = rock_.young[c], nu = rock_.poisson[c], K = E / (3 * (1 - 2 * nu)), G = E / (2 * (1 + nu)), a = rock_.biot[c];
+    simple.push_back(a * a / (K + 4.0 / 3 * G));
+    loose.push_back(a * a / K);
+    in.storage[c] = rock_.fluid[c] + simple.back();
+  }
+  const auto one = flow::run(in);
+  in.storage = rock_.fluid;
+  const auto give = geomech::to_nodes(m_, simple);
+  std::vector<double> start(m_.nodes.size(), 0.0), last = start;
+  flow::Exchange x;
+  x.relaxation = geomech::to_nodes(m_, loose);
+  x.opened = [&](const std::vector<double>& p) {
+    std::vector<double> o(p.size());
+    for (size_t i = 0; i < o.size(); ++i) o[i] = give[i] * (p[i] - start[i]);
+    last = p;
+    return o;
+  };
+  x.accept = [&](double) { start = last; };
+  in.exchange = &x;
+  const auto two = flow::run(in);
+  double worst = 0;
+  const bool done = one.converged && two.converged && one.at_times.size() == two.at_times.size();
+  for (size_t t = 0; done && t < one.at_times.size(); ++t)
+    for (size_t i = 0; i < one.at_times[t].size(); ++i) worst = std::max(worst, std::fabs(one.at_times[t][i] - two.at_times[t][i]));
+  const double share = one.highest > 0 ? worst / one.highest : worst;
+  check("C56", "coupling off gives the one-way result", "closed sides", share, 1e-5, "share", done && share <= 1e-5,
+        "the coupled time steps with the rock of a wide, flat reservoir against the one-way run: largest difference of any pressure at the output times over the highest pressure change. Its lowest pressure change, which can only be an undershoot of the elements, is " + mpa(one.lowest) + " MPa");
 }
 
 /// Pressure and margin at the faults (section 6.5): the stress path of a wide, flat reservoir without sideways strain, and
@@ -1045,6 +1152,7 @@ void Run::respond() {
           (q->tensile.present ? ", tensile strength " + mpa(q->tensile.si()) + " MPa" : "") + "; pressure in the fault: " + (q->pressure == "higher" ? "the higher of its walls" : "the mean of its walls"));
   }
   say("  sides   time (yr)  highest uplift of the top (mm)  largest movement (mm)  largest change of total stress: east-west, north-south, vertical (MPa)");
+  const bool two_way = M_.coupling == "two_way";
   std::set<int> top;
   for (auto& f : fem::outer_faces(m_))
     if (f.normal.z >= 0.1)
@@ -1061,11 +1169,16 @@ void Run::respond() {
       Moved v;
       geomech::Result r;
       int steps = 0;
-      const bool done = advance(mech_, state, last, c.flow.at_times[t], r, 1, steps);
+      bool done = true;
+      if (two_way) {
+        r = std::move(coupled_.at(c.name).at(t));
+      } else {
+        done = advance(mech_, state, last, c.flow.at_times[t], r, 1, steps);
+      }
       last = c.flow.at_times[t];
       if (!fault_node_.empty()) v.higher = set_pressure(mech_, last);
       check("C55", "mechanics solved", c.name + " sides, " + num(M_.times.si(t) / kYearS) + " yr", r.residual, 1e-8, "share", done && r.residual <= 1e-8,
-            (friction ? std::to_string(steps) + " load steps; the last with " + std::to_string(r.newton_iterations) + " Newton steps and " : "") + std::to_string(r.linear_iterations) + " iterations; forces left without balance over the forces " + (friction ? "acting" : "applied") +
+            (two_way ? "at the end of the time step: " : friction ? std::to_string(steps) + " load steps; the last with " + std::to_string(r.newton_iterations) + " Newton steps and " : "") + std::to_string(r.linear_iterations) + " iterations; forces left without balance over the forces " + (friction ? "acting" : "applied") +
                 (done ? "" : "; the run stopped and the unconverged step is not written"));
       if (!done) { r_.converged = false; break; }
       for (auto& f : r.faults) {
@@ -1472,7 +1585,6 @@ void Run::write() {
 
 SimulateResult Run::run() {
   if (!M_.present) throw Error(ErrorCode::InvalidArgument, "the description has no simulate block");
-  if (M_.coupling == "two_way") throw Error(ErrorCode::NotImplemented, "simulate: two-way coupling is not implemented until part GM-8 (STX-TN-19)");
   if (!o_.restart.empty()) throw Error(ErrorCode::NotImplemented, "simulate: a restart is not implemented yet (STX-TN-19 section 14.1)");
   ensure_new_output_dir(out_);
   say("Stratonix simulation (STX-TN-19)");

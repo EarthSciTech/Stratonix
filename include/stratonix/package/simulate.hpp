@@ -46,7 +46,7 @@ struct FaultSlip {
 struct SimulateResult {
   bool converged = false;
   std::string report;                            ///< simulate_report.txt
-  CheckReport checks;                            ///< C46 to C55
+  CheckReport checks;                            ///< C46 to C56
   std::vector<FaultPressure> faults;
   std::vector<FaultStress> stresses;             ///< with mechanics only
   std::vector<FaultSlip> slips;                  ///< with frictional faults only

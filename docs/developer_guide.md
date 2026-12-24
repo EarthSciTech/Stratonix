@@ -288,7 +288,7 @@ Pressure (part GM-5):
   cells. Where a pressure still leaves the range of its neighbours, `run` takes the positive
   couplings of that node out and solves the step again (`Result::limited` counts these steps).
 - `package/simulate.hpp`: `run_simulate` joins the parts and writes the reports. Its checks (C46 to
-  C55) are not `Check` plug-ins, because they need the run.
+  C56) are not `Check` plug-ins, because they need the run.
 
 Mechanics (parts GM-6 and GM-7):
 
@@ -310,6 +310,12 @@ Mechanics (parts GM-6 and GM-7):
 - The multigrid gets the six rigid movements and ties of stiffness over squared distance. Thin columns of
   cells make groups of three nodes with six unknowns each, so the next level would hardly be smaller;
   `MultigridOptions::shrink` joins such groups.
+- Within the multigrid, matrices of several unknowns per node are kept in blocks with short numbers (`Blocks`). It is
+  the memory that limits the speed, and rounding does no harm in a preconditioner.
+- Two-way coupling (part GM-8): `flow::Input::exchange` asks the rock, within every time step, for the volume its
+  pores opened. The fixed-stress sequence is speeded up by combining its last solutions (Anderson 1965). Volume left
+  over at the end of a step goes into the next one, so the balance does not drift. `coupled_step` is the single step
+  the tests use; with `monolithic` it solves the pressure system with the rock eliminated.
 - `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration
   points, not once per cell: a stress that grows evenly with depth is then in balance on any mesh. The
   result is the field plus one correction per cell, and the traction at every fault node. `move_sides_outward` adds rings of cells behind the

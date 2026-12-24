@@ -12,7 +12,7 @@
 namespace stratonix {
 namespace {
 using std::size_t;
-constexpr size_t kChunk = 4096, kSmall = 40000;
+constexpr size_t kChunk = 4096, kSmall = 40000, kMany = 400000;  // rows; entries of a matrix worth more than one thread
 
 /// Fixed chunks; small work is not worth a thread. The chunks are the same either way.
 void run(size_t n, const std::function<void(size_t, size_t)>& f) {
@@ -72,13 +72,26 @@ CsrMatrix csr_from_triplets(size_t rows, size_t cols, const Triplets& t) {
 
 void multiply(const CsrMatrix& A, const std::vector<double>& x, std::vector<double>& y) {
   y.resize(A.rows);
-  run(A.rows, [&](size_t a, size_t b) {
+  const double *val = A.val.data(), *from = x.data();
+  const int* col = A.col.data();
+  auto rows = [&](size_t a, size_t b) {
     for (size_t r = a; r < b; ++r) {
-      double s = 0;
-      for (size_t k = A.start[r]; k < A.start[r + 1]; ++k) s += A.val[k] * x[static_cast<size_t>(A.col[k])];
-      y[r] = s;
+      // four sums side by side: one long chain of additions would keep the processor waiting. The order is fixed.
+      size_t k = A.start[r];
+      const size_t e = A.start[r + 1];
+      double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+      for (; k + 4 <= e; k += 4) {
+        s0 += val[k] * from[col[k]];
+        s1 += val[k + 1] * from[col[k + 1]];
+        s2 += val[k + 2] * from[col[k + 2]];
+        s3 += val[k + 3] * from[col[k + 3]];
+      }
+      for (; k < e; ++k) s0 += val[k] * from[col[k]];
+      y[r] = (s0 + s1) + (s2 + s3);
     }
-  });
+  };
+  if (A.val.size() >= kMany) parallel_for(A.rows, kChunk, rows);
+  else rows(0, A.rows);
 }
 
 CsrMatrix transpose(const CsrMatrix& A) {
@@ -169,6 +182,69 @@ class Diagonal final : public Preconditioner {
   std::vector<double> d_;
 };
 
+/// A matrix in full blocks with short numbers, for the preconditioner alone: a third of the memory, which is what limits
+/// the speed. Rounding does no harm there, and it is the same everywhere.
+struct Blocks {
+  size_t high = 1, wide = 1, rows = 0;  // size of a block; rows of blocks
+  std::vector<size_t> start{0};
+  std::vector<int> col;
+  std::vector<float> val;
+  Blocks() = default;
+  Blocks(const CsrMatrix& A, size_t h, size_t w) : high(h), wide(w), rows(A.rows / h) {
+    const size_t columns = A.cols / w;
+    std::vector<int> seen(columns, -1), here;
+    for (size_t r = 0; r < rows; ++r) {
+      here.clear();
+      for (size_t i = r * h; i < (r + 1) * h; ++i)
+        for (size_t k = A.start[i]; k < A.start[i + 1]; ++k) {
+          const size_t c = static_cast<size_t>(A.col[k]) / w;
+          if (seen[c] != static_cast<int>(r)) { seen[c] = static_cast<int>(r); here.push_back(static_cast<int>(c)); }
+        }
+      std::sort(here.begin(), here.end());
+      const size_t first = col.size();
+      col.insert(col.end(), here.begin(), here.end());
+      start.push_back(col.size());
+      val.resize(col.size() * h * w, 0.0F);
+      for (size_t i = 0; i < h; ++i)
+        for (size_t k = A.start[r * h + i]; k < A.start[r * h + i + 1]; ++k) {
+          const size_t c = static_cast<size_t>(A.col[k]);
+          const size_t b = first + static_cast<size_t>(std::lower_bound(here.begin(), here.end(), static_cast<int>(c / w)) - here.begin());
+          val[(b * h + i) * w + c % w] = static_cast<float>(A.val[k]);
+        }
+    }
+  }
+  template <size_t H, size_t W> void rows_of(size_t a, size_t b, const double* x, double* y) const {
+    for (size_t r = a; r < b; ++r) {
+      double sum[H] = {};
+      const float* v = &val[start[r] * H * W];
+      for (size_t k = start[r]; k < start[r + 1]; ++k, v += H * W) {
+        const double* from = x + W * static_cast<size_t>(col[k]);
+        for (size_t j = 0; j < W; ++j)
+          for (size_t i = 0; i < H; ++i) sum[i] += static_cast<double>(v[i * W + j]) * from[j];
+      }
+      for (size_t i = 0; i < H; ++i) y[r * H + i] = sum[i];
+    }
+  }
+  void multiply(const std::vector<double>& x, std::vector<double>& y) const {
+    y.resize(rows * high);
+    auto part = [&](size_t a, size_t b) {
+      if (high == 3 && wide == 3) return rows_of<3, 3>(a, b, x.data(), y.data());
+      if (high == 6 && wide == 6) return rows_of<6, 6>(a, b, x.data(), y.data());
+      if (high == 3 && wide == 6) return rows_of<3, 6>(a, b, x.data(), y.data());
+      if (high == 6 && wide == 3) return rows_of<6, 3>(a, b, x.data(), y.data());
+      for (size_t r = a; r < b; ++r)
+        for (size_t i = 0; i < high; ++i) {
+          double sum = 0;
+          for (size_t k = start[r]; k < start[r + 1]; ++k)
+            for (size_t j = 0; j < wide; ++j) sum += static_cast<double>(val[(k * high + i) * wide + j]) * x[static_cast<size_t>(col[k]) * wide + j];
+          y[r * high + i] = sum;
+        }
+    };
+    if (val.size() >= kMany) parallel_for(rows, 1024, part);
+    else if (rows > 0) part(0, rows);
+  }
+};
+
 /// Smoothed aggregation. Level 0 is the matrix given.
 class Multigrid final : public Preconditioner {
  public:
@@ -229,12 +305,31 @@ class Multigrid final : public Preconditioner {
     if (levels_.back().Dinv.empty()) prepare(levels_.back());
     factor();
     work_.resize(levels_.size());
+    text_ = text();
+    if (count > 1) {  // short numbers in blocks from here on
+      auto shorten = [](CsrMatrix& M, Blocks& B, size_t h, size_t w) {
+        if (M.val.empty()) return;
+        B = Blocks(M, h, w);
+        M.start = {};
+        M.col = {};
+        M.val = {};
+      };
+      for (size_t l = 0; l < levels_.size(); ++l) {
+        const size_t b = l == 0 ? static_cast<size_t>(std::max(1, o.block)) : count;
+        shorten(levels_[l].A, levels_[l].Ab, b, b);
+        shorten(levels_[l].P, levels_[l].Pb, b, count);
+        shorten(levels_[l].R, levels_[l].Rb, count, b);
+      }
+    }
   }
   void apply(const std::vector<double>& r, std::vector<double>& z) const override {
     z.assign(r.size(), 0.0);
     cycle(0, r, z);
   }
-  std::string describe() const override {
+  std::string describe() const override { return text_; }
+
+ private:
+  std::string text() const {
     std::string s = "multigrid, " + std::to_string(levels_.size()) + " levels:";
     double entries = 0;
     for (auto& l : levels_) {
@@ -243,9 +338,17 @@ class Multigrid final : public Preconditioner {
     }
     return s + "; entries " + fmt_fixed(entries / static_cast<double>(std::max<size_t>(1, levels_[0].A.col.size())), 2) + " times the matrix";
   }
-
- private:
-  struct Level { CsrMatrix A, P, R; std::vector<double> Dinv; double rho = 0; };
+  std::string text_;
+  struct Level {
+    CsrMatrix A, P, R;
+    Blocks Ab, Pb, Rb;  // the same, with several unknowns per node; then A, P and R are empty
+    std::vector<double> Dinv;
+    double rho = 0;
+  };
+  void times(const CsrMatrix& M, const Blocks& B, const std::vector<double>& x, std::vector<double>& y) const {
+    if (B.rows) B.multiply(x, y);
+    else multiply(M, x, y);
+  }
   struct Work { std::vector<double> r, z, d, b, t; };
   std::vector<Level> levels_;
   std::vector<double> L_;       // Cholesky factor of the coarsest matrix, full rows
@@ -512,7 +615,7 @@ class Multigrid final : public Preconditioner {
     w.d.resize(n);
     if (zero) w.r = b;
     else {
-      multiply(L.A, x, w.t);
+      times(L.A, L.Ab, x, w.t);
       w.r.resize(n);
       run(n, [&](size_t a, size_t e) { for (size_t i = a; i < e; ++i) w.r[i] = b[i] - w.t[i]; });
     }
@@ -520,7 +623,7 @@ class Multigrid final : public Preconditioner {
     for (int k = 0; k < o_.smoothing; ++k) {
       run(n, [&](size_t a, size_t e) { for (size_t i = a; i < e; ++i) x[i] += w.d[i]; });
       if (k + 1 == o_.smoothing) break;
-      multiply(L.A, w.d, w.t);
+      times(L.A, L.Ab, w.d, w.t);
       const double next = 1 / (2 * sigma - rho), c1 = next * rho, c2 = 2 * next / delta;
       run(n, [&](size_t a, size_t e) {
         for (size_t i = a; i < e; ++i) {
@@ -540,13 +643,13 @@ class Multigrid final : public Preconditioner {
     const Level& L = levels_[l];
     smoother(l, b, x, true);
     Work& w = work_[l];
-    multiply(L.A, x, w.t);
+    times(L.A, L.Ab, x, w.t);
     run(b.size(), [&](size_t a, size_t e) { for (size_t i = a; i < e; ++i) w.t[i] = b[i] - w.t[i]; });
-    multiply(L.R, w.t, w.b);
+    times(L.R, L.Rb, w.t, w.b);
     w.z.assign(L.R.rows, 0.0);
     std::vector<double> rhs = w.b, z = w.z;
     cycle(l + 1, rhs, z);
-    multiply(L.P, z, w.t);
+    times(L.P, L.Pb, z, w.t);
     run(b.size(), [&](size_t a, size_t e) { for (size_t i = a; i < e; ++i) x[i] += w.t[i]; });
     smoother(l, b, x, false);
   }
