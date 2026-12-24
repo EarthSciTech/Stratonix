@@ -232,7 +232,7 @@ def write(folder):
 """)
     # hm: the cells of flow, with rock above and below; flow and rock are solved together
     levels = HM_BELOW + layers + HM_ABOVE
-    blocks = ["below"] * len(HM_BELOW) + ["middle"] * (len(layers) - 1) + ["above"] * len(HM_ABOVE)
+    blocks = ["b"] * len(HM_BELOW) + ["m"] * (len(layers) - 1) + ["a"] * len(HM_ABOVE)  # below, middle, above; one name for every cell
     n = len(faces) - 1
     for name in ("hm_oil.txt", "hm_gas.txt", "hm_water.txt"):
         shutil.copy(HERE / name, folder / name)
@@ -251,13 +251,13 @@ def write(folder):
   </Solvers>
   <Mesh>
     <InternalMesh name="mesh" elementTypes="{{ C3D8 }}" xCoords="{lst(faces)}" yCoords="{lst(faces)}" zCoords="{lst(levels)}"
-      nx="{ones(n)}" ny="{ones(n)}" nz="{ones(len(levels) - 1)}" cellBlockNames="{{ {", ".join(b for b in blocks for q in range(n * n))} }}"/>
+      nx="{ones(n)}" ny="{ones(n)}" nz="{ones(len(levels) - 1)}" cellBlockNames="{{ {",".join(b for b in blocks for q in range(n * n))} }}"/>
   </Mesh>
   <Geometry>
 {boxes}  </Geometry>
 {space}  <ElementRegions>
-    <CellElementRegion name="reservoir" cellBlocks="{{ middle }}" materialList="{{ fluid, rock, relperm, cappres }}"/>
-    <CellElementRegion name="burden" cellBlocks="{{ above, below }}" materialList="{{ around }}"/>
+    <CellElementRegion name="reservoir" cellBlocks="{{ m }}" materialList="{{ fluid, rock, relperm, cappres }}"/>
+    <CellElementRegion name="burden" cellBlocks="{{ a, b }}" materialList="{{ around }}"/>
   </ElementRegions>
   <Constitutive>
     <BlackOilFluid name="fluid" phaseNames="{{ oil, gas, water }}" componentNames="{{ oil, gas, water }}" surfaceDensities="{{ {density['brine']:.9g}, {density['gas']:.9g}, 1200 }}"
