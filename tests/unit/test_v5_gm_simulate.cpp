@@ -784,6 +784,80 @@ TEST_CASE("S16 simulate: temperature from the heat block, and a well on the cres
   std::printf("  coldest %.2f K\n", r.warmed[0].coldest);
   CHECK(r.warmed[0].coldest < -0.2);
 }
+/// More keys for one unit of the example.
+std::string with_keys(std::string s, const std::string& unit, const std::string& keys) {
+  const auto i = s.find("density:", s.find("{unit: " + unit + ", permeability"));
+  return s.substr(0, i) + keys + ", " + s.substr(i);
+}
+std::string a(const std::string& value) { return "\"" + value + " | assumed | t\""; }
+TEST_CASE("S17 simulate: layered caprock, and a reservoir that compacts while it is drained") {
+  const auto base = swap(small(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[1] yr");
+  const auto plain = simulate(base, fresh("no_layers"));
+  const auto layered = simulate(with_keys(base, "Caprock", "young_across: " + a("4 GPa") + ", poisson_across: " + a("0.3 ratio") + ", shear_across: " + a("1.5 GPa")), fresh("layers"));
+  CHECK(layered.checks.passed());
+  CHECK(layered.report.find("layered: Caprock") != std::string::npos);
+  // the same constants in both directions change nothing
+  const auto same = simulate(with_keys(base, "Caprock", "young_across: " + a("8 GPa") + ", poisson_across: " + a("0.25 ratio") + ", shear_across: " + a("3.2 GPa")), fresh("same_layers"));
+  REQUIRE(same.stresses.size() == plain.stresses.size());
+  for (std::size_t k = 0; k < plain.stresses.size(); ++k) CHECK_NEAR(same.stresses[k].margin, plain.stresses[k].margin, 50);  // Pa
+  const auto drained = swap(base, "rate: \"0.5 Mt/yr", "rate: \"-2 Mt/yr");
+  const auto stiff = simulate(drained, fresh("drained")), soft = simulate(with_keys(drained, "Reservoir", "overconsolidation: " + a("1.01 ratio") + ", critical_slope: " + a("1.2 ratio") + ", plastic_compressibility: " + a("0.01 ratio")), fresh("compacts"));
+  CHECK(stiff.checks.passed());
+  CHECK(soft.checks.passed());
+  REQUIRE(soft.yielded.size() == 3);
+  CHECK(soft.yielded[0].compaction == 0);
+  std::printf("  drained: largest plastic compaction %.3g, %.3g million m3 compact\n", soft.yielded[1].compaction, 1e-6 * soft.yielded[1].volume);
+  CHECK(soft.yielded[1].compaction > 1e-5);
+  CHECK(soft.yielded[1].volume > 0);
+}
+TEST_CASE("S18 simulate: strength that falls with slip; cells too large for it are refused with the size they need") {
+  const auto base = swap(swap(with_heat(small(mechanics_text())), "times: \"[0.1, 1, 5, 10] yr", "times: \"[5] yr"), "well: \"400 m", "well: \"200 m");
+  const auto steady = with_strength(base, "20");
+  auto falls = [&](const std::string& slip) { return with_keys(steady, "Reservoir", "friction_angle_after: " + a("15 deg") + ", softening_slip: " + a(slip)); };
+  const auto one = simulate(steady, fresh("steady")), two = simulate(falls("0.3 m"), fresh("falls"));
+  CHECK(two.checks.passed());
+  REQUIRE(two.yielded.size() == one.yielded.size());
+  std::printf("  largest plastic shear strain %.4g, with steady strength %.4g\n", two.yielded[1].strain, one.yielded[1].strain);
+  CHECK(two.yielded[1].strain > one.yielded[1].strain);
+  std::string why;
+  try { simulate(falls("0.01 m"), fresh("snaps")); } catch (const Error& e) { why = e.what(); }
+  CHECK(why.find("must then be smaller than about") != std::string::npos);
+}
+TEST_CASE("S19 simulate: salt that creeps, one-way and two-way, and faster where it is warmer") {
+  std::string s = read_file(stxtest::source_dir() + "/examples/salt_pillow_withdrawal.yaml");
+  s = swap(s, "stratigraphy:\n", "stratigraphy:\n  above_top_name: Above\n  below_base_name: Below\n");
+  s = swap(s, "    total_depth: \"2400 m | user_instruction | worked example\"\n", "    total_depth: \"2400 m | user_instruction | worked example\"\n    completions: [{name: C1, top: " + a("1850 m") + ", base: " + a("2150 m") + "}]\n");
+  auto text = [&](const std::string& creep, const std::string& coupling, const std::string& times, bool warm = false) {
+    std::string b = "stress:\n  regime: {sv_gradient: " + a("22 MPa/km") + ", shmax_ratio: " + a("0.85 ratio") + ", shmin_ratio: " + a("0.75 ratio") + ", shmax_azimuth: " + a("0 deg") + "}\n  pore_pressure_gradient: " + a("10 MPa/km") +
+                    "\n  friction: " + a("0.6 ratio") + "\nsimulate:\n  mesh:\n    source: generate\n    size: {fault: " + a("800 m") + ", well: " + a("800 m") + ", far: " + a("3000 m") + "}\n    layers: {default: " + a("600 m") + ", Salt: " + a("250 m") +
+                    "}\n    burden: {above: surface, below: " + a("500 m") + ", sides: " + a("2000 m") + "}\n  fluid: {viscosity: " + a("0.6 mPa.s") + ", compressibility: " + a("4.5e-10 1/Pa") + ", density: " + a("1020 kg/m3") + ", injected_density: " + a("1000 kg/m3") +
+                    (warm ? ", heat_capacity: " + a("4.1 MJ/m3/K") : "") + "}\n" + (warm ? "  temperature: {surface: " + a("10 degC") + ", gradient: " + a("30 K/km") + "}\n" : "") + "  units:\n";
+    for (auto& [u, k] : std::vector<std::pair<std::string, std::string>>{{"Above", "0.01"}, {"Post_kinematic", "0.01"}, {"Syn_upper", "0.01"}, {"Syn_lower", "0.01"}, {"Pre_kinematic", "0.01"}, {"Salt", "1e-6"}, {"Sub_salt", "100"}, {"Below", "0.001"}})
+      b += "    - {unit: " + u + ", permeability: " + a(k + " mD") + ", porosity: " + a("0.1 fraction") + ", young: " + a("10 GPa") + ", poisson: " + a("0.25 ratio") + ", biot: " + a("0.9 ratio") + ", density: " + a("2250 kg/m3") +
+           (warm ? ", conductivity: " + a("2 W/m/K") + ", heat_capacity: " + a("2.3 MJ/m3/K") + ", thermal_expansion: " + a("1e-05 1/K") : "") + (u == "Salt" ? creep : "") + "}\n";
+    b += "  initial_stress: {method: balance, from: stress}\n  mechanics: {coupling: " + coupling + "}\n  sides: [open, closed]\n  wells:\n    - {well: W2, completion: C1, radius: " + a("0.1 m") + (warm ? ", temperature: " + a("65 degC") : "") + ", schedule: [{from: " + a("0 yr") +
+         ", rate: " + a("2 Mt/yr") + "}]}\n  output: {times: " + a(times + " yr") + "}\n";
+    return swap(s, "\noutputs:", "\n" + b + "outputs:");
+  };
+  const std::string creep = ", creep_rate: " + a("0.001 1/yr") + ", creep_stress: " + a("1 MPa") + ", creep_exponent: " + a("4 ratio");
+  const auto one = simulate(text(creep, "one_way", "[1, 10]"), fresh("creep"));
+  CHECK(one.converged);
+  for (auto& q : one.checks.results)
+    if (q.id != "C52") CHECK(q.passed);  // the stress block of this test does not fit the pillow
+  REQUIRE(one.yielded.size() == 5);  // before; 1 and 10 years, open and closed sides
+  std::printf("  creep strain after 1 and 10 years %.3g, %.3g\n", one.yielded[1].strain, one.yielded[2].strain);
+  CHECK(one.yielded[0].strain == 0);
+  CHECK(one.yielded[1].strain > 0);
+  CHECK(one.yielded[2].strain > 1.5 * one.yielded[1].strain);
+  const auto two = simulate(text(creep, "two_way", "[0.2]"), fresh("creep_two_way")), same = simulate(text(creep, "one_way", "[0.2]"), fresh("creep_one_way"));
+  CHECK(two.converged);
+  std::printf("  after 0.2 years %.3g two-way, %.3g one-way\n", two.yielded[1].strain, same.yielded[1].strain);
+  CHECK(two.yielded[1].strain > 0);
+  // the rate given for 20 degC, in salt of about 50 degC: faster
+  const auto warm = simulate(text(creep + ", creep_activation: " + a("50 kJ/mol") + ", creep_temperature: " + a("20 degC"), "one_way", "[1]", true), fresh("creep_warm"));
+  std::printf("  after 1 year %.3g in warm salt\n", warm.yielded[1].strain);
+  CHECK(warm.yielded[1].strain > one.yielded[1].strain);
+}
 TEST_CASE("S11 weak cells give as much as a fault with the springs they stand for") {
   // two layers of 100 m with a fault between them, pressed from above without sideways strain
   VolumeMesh m;

@@ -10,6 +10,7 @@
 
 #include "stratonix/engines/fem.hpp"
 #include "stratonix/engines/flow.hpp"
+#include "stratonix/engines/rocklaw.hpp"
 
 namespace stratonix::geomech {
 
@@ -31,17 +32,22 @@ struct FaultPoint {
   double pressure0 = 0, pressure = 0;  ///< in the fault: at the start and now (Pa)
 };
 
-/// Plastic rock (section 9.2). Cells whose friction angle and UCS are both zero stay elastic.
+/// Rock that does more than stretch (section 9.2). Cells whose friction angle and UCS are both zero, and that neither
+/// compact nor creep, stay elastic. A cell has one of the three laws.
 struct Plasticity {
   std::vector<fem::MohrCoulomb> strength;   ///< per cell; Young's modulus and Poisson's ratio come from `rock`
   /// Total stress plus pressure before the change (tension positive, Pa). Strength depends on that sum (Terzaghi), also
   /// where Biot's coefficient is below 1.
   fem::StressField before;
+  std::vector<fem::Softening> softening;    ///< per cell, or empty: strength that falls with plastic strain (strain 0: it does not)
+  std::vector<fem::CamClay> compacting;     ///< per cell, or empty
+  std::vector<fem::Creep> creep;            ///< per cell, or empty; needs Input::time_step
 };
 struct Input {
   const VolumeMesh* mesh = nullptr;
   const std::vector<Overlap>* overlaps = nullptr;
   std::vector<Elastic> rock;                ///< per cell
+  std::vector<fem::Layered> layered;        ///< per cell, or empty: stiffness across the layers; `rock` then holds along them
   std::vector<double> biot;                 ///< per cell (empty: no pressure load)
   std::vector<double> pressure_change;      ///< per node (Pa), or empty
   std::vector<double> cell_pressure_change; ///< per cell (Pa), instead of per node
@@ -56,6 +62,7 @@ struct Input {
   /// Extra traction through the walls, on the footwall by the hanging wall (tension positive, Pa); may be empty.
   std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;
   const Plasticity* plastic = nullptr;
+  double time_step = 0;                     ///< s since the state given: for rock that creeps
   double newton_tolerance = 1e-9;           ///< forces left without balance over the forces acting
   int newton_iterations = 40;
   bool brief = false;                       ///< no stress, strain and reactions: within two-way coupling
@@ -85,6 +92,7 @@ struct State {
   /// Plastic rock, by integration point (8 per cell): effective stress and plastic shear strain so far.
   std::vector<fem::Stress6> stress;
   std::vector<double> plastic_strain;
+  std::vector<double> yield_pressure;    ///< compacting rock, by integration point
   std::vector<double> unknown;           ///< where the next step starts from
   std::shared_ptr<const System> system;
 };
@@ -93,7 +101,8 @@ struct Result {
   std::vector<fem::Stress6> stress;      ///< change of total stress, cell averages (tension positive, Pa)
   std::vector<fem::Stress6> strain;      ///< cell averages, extension positive; the last three are engineering shear strains
   std::vector<double> plastic_strain;    ///< equivalent plastic shear strain so far, cell averages (plastic rock only)
-  std::vector<char> yields;              ///< per cell: at its strength now (plastic rock only)
+  std::vector<char> yields;              ///< per cell: at its strength, or compacting, now (plastic rock only)
+  std::vector<double> compaction;        ///< plastic loss of volume so far, cell averages (compacting rock only)
   std::vector<double> reaction;          ///< 3 per node (N): force of the supports on the rock
   std::vector<FaultNodeResult> faults;
   std::vector<double> opened;            ///< per node (m3): as opened_pores, when Biot's coefficient is given
@@ -101,6 +110,9 @@ struct Result {
   double residual = 0;                   ///< forces left without balance over the forces applied
   bool converged = false;
 };
+/// Shortest time (s) in which creep takes a share of about 1 / exponent off the shear stress of some cell, if its strain
+/// were held; 1e300 without creep. `state` empty: at the start.
+double creep_time(const Input& in, const State& state);
 Result solve(const Input& in, State* state = nullptr);
 
 /// The parts of two-way coupling (section 9.1), per node. Volume that the pores open where the rock is strained (m3):

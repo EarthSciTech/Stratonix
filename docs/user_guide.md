@@ -1147,6 +1147,21 @@ movement of the rock and the change of its stress. `stratonix build` only checks
   largest plastic shear strain. Strength does not fall with strain. If the stress before injection is
   already beyond the strength, C53 fails and says so. Do not read much into the strain in the cells at a
   well: the bore hole itself is not in the mesh.
+- **More rock laws**, each switched on for a unit by its keys. A unit has one of them, or is plastic:
+  - *Strength that falls with slip*: `ucs_after`, `friction_angle_after` and `softening_slip`, with `ucs` and
+    `friction_angle`. The strength falls evenly while a shear band one cell wide slips that far, so the result hardly depends
+    on the cell size. Cells that are too large would snap; the run is then refused, with the size it needs.
+  - *Rock that compacts* (modified Cam-Clay), such as chalk or loose sand: `critical_slope` (shear stress over mean effective
+    stress at which it flows without change of volume), `plastic_compressibility` (loss of volume per unit of the logarithm of
+    stress: (lambda - kappa) / (1 + void ratio)), and either `overconsolidation` (how many times its present stress the rock
+    has borne; 1: it compacts at once) or `yield_pressure` for the whole unit. Use `overconsolidation` where the unit lies at different depths.
+  - *Salt that creeps*: `creep_rate` at the shear stress `creep_stress`, and the power `creep_exponent`; only in units of the
+    `salt` block, because salt starts with equal stresses. With `simulate.temperature`, `creep_activation` (kJ/mol) and
+    `creep_temperature` (where `creep_rate` was measured) make warm salt creep faster. With one-way coupling, pressure changes
+    evenly between two output times: put output times where the injection changes.
+  - *Layered rock*, such as shale: `young_across`, `poisson_across` (narrowing along the layers over shortening across
+    them, under a load across) and `shear_across`; `young` and `poisson` then hold along the layers. The layers follow the
+    top and base of the unit. Layered rock stays elastic.
 - **Temperature** (`simulate.temperature`). The injected fluid cools or warms the rock, and the rock shrinks or
   swells. Give the temperature before injection as `{surface, gradient}`, or `{from: heat}` for the present
   temperature of the `heat` block; `fluid.heat_capacity` (per volume, `MJ/m3/K`); `conductivity`, `heat_capacity`

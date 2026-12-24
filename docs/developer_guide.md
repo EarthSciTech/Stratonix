@@ -320,6 +320,9 @@ Mechanics (parts GM-6 and GM-7):
   tips by the set of planes that act; the tangent follows from the same set. `Input::plastic` holds the strength by cell
   and the stress before the change, because strength depends on the whole stress, not on its change. `State` carries
   stress and plastic strain at the integration points.
+- More rock laws (part GM-9) are in `engines/rocklaw.hpp`, each as one step from stress and strain to stress, with its tangent:
+  `softening_step`, `cam_clay_step`, `creep_step`; `layered_stiffness` replaces the elastic matrix. `solve` treats the
+  first three alike (`Yielding`). A new law needs its step, a vector in `Plasticity`, and what it must remember in `State`.
 - Heat (part GM-9): `flow::Heat`. After every pressure step the change of temperature is solved with that step's flow,
   upwind and implicit. The rock takes it through `expansion` and `temperature_change`.
 - `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration

@@ -27,6 +27,7 @@ struct FaultRock { double permeability = 0, thickness = 0, along = 0; };  ///< m
 /// again and again with the pores opened by the last pressure, plus `relaxation` times the change (equation 18).
 struct Exchange {
   std::vector<double> relaxation;  ///< per node, m3/Pa
+  std::function<void(double time_step)> begin;  ///< a time step of this length (s) starts from the state accepted last; may be empty
   /// Volume the pores have opened since the start of the step, for a pressure at its end (m3 per node); empty: no answer found.
   std::function<std::vector<double>(const std::vector<double>& pressure)> opened;
   /// The step ends with the pressure `opened` was asked for last; `warmer`: change of temperature then (empty without heat).

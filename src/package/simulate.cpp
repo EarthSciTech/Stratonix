@@ -18,6 +18,7 @@
 #include "stratonix/engines/stressstate.hpp"
 #include "stratonix/engines/structure.hpp"
 #include "stratonix/engines/thermal.hpp"
+#include "stratonix/core/detmath.hpp"
 #include "stratonix/engines/walls.hpp"
 #include "stratonix/engines/wells.hpp"
 #include "stratonix/figures/figures.hpp"
@@ -46,6 +47,7 @@ std::string num(double v) {  // short, for reports
 std::string spot(const Vec3& p) { return "(" + fmt_fixed(p.x, 0) + ", " + fmt_fixed(p.y, 0) + ", depth " + fmt_fixed(-p.z, 0) + " m)"; }
 
 /// Rock properties of every cell, SI units.
+constexpr const char* kYieldHead = "  sides   unit             time (yr)  volume at its strength (%)  largest plastic shear strain (1e-6)  largest compaction (1e-6)  where";
 struct Rock { std::vector<std::array<double, 3>> k; std::vector<double> phi, storage, fluid, young, poisson, biot, density; };  // storage: equation 6 with 8; fluid: 1/M of equation 17
 
 class Run {
@@ -68,6 +70,11 @@ class Run {
   std::vector<int> model_fault_;     // of every fault of the mesh
   std::vector<double> face_k_;       // conductive permeability of the rock beside every wall face
   std::vector<int> sides_;           // nodes on the outer sides
+  std::vector<fem::Layered> layered_;  // per cell, or empty
+  bool creeps_ = false;
+  std::vector<double> creep_heat_;     // per cell: activation over the gas constant (K); 0: no change with temperature
+  std::vector<double> creep_at_;       // per cell: temperature of the rate given (degC)
+  std::vector<fem::Creep> creep_given_;
   flow::Heat heat_;                  // with simulate.temperature
   std::vector<double> expansion_;    // per cell
   std::vector<flow::Well> wells_;
@@ -87,7 +94,7 @@ class Run {
   std::set<int> restrained_;               // nodes whose false couplings the coupled runs leave out
   std::vector<double> guess_;              // start of the next solution of the rock
   geomech::State state_;                   // keeps the equations between the output times
-  struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; std::vector<geomech::FaultNodeResult> faults; std::vector<double> higher, plastic_strain; std::vector<char> yields; };  // stress and strain: the change, compression positive; higher: of the walls' pressures over the one used, per fault node
+  struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; std::vector<geomech::FaultNodeResult> faults; std::vector<double> higher, plastic_strain, compaction; std::vector<char> yields; };  // stress and strain: the change, compression positive; higher: of the walls' pressures over the one used, per fault node
   std::map<std::string, std::vector<Moved>> moved_;  // by the kind of side
   std::map<std::string, std::vector<geomech::Result>> coupled_;  // with two-way coupling: the rock at the output times
   struct Drained { fem::Stress6 stress{}; double pressure = 0; };
@@ -112,6 +119,13 @@ class Run {
   void temperature();
   std::vector<double> cell_warmer(const std::vector<double>& at_nodes) const;
   void warmed();
+  /// How rock without pressure in it answers a load: stiffness against vertical shortening without sideways strain,
+  /// mean stress over change of volume, and equation 11: horizontal total stress per pressure, without sideways strain.
+  struct Answer { double column, bulk, path; };
+  Answer answer(size_t c) const;
+  void layers();
+  void rock_laws();
+  void creep_rates(const std::vector<double>* warmer, std::vector<fem::Creep>& to) const;
   flow::FaultRock fault_rock(int fault, const Vec3& p, double host) const;
   void solve();
   void faults();
@@ -129,8 +143,10 @@ class Run {
   /// Sets the pressures of a load, over the nodes; returns what the higher wall adds to the pressure used, per fault node.
   std::vector<double> set_pressure(geomech::Input& in, const std::vector<double>& change) const;
   bool advance(geomech::Input& in, geomech::State& state, const std::vector<double>& from, const std::vector<double>& to, geomech::Result& r, int parts, int& steps) const;
+  /// The same between two output times (s), in as many steps as creep needs.
+  bool advance(geomech::Input& in, geomech::State& state, const std::vector<double>& from, const std::vector<double>& to, double t0, double t1, geomech::Result& r, int& steps) const;
   void slipped();
-  void yielded(const std::string& sides, double time, const std::vector<double>& strain, const std::vector<char>& yields);
+  void yielded(const std::string& sides, double time, const std::vector<double>& strain, const std::vector<char>& yields, const std::vector<double>& compaction);
   std::pair<double, double> strength(int fault) const;  // friction coefficient, cohesion
   /// A value of the fault nodes on every wall face: the mean over its corners, and on wall 1 of the faces it meets.
   template <class F> std::vector<double> on_faces(const std::vector<geomech::FaultNodeResult>& r, F value) const {
@@ -382,6 +398,7 @@ void Run::properties() {
   missing(rock_.phi, "porosity");
   rock_.young = fill("young", "Young's modulus", Dimension::Pressure, true, elastic(&desc::SimRockDesc::young, &desc::MechanicsUnitDesc::young));
   rock_.poisson = fill("poisson", "Poisson's ratio", Dimension::Dimensionless, false, elastic(&desc::SimRockDesc::poisson, &desc::MechanicsUnitDesc::poisson));
+  layers();
   rock_.biot = fill("biot", "Biot's coefficient", Dimension::Dimensionless, false, elastic(&desc::SimRockDesc::biot, &desc::MechanicsUnitDesc::biot));
   rock_.density = fill("density", "density", Dimension::Density, false, unit_value(&desc::SimRockDesc::density));
   const auto cpp = fill("pore_compressibility", "pore compressibility", Dimension::Compressibility, false, unit_value(&desc::SimRockDesc::pore_compressibility));
@@ -392,16 +409,16 @@ void Run::properties() {
     rock_.k.push_back({kh[c], kh[c], kv[c]});
     double pore = rock_.phi[c] * cpp[c];
     if (!std::isfinite(pore)) {
-      const double E = rock_.young[c], nu = rock_.poisson[c], al = rock_.biot[c];
-      if (!(std::isfinite(E) && std::isfinite(nu) && std::isfinite(al)))
+      const double al = rock_.biot[c];
+      if (!(std::isfinite(rock_.young[c]) && std::isfinite(rock_.poisson[c]) && std::isfinite(al)))
         throw Error(ErrorCode::Validation, "rule F55: unit '" + m_.unit_names[Z(m_.cell_unit[c])] + "' has no pore_compressibility, and no young, poisson and biot to derive it from", "simulate.units");
-      const double K = E / (3 * (1 - 2 * nu)), G = E / (2 * (1 + nu));
-      pore = al * al / (K + 4.0 / 3.0 * G) + (al - rock_.phi[c]) * (1 - al) / K;  // equation 8
+      const Answer a = answer(c);
+      pore = al * al / a.column + (al - rock_.phi[c]) * (1 - al) / a.bulk;  // equation 8
       ++derived;
     }
     rock_.storage.push_back(rock_.phi[c] * cw + pore);
     if (M_.coupling == "two_way") {
-      const double al = rock_.biot[c], K = rock_.young[c] / (3 * (1 - 2 * rock_.poisson[c]));
+      const double al = rock_.biot[c], K = answer(c).bulk;
       rock_.fluid.push_back(rock_.phi[c] * cw + (al - rock_.phi[c]) * (1 - al) / K);  // equation 17
       if (!(rock_.fluid[c] >= 0)) throw Error(ErrorCode::Validation, "rule F55: unit '" + m_.unit_names[Z(m_.cell_unit[c])] + "' has a Biot coefficient below its porosity", "simulate.units");
     }
@@ -605,6 +622,107 @@ flow::FaultRock Run::fault_rock(int fault, const Vec3& p, double host) const {
   return r;
 }
 
+Run::Answer Run::answer(size_t c) const {
+  const double E = rock_.young[c], nu = rock_.poisson[c], al = rock_.biot[c];
+  if (!layered_.empty() && layered_[c].young_across > 0) {
+    const auto C = fem::layered_stiffness(E, nu, layered_[c]);
+    return {C[2][2], fem::layered_bulk(E, nu, layered_[c]), al * (1 - 0.5 * (C[0][2] + C[1][2]) / C[2][2])};
+  }
+  const double K = E / (3 * (1 - 2 * nu)), G = E / (2 * (1 + nu));
+  return {K + 4.0 / 3.0 * G, K, al * (1 - 2 * nu) / (1 - nu)};
+}
+/// Stiffness across the layers, and which way the layers lie in every cell.
+void Run::layers() {
+  std::vector<char> wanted(m_.cells(), 0);
+  for (auto& u : M_.units) {
+    if (!u.young_across.present) continue;
+    layered_.resize(m_.cells());
+    for (size_t c = 0; c < m_.cells(); ++c) {
+      if (m_.unit_names[Z(m_.cell_unit[c])] != u.unit) continue;
+      wanted[c] = 1;
+      layered_[c] = {u.young_across.si(), u.poisson_across.si(), u.shear_across.si(), {0, 0, 1}};
+      if (const auto why = fem::layered_error(rock_.young[c], rock_.poisson[c], layered_[c]); !why.empty()) throw Error(ErrorCode::Validation, "rule F55: layered unit '" + u.unit + "': " + why, "simulate.units");
+    }
+  }
+  if (layered_.empty()) return;
+  const auto normal = geomech::layering(m_, wanted);
+  std::map<int, double> steep;
+  for (size_t c = 0; c < m_.cells(); ++c)
+    if (wanted[c]) {
+      layered_[c].normal = normal[c];
+      double& s = steep.try_emplace(m_.cell_unit[c], 1.0).first->second;
+      s = std::min(s, normal[c].z);
+    }
+  for (auto& u : M_.units)
+    if (u.young_across.present)
+      for (auto& [k, z] : steep)
+        if (m_.unit_names[Z(k)] == u.unit)
+          say("  layered: " + u.unit + ", Young's modulus " + num(u.young_across.si() / 1e9) + " GPa across the layers, Poisson's ratio " + num(u.poisson_across.si()) + ", shear stiffness " + num(u.shear_across.si() / 1e9) +
+              " GPa; young and poisson hold along them; the layers follow the unit and dip up to " + fmt_fixed(std::acos(std::min(1.0, z)) * 180 / 3.14159265358979323846, 1) + " degrees");
+}
+/// Strength that falls, compaction and creep (section 9.2).
+void Run::rock_laws() {
+  if (plastic_.strength.empty()) return;
+  for (auto& u : M_.units) {
+    auto each = [&](auto f) {
+      for (size_t c = 0; c < m_.cells(); ++c)
+        if (m_.unit_names[Z(m_.cell_unit[c])] == u.unit) f(c);
+    };
+    if (u.softening_slip.present) {
+      plastic_.softening.resize(m_.cells());
+      const double slip = u.softening_slip.si();
+      double tight = 1e300, size_there = 0;
+      Vec3 where;
+      each([&](size_t c) {
+        const double size = det_exp(det_log(cell_volume(m_, c)) / 3);
+        fem::Softening s{u.ucs_after.present ? u.ucs_after.si() : u.ucs.si(), u.friction_angle_after.present ? u.friction_angle_after.si() : u.friction_angle.si(), fem::softening_strain(slip, size)};
+        plastic_.softening[c] = s;
+        Vec3 mid;
+        for (size_t q = m_.start[c]; q < m_.start[c + 1]; ++q) mid += m_.nodes[Z(m_.cell_nodes[q])] / static_cast<double>(m_.start[c + 1] - m_.start[c]);
+        const auto t = plastic_.before(c, mid);
+        auto rock = plastic_.strength[c];
+        rock.young = rock_.young[c];
+        rock.poisson = rock_.poisson[c];
+        const double limit = fem::softening_cell_limit(rock, s, slip, std::max(0.0, -std::max({t[0], t[1], t[2]})));
+        if (limit / size < tight) { tight = limit / size; size_there = size; where = mid; }
+      });
+      if (tight < 1)
+        throw Error(ErrorCode::Validation, "rule F55: unit '" + u.unit + "' loses its strength over a slip of " + num(slip) + " m; the cells must then be smaller than about " + num(tight * size_there) + " m, and near " + spot(where) + " they measure " + num(size_there) +
+                                              " m (cube root of the volume). Larger cells would snap", "simulate.mesh.layers");
+      say("  strength of " + u.unit + " falls to UCS " + mpa(u.ucs_after.present ? u.ucs_after.si() : u.ucs.si(), 2) + " MPa and " + num((u.friction_angle_after.present ? u.friction_angle_after.si() : u.friction_angle.si()) * 180 / 3.14159265358979323846) +
+          " degrees over " + num(slip) + " m of slip in a shear band one cell wide, whatever the size of the cells");
+    }
+    if (u.critical_slope.present) {
+      plastic_.compacting.resize(m_.cells());
+      const bool by_ratio = u.overconsolidation.present;
+      each([&](size_t c) { plastic_.compacting[c] = {u.critical_slope.si(), by_ratio ? 0.0 : u.yield_pressure.si(), u.plastic_compressibility.si(), by_ratio ? u.overconsolidation.si() : 0.0}; });
+      say("  compacting: " + u.unit + (by_ratio ? ", from " + num(u.overconsolidation.si()) + " times the stress it bears before the change" : ", from a mean effective stress of " + mpa(u.yield_pressure.si(), 2) + " MPa under equal stress") + ", critical slope " +
+          num(u.critical_slope.si()) + ", plastic compressibility " + num(u.plastic_compressibility.si()));
+    }
+    if (u.creep_rate.present) {
+      creeps_ = true;
+      creep_given_.resize(m_.cells());
+      creep_heat_.resize(m_.cells(), 0.0);
+      creep_at_.resize(m_.cells(), 0.0);
+      each([&](size_t c) {
+        if (!salt_[c]) throw Error(ErrorCode::Validation, "rule F55: unit '" + u.unit + "' creeps but does not lie in the salt block; other rock would creep under the stress it starts with", "simulate.units");
+        creep_given_[c] = {u.creep_rate.si(), u.creep_stress.si(), u.creep_exponent.si()};
+        if (u.creep_activation.present) { creep_heat_[c] = u.creep_activation.si() / 8.31446; creep_at_[c] = u.creep_temperature.si(); }
+      });
+      say("  creeping: " + u.unit + ", " + num(u.creep_rate.si() * kYearS) + " per year at a shear stress of " + mpa(u.creep_stress.si(), 2) + " MPa, power " + num(u.creep_exponent.si()) +
+          (u.creep_activation.present ? ", at " + num(u.creep_temperature.si()) + " degC; faster in warmer salt (activation energy " + num(u.creep_activation.si() / 1e3) + " kJ/mol)" : ""));
+    }
+  }
+  if (creeps_) creep_rates(nullptr, plastic_.creep);
+}
+/// Creep at the temperature of every cell.
+void Run::creep_rates(const std::vector<double>* warmer, std::vector<fem::Creep>& to) const {
+  to = creep_given_;
+  if (std::none_of(creep_heat_.begin(), creep_heat_.end(), [](double v) { return v > 0; })) return;
+  const auto start = cell_warmer(heat_.initial), change = warmer ? cell_warmer(*warmer) : std::vector<double>(to.size(), 0.0);
+  for (size_t c = 0; c < to.size(); ++c)
+    if (creep_heat_[c] > 0) to[c].rate *= det_exp(creep_heat_[c] * (1 / (creep_at_[c] + 273.15) - 1 / (start[c] + change[c] + 273.15)));
+}
 /// Heat: properties of the rock, and the temperature before injection.
 void Run::temperature() {
   if (!M_.temperature) return;
@@ -803,13 +921,15 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
   const CsrMatrix damp = geomech::stabilisation(m_, mech_.rock, 1.0);
   for (size_t c = 0; c < m_.cells(); ++c) {
     const double E = mech_.rock[c].young, nu = mech_.rock[c].poisson;
-    loose.push_back(rock_.biot[c] * rock_.biot[c] * 3 * (1 - 2 * nu) / E + (1 + nu) / E);  // alpha^2 / K, and 1 / 2G for the damping
+    loose.push_back(rock_.biot[c] * rock_.biot[c] / answer(c).bulk + (1 + nu) / E);  // alpha^2 / K, and 1 / 2G for the damping
   }
   flow::Exchange x;
   x.relaxation = geomech::to_nodes(m_, loose);
   geomech::Input rock = mech_;
   rock.brief = true;
   rock.linear.tolerance = 1e-8;
+  x.begin = [&](double step) { rock.time_step = step; };
+  if (creeps_) creep_rates(nullptr, plastic_.creep);
   x.opened = [&](const std::vector<double>& p) {
     set_pressure(rock, p);
     latest = history;
@@ -832,6 +952,7 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
     for (double t : in.output_times) {
       if (std::fabs(time - t) > 1e-9 * t) continue;
       set_pressure(mech_, last);  // once more, with stresses
+      mech_.time_step = rock.time_step;
       mech_.expansion = rock.expansion;
       mech_.temperature_change = rock.temperature_change;
       geomech::State same = before;
@@ -842,6 +963,7 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
     if (!warmer.empty()) {  // the rock follows the temperature one time step later
       rock.expansion = expansion_;
       rock.temperature_change = cell_warmer(warmer);
+      if (creeps_) creep_rates(&warmer, plastic_.creep);
     }
   };
   in.exchange = &x;
@@ -856,9 +978,9 @@ void Run::compare_uncoupled(flow::Input in) {
   in.restrained.assign(restrained_.begin(), restrained_.end());
   std::vector<double> simple, loose;
   for (size_t c = 0; c < m_.cells(); ++c) {
-    const double E = rock_.young[c], nu = rock_.poisson[c], K = E / (3 * (1 - 2 * nu)), G = E / (2 * (1 + nu)), a = rock_.biot[c];
-    simple.push_back(a * a / (K + 4.0 / 3 * G));
-    loose.push_back(a * a / K);
+    const double a = rock_.biot[c];
+    simple.push_back(a * a / answer(c).column);
+    loose.push_back(a * a / answer(c).bulk);
     in.storage[c] = rock_.fluid[c] + simple.back();
   }
   const auto one = flow::run(in);
@@ -912,8 +1034,7 @@ void Run::faults() {
     q.normal = normalized(q.normal);
     if (any_buoyancy && well_units_.count(m_.cell_unit[Z(w.cell)]))
       q.column = std::max(0.0, (M_.density.si() - M_.injected_density.si()) * kGravity * (q.mid.z + M_.contact_depth.si()));  // equation 12
-    const double nu = rock_.poisson[Z(w.cell)], al = rock_.biot[Z(w.cell)];
-    q.gamma = al * (1 - 2 * nu) / (1 - nu);  // equation 11
+    q.gamma = answer(Z(w.cell)).path;  // equation 11
     if (!std::isfinite(q.gamma)) ++no_path;
     if (stress_.present && std::isfinite(mu[Z(w.fault)])) {
       repr::stress_at(stress_, model_unit_[Z(m_.cell_unit[Z(w.cell)])], -q.mid.z, q.S, q.pp);
@@ -1065,6 +1186,7 @@ void Run::initial_stress() {
   in.mesh = &m_;
   in.overlaps = &overlaps_;
   for (size_t c = 0; c < m_.cells(); ++c) in.rock.push_back({rock_.young[c], rock_.poisson[c]});
+  in.layered = layered_;
   in.density = rock_.density;
   in.gravity = kGravity;
   in.linear.tolerance = 1e-10;
@@ -1099,6 +1221,10 @@ void Run::initial_stress() {
     if (q && q->model == "weak_cells") geomech::weaken_cells(m_, overlaps_, static_cast<int>(f), q->normal_stiffness.si(), q->shear_stiffness.si(), in.rock);
   }
   mech_.rock = in.rock;
+  mech_.layered = layered_;
+  if (!layered_.empty())
+    for (size_t c = 0; c < m_.cells(); ++c)
+      if (layered_[c].young_across > 0 && (in.rock[c].young != rock_.young[c] || in.rock[c].poisson != rock_.poisson[c])) throw Error(ErrorCode::Validation, "rule F57: a fault of weak cells runs through the layered unit '" + m_.unit_names[Z(m_.cell_unit[c])] + "'; use friction or bonded there", "simulate.faults");
   mech_.fixed = geomech::supports(m_, faces);
 
   // the wells: what the stress block gives in the cells they pass, down to the end of an earth model's profile
@@ -1117,9 +1243,10 @@ void Run::initial_stress() {
     if (!a.cells.empty()) wells.push_back(std::move(a));
   }
   // units with a strength are plastic
+  for (auto& u : M_.units)
+    if ((u.ucs.present || u.critical_slope.present || u.creep_rate.present) && plastic_.strength.empty()) plastic_.strength.resize(m_.cells());
   for (auto& u : M_.units) {
     if (!u.ucs.present) continue;
-    if (plastic_.strength.empty()) plastic_.strength.resize(m_.cells());
     fem::MohrCoulomb r;
     r.ucs = u.ucs.si();
     r.friction_angle = u.friction_angle.si();
@@ -1166,6 +1293,7 @@ void Run::initial_stress() {
     for (auto& u : salt) list += (list.empty() ? "" : ", ") + u;
     say("  salt starts with equal stresses in all directions, the vertical one of the stress block, and hardly resists shear while the balance is found: " + list);
   }
+  rock_laws();
   check("C52", "initial stress in balance", "mesh", start_.after, 1e-6, "share", start_.converged && start_.after <= 1e-6, "forces left without balance over the forces applied");
   const bool own = d_.tol_initial_stress.present;
   const double tol = own ? d_.tol_initial_stress.si() : 0.5e6;
@@ -1221,8 +1349,8 @@ void Run::initial_stress() {
             (beyond > 0 ? ": the stress before injection is beyond the friction of " + fmt_fixed(100 * beyond / area, 1) + " % of the faults, by area, most near " + spot(where) + "; compare stress and friction" : std::string()) + (std::any_of(zero.yields.begin(), zero.yields.end(), [](char y) { return y; }) ? ": the stress before injection is beyond the strength of some rock (see the plastic units); compare stress and strength" : ""));
   if (mech_.plastic) {
     say("\nPlastic rock");
-    say("  sides   unit             time (yr)  volume at its strength (%)  largest plastic shear strain (1e-6)  where");
-    yielded("before", 0, zero.plastic_strain, zero.yields);
+    say(kYieldHead);
+    yielded("before", 0, zero.plastic_strain, zero.yields, zero.compaction);
   }
   state_.system = keep.system;
 }
@@ -1271,21 +1399,42 @@ std::vector<double> Run::set_pressure(geomech::Input& in, const std::vector<doub
   return extra;
 }
 /// One load step; halved, up to 32 parts, where the faults do not settle.
+bool Run::advance(geomech::Input& in, geomech::State& state, const std::vector<double>& from, const std::vector<double>& to, double t0, double t1, geomech::Result& r, int& steps) const {
+  if (!creeps_) return advance(in, state, from, to, r, 1, steps);
+  // Creep slows down as it takes shear stress away, so the steps grow: a fifth of the time in which it takes a share off
+  // the largest shear stress, or of the time since the start, whichever is longer; and four at least for the new pressure.
+  std::vector<double> before = from, now(from.size());
+  double t = t0;
+  while (t < t1) {
+    double d = std::min({0.2 * std::max(geomech::creep_time(in, state), t), 0.25 * (t1 - t0), t1 - t});
+    if (t1 - t - d < 1e-6 * (t1 - t0)) d = t1 - t;
+    const double part = (t + d - t0) / (t1 - t0);
+    for (size_t k = 0; k < now.size(); ++k) now[k] = d == t1 - t ? to[k] : from[k] + part * (to[k] - from[k]);
+    in.time_step = d;
+    if (!advance(in, state, before, now, r, 1, steps)) return false;
+    before = now;
+    t = d == t1 - t ? t1 : t + d;
+  }
+  return true;
+}
 bool Run::advance(geomech::Input& in, geomech::State& state, const std::vector<double>& from, const std::vector<double>& to, geomech::Result& r, int parts, int& steps) const {
   set_pressure(in, to);
   r = geomech::solve(in, &state);
   ++steps;
   if (r.converged || parts >= 32) return r.converged;
+  const double whole = in.time_step;
+  struct Back { double& to; double value; ~Back() { to = value; } } back{in.time_step, whole};
+  in.time_step = 0.5 * whole;
   std::vector<double> half(to.size());
   for (size_t k = 0; k < half.size(); ++k) half[k] = 0.5 * (from[k] + to[k]);
   return advance(in, state, from, half, r, 2 * parts, steps) && advance(in, state, half, to, r, 2 * parts, steps);
 }
 
 /// How much of every plastic unit is at its strength, and how far it has flowed.
-void Run::yielded(const std::string& sides, double time, const std::vector<double>& strain, const std::vector<char>& yields) {
+void Run::yielded(const std::string& sides, double time, const std::vector<double>& strain, const std::vector<char>& yields, const std::vector<double>& compaction) {
   auto pad = [](std::string s, size_t n, bool right = true) { while (s.size() < n) s = right ? " " + s : s + " "; return s; };
   for (auto& u : M_.units) {
-    if (!u.ucs.present) continue;
+    if (!u.ucs.present && !u.critical_slope.present && !u.creep_rate.present) continue;
     Yielded y;
     y.sides = sides;
     y.unit = u.unit;
@@ -1296,6 +1445,7 @@ void Run::yielded(const std::string& sides, double time, const std::vector<doubl
       const double v = cell_volume(m_, c);
       all += v;
       if (yields[c]) y.volume += v;
+      if (!compaction.empty() && std::fabs(compaction[c]) > std::fabs(y.compaction)) y.compaction = compaction[c];
       if (strain[c] > y.strain) {
         y.strain = strain[c];
         y.where = {};
@@ -1303,7 +1453,7 @@ void Run::yielded(const std::string& sides, double time, const std::vector<doubl
       }
     }
     if (!(all > 0)) continue;
-    say("  " + pad(sides, 8, false) + pad(u.unit, 16, false) + pad(num(time / kYearS), 10) + pad(fmt_fixed(100 * y.volume / all, 3), 28) + pad(fmt_fixed(1e6 * y.strain, 2), 37) + "  " + (y.strain > 0 ? spot(y.where) : "-"));
+    say("  " + pad(sides, 8, false) + pad(u.unit, 16, false) + pad(num(time / kYearS), 10) + pad(u.creep_rate.present ? "-" : fmt_fixed(100 * y.volume / all, 3), 28) + pad(fmt_fixed(1e6 * y.strain, 2), 37) + pad(u.critical_slope.present ? fmt_fixed(1e6 * y.compaction, 2) : "-", 29) + "  " + (y.strain > 0 ? spot(y.where) : "-"));
     r_.yielded.push_back(y);
   }
 }
@@ -1348,7 +1498,8 @@ void Run::respond() {
           mech_.expansion = expansion_;
           mech_.temperature_change = cell_warmer(c.flow.warmer[t]);
         }
-        done = advance(mech_, state, last, c.flow.at_times[t], r, 1, steps);
+        if (creeps_) creep_rates(M_.temperature ? &c.flow.warmer[t] : nullptr, plastic_.creep);
+        done = advance(mech_, state, last, c.flow.at_times[t], t ? M_.times.si(t - 1) : 0.0, M_.times.si(t), r, steps);
       }
       last = c.flow.at_times[t];
       if (!fault_node_.empty()) v.higher = set_pressure(mech_, last);
@@ -1365,6 +1516,7 @@ void Run::respond() {
       v.faults = std::move(r.faults);
       v.plastic_strain = std::move(r.plastic_strain);
       v.yields = std::move(r.yields);
+      v.compaction = std::move(r.compaction);
       v.u = std::move(r.displacement);
       double up = -1e300, move = 0, most[3] = {0, 0, 0};
       for (int n : top) up = std::max(up, v.u[3 * Z(n) + 2]);
@@ -1384,9 +1536,9 @@ void Run::respond() {
   if (friction) slipped();
   if (mech_.plastic) {
     say("\nPlastic rock during injection");
-    say("  sides   unit             time (yr)  volume at its strength (%)  largest plastic shear strain (1e-6)  where");
+    say(kYieldHead);
     for (auto& c : cases_)
-      for (size_t t = 0; t < moved_[c.name].size(); ++t) yielded(c.name, M_.times.si(t), moved_[c.name][t].plastic_strain, moved_[c.name][t].yields);
+      for (size_t t = 0; t < moved_[c.name].size(); ++t) yielded(c.name, M_.times.si(t), moved_[c.name][t].plastic_strain, moved_[c.name][t].yields, moved_[c.name][t].compaction);
   }
 }
 
@@ -1533,7 +1685,11 @@ void Run::stability() {
     const size_t ring = (c - m_.cells()) % ((wide.cells() - m_.cells()) / 3);
     size_t k = 0;
     for (auto& f : faces)
-      if (std::fabs(f.normal.z) < 0.1 && k++ == ring) { in.rock.push_back(mech_.rock[Z(f.cell)]); break; }
+      if (std::fabs(f.normal.z) < 0.1 && k++ == ring) {
+        in.rock.push_back(mech_.rock[Z(f.cell)]);
+        if (!layered_.empty()) in.layered.push_back(layered_[Z(f.cell)]);
+        break;
+      }
     in.biot.push_back(0);
   }
   if (M_.temperature) in.expansion = expansion_;
@@ -1541,6 +1697,9 @@ void Run::stability() {
   geomech::Plasticity plastic = plastic_;
   if (mech_.plastic) {
     plastic.strength.resize(wide.cells());  // the new rock is elastic
+    if (!plastic.softening.empty()) plastic.softening.resize(wide.cells());
+    if (!plastic.compacting.empty()) plastic.compacting.resize(wide.cells());
+    if (!plastic.creep.empty()) plastic.creep.resize(wide.cells());
     in.plastic = &plastic;
   }
   in.fixed = geomech::supports(wide, fem::outer_faces(wide));
@@ -1560,7 +1719,11 @@ void Run::stability() {
         in.temperature_change = cell_warmer(c.flow.warmer[t]);
         in.temperature_change.resize(wide.cells(), 0.0);
       }
-      done = advance(in, state, last, c.flow.at_times[t], r, 1, steps);
+      if (creeps_) {
+        creep_rates(M_.temperature ? &c.flow.warmer[t] : nullptr, plastic.creep);
+        plastic.creep.resize(wide.cells());
+      }
+      done = advance(in, state, last, c.flow.at_times[t], t ? M_.times.si(t - 1) : 0.0, M_.times.si(t), r, steps);
       last = c.flow.at_times[t];
       higher_by = set_pressure(in, last);
     }
@@ -1741,7 +1904,7 @@ void Run::write() {
       for (auto& k : rock_.k) kh.push_back(k[0] / 9.869233e-16);
       std::vector<io::MeshValues> at_nodes{{"pressure_change_Pa", &c.flow.at_times[q], 0}}, in_cells{{"permeability_mD", &kh, 9}, {"porosity", &rock_.phi, 4}};
       if (M_.temperature) at_nodes.push_back({"temperature_change_K", &c.flow.warmer[q], 4});
-      std::vector<double> stress, strain, flowed, at_limit;
+      std::vector<double> stress, strain, flowed, compacted, at_limit;
       if (const auto it = moved_.find(c.name); it != moved_.end() && q < it->second.size()) {
         const Moved& v = it->second[q];
         const auto field = fem::cell_means(m_, [&](size_t cell, const Vec3& x) { return before(cell, x).stress; });
@@ -1758,6 +1921,11 @@ void Run::write() {
           for (double& e : flowed) e *= 1e6;
           at_limit.assign(v.yields.begin(), v.yields.end());
           in_cells.push_back({"plastic_shear_strain_1e-6", &flowed, 4});
+          if (!v.compaction.empty()) {
+            compacted = v.compaction;
+            for (double& e : compacted) e *= 1e6;
+            in_cells.push_back({"plastic_compaction_1e-6", &compacted, 4});
+          }
           in_cells.push_back({"at_its_strength", &at_limit, 0});
         }
       }

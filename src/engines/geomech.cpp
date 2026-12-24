@@ -17,6 +17,7 @@
 
 #include "stratonix/core/error.hpp"
 #include "stratonix/core/util.hpp"
+#include "stratonix/core/detmath.hpp"
 #include "stratonix/engines/walls.hpp"
 
 namespace stratonix::geomech {
@@ -44,14 +45,31 @@ double cell_pressure(const Input& in, size_t c, const fem::CellShape& s) {
     for (size_t i = 0; i < s.n; ++i) mean += s.point[q].weight * s.point[q].n[i] * in.pressure_change[S(in.mesh->cell_nodes[in.mesh->start[c] + i])];
   return mean / s.volume;
 }
+bool layered(const Input& in, size_t c) { return !in.layered.empty() && in.layered[c].young_across > 0; }
 /// Pressure and temperature push on a cell like this isotropic stress (Pa).
 double push(const Input& in, size_t c, const fem::CellShape& s) {
   double p = 0;
   if (!in.biot.empty()) p = in.biot[c] * cell_pressure(in, c, s);
-  if (!in.expansion.empty()) p += 3 * moduli(in.rock[c]).bulk * in.expansion[c] * in.temperature_change[c];
+  if (!in.expansion.empty() && !layered(in, c)) p += 3 * moduli(in.rock[c]).bulk * in.expansion[c] * in.temperature_change[c];
   return p;
 }
+/// The push of temperature on layered rock, which differs with the direction (tension positive, so that heating is negative).
+fem::Stress6 heated(const Input& in, size_t c, const fem::Matrix6& C) {
+  fem::Stress6 t{};
+  if (!in.expansion.empty())
+    for (size_t i = 0; i < 6; ++i) t[i] = -(C[i][0] + C[i][1] + C[i][2]) * in.expansion[c] * in.temperature_change[c];
+  return t;
+}
 void load(const Input& in, size_t c, const fem::CellShape& s, Cell& r) {
+  if (layered(in, c) && !in.expansion.empty()) {
+    const auto t = heated(in, c, fem::layered_stiffness(in.rock[c].young, in.rock[c].poisson, in.layered[c]));
+    for (size_t i = 0; i < s.n; ++i) {
+      const Vec3& g = s.mean[i];
+      r.f[3 * i] -= s.volume * (t[0] * g.x + t[3] * g.y + t[4] * g.z);
+      r.f[3 * i + 1] -= s.volume * (t[3] * g.x + t[1] * g.y + t[5] * g.z);
+      r.f[3 * i + 2] -= s.volume * (t[4] * g.x + t[5] * g.y + t[2] * g.z);
+    }
+  }
   const double p = push(in, c, s), weight = in.density.empty() ? 0 : in.density[c] * in.gravity;
   for (size_t i = 0; i < s.n; ++i) {
     for (size_t a = 0; a < 3; ++a) r.f[3 * i + a] += p * s.volume * at(s.mean[i], a);
@@ -59,8 +77,35 @@ void load(const Input& in, size_t c, const fem::CellShape& s, Cell& r) {
       for (size_t q = 0; q < s.points; ++q) r.f[3 * i + 2] -= weight * s.point[q].weight * s.point[q].n[i];
   }
 }
+std::array<std::array<double, 24>, 6> strain_rows(const fem::CellShape& s, const fem::CellPoint& q);
+Cell layered_matrix(const Input& in, size_t c, const fem::CellShape& s) {
+  const fem::Matrix6 C = fem::layered_stiffness(in.rock[c].young, in.rock[c].poisson, in.layered[c]);
+  Cell r;
+  r.n = s.n;
+  const size_t m = 3 * s.n;
+  std::fill(r.K.begin(), r.K.begin() + static_cast<std::ptrdiff_t>(m * m), 0.0);
+  r.f.fill(0);
+  load(in, c, s, r);
+  for (size_t q = 0; q < s.points; ++q) {
+    const auto B = strain_rows(s, s.point[q]);
+    double CB[6][24];
+    for (size_t i = 0; i < 6; ++i)
+      for (size_t j = 0; j < m; ++j) {
+        double v = 0;
+        for (size_t l = 0; l < 6; ++l) v += C[i][l] * B[l][j];
+        CB[i][j] = v * s.point[q].weight;
+      }
+    for (size_t i = 0; i < m; ++i)
+      for (size_t j = i; j < m; ++j)
+        for (size_t l = 0; l < 6; ++l) r.K[i * m + j] += B[l][i] * CB[l][j];
+  }
+  for (size_t i = 0; i < m; ++i)
+    for (size_t j = 0; j < i; ++j) r.K[i * m + j] = r.K[j * m + i];
+  return r;
+}
 Cell cell_matrix(const Input& in, size_t c) {
   const fem::CellShape s = fem::cell_shape(*in.mesh, c);
+  if (layered(in, c)) return layered_matrix(in, c, s);
   const auto [bulk, shear] = moduli(in.rock[c]);
   Cell r;
   r.n = s.n;
@@ -107,6 +152,15 @@ std::pair<fem::Stress6, fem::Stress6> cell_response(const Input& in, size_t c, c
       for (size_t b = 0; b < 3; ++b) d[a][b] += u[3 * S(in.mesh->cell_nodes[in.mesh->start[c] + i]) + a] * at(s.mean[i], b);
   const double volume = d[0][0] + d[1][1] + d[2][2], p = push(in, c, s), iso = (bulk - 2 * shear / 3) * volume - p;
   const fem::Stress6 e{d[0][0], d[1][1], d[2][2], d[0][1] + d[1][0], d[0][2] + d[2][0], d[1][2] + d[2][1]};
+  if (layered(in, c)) {
+    const auto C = fem::layered_stiffness(in.rock[c].young, in.rock[c].poisson, in.layered[c]);
+    fem::Stress6 t = heated(in, c, C);
+    for (size_t i = 0; i < 6; ++i) {
+      if (i < 3) t[i] -= p;
+      for (size_t j = 0; j < 6; ++j) t[i] += C[i][j] * e[j];
+    }
+    return {e, t};
+  }
   return {e, {iso + 2 * shear * e[0], iso + 2 * shear * e[1], iso + 2 * shear * e[2], shear * e[3], shear * e[4], shear * e[5]}};
 }
 
@@ -133,9 +187,13 @@ void validate(const Input& in) {
   size(in.expansion.size(), c, "the thermal expansion");
   size(in.temperature_change.size(), c, "the temperature change", !in.expansion.empty());
   size(in.density.size(), c, "the density");
+  size(in.layered.size(), c, "the stiffness across the layers");
   size(in.force.size(), 3 * n, "the outside force");
   for (size_t k = 0; k < c; ++k)
     if (!(in.rock[k].young > 0) || !(in.rock[k].poisson > -1) || !(in.rock[k].poisson < 0.5)) refuse("cell " + std::to_string(k) + " needs a Young's modulus above 0 and a Poisson's ratio between -1 and 0.5");
+  for (size_t k = 0; k < in.layered.size(); ++k)
+    if (layered(in, k))
+      if (const auto why = fem::layered_error(in.rock[k].young, in.rock[k].poisson, in.layered[k]); !why.empty()) refuse("layered rock in cell " + std::to_string(k) + ": " + why);
   for (auto& f : in.fixed)
     if (f.node < 0 || S(f.node) >= n || f.direction < 0 || f.direction > 2) refuse("a fixed movement names no node of the mesh");
   for (auto& g : in.tied)
@@ -779,7 +837,9 @@ struct Yielding {
   std::vector<fem::Stress6> stress;          // start plus what the skeleton carries, 8 per cell, as State
   std::vector<fem::Stress6> start;           // before the change
   std::vector<double> plastic;
-  std::vector<char> yields;                  // per cell
+  std::vector<double> pressure;              // yield pressure of compacting rock, 8 per cell
+  std::vector<char> yields;                  // per cell: at its strength
+  std::vector<char> soft;                    // per cell: its stiffness is not the elastic one
   std::vector<std::array<double, 24>> force; // per entry of `cells`: plastic less elastic
   std::vector<std::array<double, 576>> stiffness;
 };
@@ -901,11 +961,20 @@ Result solve(const Input& in, State* state) {
   std::vector<double> u_before;
   if (in.plastic) {
     if (in.plastic->strength.size() != m.cells() || !in.plastic->before) refuse("plastic rock needs its strength for every cell and the stress before the change");
-    for (size_t c = 0; c < m.cells(); ++c)
-      if (in.plastic->strength[c].ucs > 0 || in.plastic->strength[c].friction_angle > 0) y.cells.push_back(c);
+    const Plasticity& p = *in.plastic;
+    for (size_t have : {p.softening.size(), p.compacting.size(), p.creep.size()})
+      if (have != 0 && have != m.cells()) refuse("a rock law is needed for every cell, or for none");
+    for (size_t c = 0; c < m.cells(); ++c) {
+      const bool strong = p.strength[c].ucs > 0 || p.strength[c].friction_angle > 0, compacts = !p.compacting.empty() && p.compacting[c].slope > 0, creeps = !p.creep.empty() && p.creep[c].rate > 0;
+      if (strong + compacts + creeps == 0) continue;
+      if (strong + compacts + creeps > 1) refuse("cell " + std::to_string(c) + " has more than one rock law");
+      if (layered(in, c)) refuse("cell " + std::to_string(c) + ": layered rock is elastic; it cannot yield, compact or creep");
+      y.cells.push_back(c);
+    }
     y.force.resize(y.cells.size());
     y.stiffness.resize(y.cells.size());
     y.yields.assign(m.cells(), 0);
+    y.soft.assign(m.cells(), 0);
     y.start.resize(8 * m.cells());
     parallel_for(y.cells.size(), 256, [&](size_t a, size_t b) {
       for (size_t k = a; k < b; ++k) {
@@ -921,15 +990,32 @@ Result solve(const Input& in, State* state) {
     if (state && !state->stress.empty()) {
       y.stress = state->stress;
       y.plastic = state->plastic_strain;
+      y.pressure = state->yield_pressure;
       u_before = state->displacement;
     } else {
+      if (!p.compacting.empty()) {
+        y.pressure.assign(8 * m.cells(), 0.0);
+        for (size_t c : y.cells)
+          for (size_t q = 0; q < 8 && p.compacting[c].slope > 0; ++q) {
+            y.pressure[8 * c + q] = fem::cam_clay_start(p.compacting[c], y.start[8 * c + q]);
+            if (q < fem::cell_shape(m, c).points && !(y.pressure[8 * c + q] > 0)) refuse("compacting rock in cell " + std::to_string(c) + " needs a yield pressure above 0, and an effective stress before the change that presses");
+          }
+      }
       y.stress = y.start;
       y.plastic.assign(8 * m.cells(), 0.0);
       u_before.assign(dofs, 0.0);
     }
   }
+  // rounding of the whole stress, from which that of the change follows, leaves this much force without balance
+  double rounding = 0;
+  for (size_t c : y.cells) {
+    double most = 0;
+    for (double v : y.start[8 * c]) most = std::max(most, std::fabs(v));
+    for (size_t i = m.start[c]; i < m.start[c + 1]; ++i) rounding += most * most * dot(system->push[i], system->push[i]);
+  }
+  rounding = 1e-13 * std::sqrt(rounding);
   const std::vector<fem::Stress6> stress_before = y.stress;
-  const std::vector<double> plastic_before = y.plastic;
+  const std::vector<double> plastic_before = y.plastic, pressure_before = y.pressure;
   auto movement = [&] {
     std::vector<double> u(dofs);
     for (size_t d = 0; d < dofs; ++d) {
@@ -956,8 +1042,11 @@ Result solve(const Input& in, State* state) {
         auto& F = y.force[k];
         auto& K = y.stiffness[k];
         F.fill(0);
-        bool any = false;
+        bool any = false, at_strength = false;
         const size_t w = 3 * s.n;
+        const fem::Softening* softer = !in.plastic->softening.empty() && in.plastic->softening[c].strain > 0 ? &in.plastic->softening[c] : nullptr;
+        const fem::CamClay* clay = !in.plastic->compacting.empty() && in.plastic->compacting[c].slope > 0 ? &in.plastic->compacting[c] : nullptr;
+        const fem::Creep* creep = !in.plastic->creep.empty() && in.plastic->creep[c].rate > 0 ? &in.plastic->creep[c] : nullptr;
         // the skeleton carries C strain; what counts for strength is total stress plus pressure
         const double shift = cell_pressure(in, c, s) - push(in, c, s);
         auto shifted = [](fem::Stress6 v, double by) { v[0] += by; v[1] += by; v[2] += by; return v; };
@@ -966,7 +1055,23 @@ Result solve(const Input& in, State* state) {
           const auto e = strain_at(m, c, s, s.point[q], step), all = strain_at(m, c, s, s.point[q], u);
           fem::Matrix6 C;
           bool plastic = false;
-          y.stress[at_point] = shifted(fem::mohr_coulomb_step(rock, shifted(stress_before[at_point], shift), e, stiffness ? &C : nullptr, &plastic), -shift);
+          const fem::Stress6 from = shifted(stress_before[at_point], shift);
+          fem::Matrix6* const tangent = stiffness ? &C : nullptr;
+          fem::Stress6 to;
+          if (creep) {
+            to = fem::creep_step(*creep, rock.young, rock.poisson, from, e, in.time_step, tangent);
+            plastic = in.time_step > 0;
+          } else if (clay) {
+            y.pressure[at_point] = pressure_before[at_point];
+            to = fem::cam_clay_step(*clay, rock.young, rock.poisson, from, e, y.pressure[at_point], tangent, &plastic);
+          } else if (softer) {
+            double strain = plastic_before[at_point];
+            to = fem::softening_step(rock, *softer, from, e, strain, tangent, &plastic);
+          } else {
+            to = fem::mohr_coulomb_step(rock, from, e, tangent, &plastic);
+          }
+          at_strength = at_strength || (plastic && !creep);
+          y.stress[at_point] = shifted(to, -shift);
           const fem::Stress6& start = y.start[at_point];
           const double volume = all[0] + all[1] + all[2], volume_step = e[0] + e[1] + e[2];
           fem::Stress6 less, flow;
@@ -1007,7 +1112,8 @@ Result solve(const Input& in, State* state) {
               K[i * w + j] += v;
             }
         }
-        y.yields[c] = any;
+        y.soft[c] = any;
+        y.yields[c] = at_strength;
       }
     });
   };
@@ -1053,14 +1159,14 @@ Result solve(const Input& in, State* state) {
             for (size_t a = 0; a < 3; ++a) links.each(3 * S(m.cell_nodes[i]) + a, [&](int d, double w) { forces[S(d)] += w * y.force[k][3 * (i - m.start[c]) + a]; });
         }
       }
-      const double scale = size_of(right) + size_of(rest) + size_of(forces);
+      const double scale = size_of(right) + size_of(rest) + size_of(forces) + rounding / in.newton_tolerance;
       for (size_t d = 0; d < dofs; ++d) rest[d] = links.gone[d] ? 0 : right[d] - rest[d] - forces[d];
       const double left = size_of(rest);
       r.residual = scale > 0 ? left / scale : 0;
       if (left <= in.newton_tolerance * scale) { r.converged = true; break; }
       ++r.newton_iterations;
       bool plain = true, settled = !status.empty() || (contacts.empty() && it > 0);
-      const auto weak = in.plastic ? std::count(y.yields.begin(), y.yields.end(), 1) : 0;
+      const auto weak = in.plastic ? std::count(y.soft.begin(), y.soft.end(), 1) : 0;
       settled = settled && status.size() == contacts.size() && weak == yielding_before;
       yielding_before = weak;
       for (size_t k = 0; k < contacts.size(); ++k) {
@@ -1077,7 +1183,7 @@ Result solve(const Input& in, State* state) {
       auto soften = [&](CsrMatrix& to) {
         for (size_t k = 0; k < y.cells.size(); ++k) {
           const size_t c = y.cells[k], w = 3 * (m.start[c + 1] - m.start[c]);
-          if (!y.yields[c]) continue;
+          if (!y.soft[c]) continue;
           const int* id = &m.cell_nodes[m.start[c]];
           if (group_of_cell[c] < 0) {
             for (size_t i = 0; i < w / 3; ++i)
@@ -1116,6 +1222,7 @@ Result solve(const Input& in, State* state) {
     if (state && r.converged && in.plastic) {
       state->stress = y.stress;
       state->plastic_strain = y.plastic;
+      state->yield_pressure = y.pressure;
     }
     if (state && r.converged) {
       state->unknown = x;
@@ -1157,6 +1264,7 @@ Result solve(const Input& in, State* state) {
   if (in.plastic && !in.brief) {  // where rock yields, the stress is not the elastic one
     r.plastic_strain.assign(m.cells(), 0.0);
     r.yields = y.yields;
+    if (!y.pressure.empty()) r.compaction.assign(m.cells(), 0.0);
     parallel_for(y.cells.size(), 256, [&](size_t a, size_t b) {
       for (size_t k = a; k < b; ++k) {
         const size_t c = y.cells[k];
@@ -1168,6 +1276,7 @@ Result solve(const Input& in, State* state) {
           const double w = s.point[q].weight / s.volume;
           for (size_t i = 0; i < 6; ++i) r.stress[c][i] += w * (y.stress[8 * c + q][i] - start[i]);
           r.plastic_strain[c] += w * y.plastic[8 * c + q];
+          if (!y.pressure.empty() && y.pressure[8 * c + q] > 0) r.compaction[c] += w * in.plastic->compacting[c].compressibility * det_log(y.pressure[8 * c + q] / fem::cam_clay_start(in.plastic->compacting[c], y.start[8 * c + q]));
         }
       }
     });
@@ -1230,6 +1339,14 @@ Result solve(const Input& in, State* state) {
   if (state && (r.converged || !in.plastic)) state->displacement = u;
   r.displacement = std::move(u);
   return r;
+}
+double creep_time(const Input& in, const State& state) {
+  if (!in.plastic || in.plastic->creep.empty() || state.stress.empty()) return 1e300;
+  double t = 1e300;
+  for (size_t c = 0; c < in.mesh->cells(); ++c)
+    if (in.plastic->creep[c].rate > 0)
+      for (size_t q = 0; q < fem::cell_shape(*in.mesh, c).points; ++q) t = std::min(t, fem::creep_time(in.plastic->creep[c], in.rock[c].young, in.rock[c].poisson, state.stress[8 * c + q]));
+  return t;
 }
 std::vector<double> opened_pores(const VolumeMesh& m, const std::vector<double>& biot, const std::vector<double>& displacement) {
   std::vector<double> part(m.cell_nodes.size(), 0.0), r(m.nodes.size(), 0.0);

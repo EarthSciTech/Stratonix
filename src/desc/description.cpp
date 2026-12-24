@@ -216,7 +216,7 @@ std::vector<const Param*> Description::all_params() const {
     for (auto& l : M.mesh.layers) add(l.second);
     for (auto& r : M.units)
       for (auto* q : {&r.permeability, &r.vertical_permeability, &r.porosity, &r.pore_compressibility, &r.young, &r.poisson, &r.biot, &r.density, &r.ucs,
-                      &r.friction_angle, &r.dilation_angle, &r.tensile, &r.conductivity, &r.heat_capacity, &r.thermal_expansion})
+                      &r.friction_angle, &r.dilation_angle, &r.tensile, &r.conductivity, &r.heat_capacity, &r.thermal_expansion, &r.ucs_after, &r.friction_angle_after, &r.softening_slip, &r.yield_pressure, &r.overconsolidation, &r.critical_slope, &r.plastic_compressibility, &r.creep_rate, &r.creep_stress, &r.creep_exponent, &r.creep_activation, &r.creep_temperature, &r.young_across, &r.poisson_across, &r.shear_across})
         add(*q);
     for (auto& w : M.wells) {
       add(w.radius);
@@ -563,6 +563,21 @@ struct Typer {
         r.conductivity = P(&x, "conductivity", ub, Dimension::ThermalConductivity, false, 1);
         r.heat_capacity = P(&x, "heat_capacity", ub, Dimension::HeatCapacity, false, 1);
         r.thermal_expansion = P(&x, "thermal_expansion", ub, Dimension::ThermalExpansion, false, 1);
+        r.ucs_after = P(&x, "ucs_after", ub, Dimension::Pressure, false, 1);
+        r.friction_angle_after = P(&x, "friction_angle_after", ub, Dimension::Angle, false, 1);
+        r.softening_slip = P(&x, "softening_slip", ub, Dimension::Length, false, 1);
+        r.yield_pressure = P(&x, "yield_pressure", ub, Dimension::Pressure, false, 1);
+        r.overconsolidation = P(&x, "overconsolidation", ub, Dimension::Dimensionless, false, 1);
+        r.critical_slope = P(&x, "critical_slope", ub, Dimension::Dimensionless, false, 1);
+        r.plastic_compressibility = P(&x, "plastic_compressibility", ub, Dimension::Dimensionless, false, 1);
+        r.creep_rate = P(&x, "creep_rate", ub, Dimension::VelocityGradient, false, 1);
+        r.creep_stress = P(&x, "creep_stress", ub, Dimension::Pressure, false, 1);
+        r.creep_exponent = P(&x, "creep_exponent", ub, Dimension::Dimensionless, false, 1);
+        r.creep_activation = P(&x, "creep_activation", ub, Dimension::MolarEnergy, false, 1);
+        r.creep_temperature = P(&x, "creep_temperature", ub, Dimension::Temperature, false, 1);
+        r.young_across = P(&x, "young_across", ub, Dimension::Pressure, false, 1);
+        r.poisson_across = P(&x, "poisson_across", ub, Dimension::Dimensionless, false, 1);
+        r.shear_across = P(&x, "shear_across", ub, Dimension::Pressure, false, 1);
         M.units.push_back(std::move(r));
       }
     if (const Node* x = n.get("sides"))
@@ -707,6 +722,38 @@ struct Typer {
       if (r.dilation_angle.present && !(r.friction_angle.present && r.dilation_angle.si() >= 0 && r.dilation_angle.si() <= r.friction_angle.si())) c.err(ub + ".dilation_angle", "F55", "dilation angle from 0 to the friction angle, which must be given");
       if (r.tensile.present && !(r.ucs.present && r.tensile.si() >= 0)) c.err(ub + ".tensile", "F55", "tensile strength from 0, with ucs and friction_angle");
       if (r.ucs.present && M.coupling == "none") c.err(ub + ".ucs", "F55", "plastic rock needs mechanics (coupling one_way or two_way)");
+      // the optional rock laws (section 9.2)
+      const bool softens = r.ucs_after.present || r.friction_angle_after.present || r.softening_slip.present;
+      const bool compacts = r.yield_pressure.present || r.overconsolidation.present || r.critical_slope.present || r.plastic_compressibility.present;
+      const bool creeps = r.creep_rate.present || r.creep_stress.present || r.creep_exponent.present || r.creep_activation.present || r.creep_temperature.present;
+      const bool layers = r.young_across.present || r.poisson_across.present || r.shear_across.present;
+      if (softens) {
+        if (!r.ucs.present || !r.softening_slip.present || !(r.ucs_after.present || r.friction_angle_after.present)) c.err(ub, "F55", "strength that falls needs ucs, friction_angle, softening_slip, and ucs_after or friction_angle_after");
+        positive(r.softening_slip, ub + ".softening_slip", "F55");
+        if (r.ucs.present && r.ucs_after.present && !(r.ucs_after.si() >= 0 && r.ucs_after.si() <= r.ucs.si())) c.err(ub + ".ucs_after", "F55", "from 0 to ucs");
+        if (r.friction_angle.present && r.friction_angle_after.present && !(r.friction_angle_after.si() >= 0 && r.friction_angle_after.si() <= r.friction_angle.si())) c.err(ub + ".friction_angle_after", "F55", "from 0 to friction_angle");
+      }
+      if (compacts) {
+        if (r.yield_pressure.present == r.overconsolidation.present || !r.critical_slope.present || !r.plastic_compressibility.present) c.err(ub, "F55", "rock that compacts needs yield_pressure or overconsolidation (one of them), critical_slope and plastic_compressibility");
+        if (r.overconsolidation.present && !(r.overconsolidation.si() >= 1)) c.err(ub + ".overconsolidation", "F55", "at least 1: the stress before the change cannot lie beyond what the rock has borne");
+        for (auto [p, nm] : {std::pair{&r.yield_pressure, ".yield_pressure"}, {&r.critical_slope, ".critical_slope"}, {&r.plastic_compressibility, ".plastic_compressibility"}}) positive(*p, ub + nm, "F55");
+        if (r.critical_slope.present && !(r.critical_slope.si() < 3)) c.err(ub + ".critical_slope", "F55", "critical slope from 0 to 3 (exclusive)");
+      }
+      if (creeps) {
+        if (!(r.creep_rate.present && r.creep_stress.present && r.creep_exponent.present)) c.err(ub, "F55", "creep_rate, creep_stress and creep_exponent go together: the strain rate at that shear stress, and its power");
+        if (r.creep_activation.present != r.creep_temperature.present) c.err(ub, "F55", "creep_activation and creep_temperature go together: creep_rate holds at that temperature");
+        if (r.creep_activation.present && !M.temperature) c.err(ub + ".creep_activation", "F55", "creep that depends on temperature needs simulate.temperature");
+        for (auto [p, nm] : {std::pair{&r.creep_rate, ".creep_rate"}, {&r.creep_stress, ".creep_stress"}, {&r.creep_activation, ".creep_activation"}}) positive(*p, ub + nm, "F55");
+        if (r.creep_exponent.present && !(r.creep_exponent.si() >= 1 && r.creep_exponent.si() <= 10)) c.err(ub + ".creep_exponent", "F55", "from 1 to 10");
+        if (!d.salt.present()) c.err(ub + ".creep_rate", "F55", "only units of the salt block may creep: other rock would creep under the stress it starts with");
+      }
+      if (layers) {
+        if (!(r.young_across.present && r.poisson_across.present && r.shear_across.present)) c.err(ub, "F55", "young_across, poisson_across and shear_across go together: they make the rock layered");
+        for (auto [p, nm] : {std::pair{&r.young_across, ".young_across"}, {&r.shear_across, ".shear_across"}}) positive(*p, ub + nm, "F55");
+        if (r.poisson_across.present && !(r.poisson_across.si() >= 0 && r.poisson_across.si() < 1)) c.err(ub + ".poisson_across", "F55", "from 0 to 1 (exclusive)");
+      }
+      if (int(r.ucs.present) + int(compacts) + int(creeps) + int(layers) > 1) c.err(ub, "F55", "a unit is plastic (ucs), compacts (critical_slope), creeps (creep_rate) or is layered (young_across): one of them");
+      if ((compacts || creeps || layers) && M.coupling == "none") c.err(ub, "F55", "rock that compacts, creeps or is layered needs mechanics (coupling one_way or two_way)");
     }
     auto by_name = [&](const char* key) { return std::any_of(M.properties.begin(), M.properties.end(), [&](auto& q) { return q.first == key; }); };
     const bool mechanical = M.coupling != "none";

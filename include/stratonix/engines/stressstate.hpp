@@ -14,10 +14,15 @@ namespace stratonix::geomech {
 /// north-south nor east-west is held in both horizontal directions.
 std::vector<FixedDof> supports(const VolumeMesh& m, const std::vector<fem::OuterFace>& faces, bool base_vertical_only = false);
 
+/// Across the layers, upward, in the wanted cells: from the bottom and top of prisms and hexahedra that lie in layers,
+/// elsewhere from the nearest boundary between two units (vertical where there is none).
+std::vector<Vec3> layering(const VolumeMesh& m, const std::vector<char>& wanted);
+
 struct StartInput {
   const VolumeMesh* mesh = nullptr;
   const std::vector<Overlap>* overlaps = nullptr;
   std::vector<Elastic> rock;                ///< per cell
+  std::vector<fem::Layered> layered;        ///< per cell, or empty
   std::vector<double> density;              ///< per cell (kg/m3)
   double gravity = 9.80665;
   fem::StressField field;                   ///< total stress to start from (tension positive, Pa)

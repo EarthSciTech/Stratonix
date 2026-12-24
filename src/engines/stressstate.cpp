@@ -78,6 +78,7 @@ Input base_input(const StartInput& in) {
   q.mesh = in.mesh;
   q.overlaps = in.overlaps;
   q.rock = in.rock;
+  q.layered = in.layered;
   q.fault = in.fault;
   q.linear = in.linear;
   // salt: the same bulk modulus and hardly any shear stiffness, so that its stresses stay (nearly) equal
@@ -86,10 +87,58 @@ Input base_input(const StartInput& in) {
       if (in.equal_stress[c]) {
         const double bulk = q.rock[c].young / (3 * (1 - 2 * q.rock[c].poisson));
         q.rock[c] = {3 * bulk * (1 - 2 * 0.495), 0.495};
+        if (!q.layered.empty()) q.layered[c] = {};
       }
   return q;
 }
 }  // namespace
+
+std::vector<Vec3> layering(const VolumeMesh& m, const std::vector<char>& wanted) {
+  std::vector<Vec3> r(m.cells(), Vec3{0, 0, 1});
+  auto up = [](const Vec3& n) { return n.z < 0 ? n * -1.0 : n; };
+  auto normal = [&](const std::vector<int>& k) {
+    Vec3 n;
+    for (size_t q = 1; q + 1 < k.size(); ++q) n += cross(m.nodes[S(k[q])] - m.nodes[S(k[0])], m.nodes[S(k[q + 1])] - m.nodes[S(k[0])]);
+    return up(n);
+  };
+  std::vector<size_t> rest;
+  for (size_t c = 0; c < m.cells(); ++c) {
+    if (!wanted[c]) continue;
+    const size_t half = m.type[c] == CellType::Hexahedron ? 4 : m.type[c] == CellType::Prism ? 3 : 0;
+    if (half) {
+      const auto* id = &m.cell_nodes[m.start[c]];
+      const Vec3 low = normalized(normal({id, id + half})), high = normalized(normal({id + half, id + 2 * half}));
+      if (low.z > 0.5 && high.z > 0.5) { r[c] = normalized(low + high); continue; }
+    }
+    rest.push_back(c);
+  }
+  if (rest.empty()) return r;
+  struct Patch { Vec3 middle, normal; };
+  std::vector<Patch> between;
+  const auto f = all_cell_faces(m);
+  for (size_t i = 1; i < f.size(); ++i) {
+    if (f[i].key != f[i - 1].key || m.cell_unit[S(f[i].cell)] == m.cell_unit[S(f[i - 1].cell)]) continue;
+    std::vector<int> k;
+    for (int l : cell_faces(m.type[S(f[i].cell)])[S(f[i].face)]) k.push_back(m.cell_nodes[m.start[S(f[i].cell)] + S(l)]);
+    Patch p;
+    for (int n : k) p.middle += m.nodes[S(n)] / static_cast<double>(k.size());
+    p.normal = normalized(normal(k));
+    between.push_back(p);
+  }
+  parallel_for(rest.size(), 64, [&](size_t a, size_t b) {
+    for (size_t q = a; q < b; ++q) {
+      const size_t c = rest[q];
+      Vec3 mid;
+      for (size_t k = m.start[c]; k < m.start[c + 1]; ++k) mid += m.nodes[S(m.cell_nodes[k])] / static_cast<double>(m.start[c + 1] - m.start[c]);
+      double best = 1e300;
+      for (auto& p : between) {
+        const Vec3 d = p.middle - mid;
+        if (const double far = dot(d, d); far < best) { best = far; r[c] = p.normal; }
+      }
+    }
+  });
+  return r;
+}
 
 std::vector<FixedDof> supports(const VolumeMesh& m, const std::vector<fem::OuterFace>& faces, bool base_vertical_only) {
   std::set<std::pair<int, int>> on;

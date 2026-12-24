@@ -95,7 +95,7 @@ std::optional<UnitDef> find_unit(std::string_view name) {
       {"W/m2", Dimension::HeatFlow, 1.0},     {"mW/m2", Dimension::HeatFlow, 1.0e-3},
       {"W/m3", Dimension::HeatProduction, 1.0}, {"uW/m3", Dimension::HeatProduction, 1.0e-6},
       {"m/s", Dimension::Velocity, 1.0},      {"km/s", Dimension::Velocity, 1000.0},  // stage 4C
-      {"ft/s", Dimension::Velocity, 0.3048},  {"1/s", Dimension::VelocityGradient, 1.0},
+      {"ft/s", Dimension::Velocity, 0.3048},  {"1/s", Dimension::VelocityGradient, 1.0}, {"1/yr", Dimension::VelocityGradient, 1.0 / 31557600.0},
       {"s", Dimension::TravelTime, 1.0},      {"ms", Dimension::TravelTime, 1.0e-3},
       {"Pa.s", Dimension::Viscosity, 1.0},    {"mPa.s", Dimension::Viscosity, 1.0e-3}, {"cP", Dimension::Viscosity, 1.0e-3},
       // release 2026.5 (STX-TN-18): mud weights, slowness, resistivity, gamma ray and inches
@@ -112,6 +112,7 @@ std::optional<UnitDef> find_unit(std::string_view name) {
       {"GPa/m", Dimension::FaultStiffness, 1.0e9},
       {"MJ/m3/K", Dimension::HeatCapacity, 1.0e6}, {"J/m3/K", Dimension::HeatCapacity, 1.0},
       {"K/km", Dimension::TemperatureGradient, 1.0e-3}, {"K/m", Dimension::TemperatureGradient, 1.0},
+      {"kJ/mol", Dimension::MolarEnergy, 1.0e3},
   };
   for (auto& u : table)
     if (u.name == name) return u;
@@ -150,6 +151,7 @@ const char* dimension_name(Dimension d) {
     case Dimension::ThermalExpansion: return "thermal expansion";
     case Dimension::HeatCapacity: return "heat capacity per volume";
     case Dimension::TemperatureGradient: return "temperature gradient";
+    case Dimension::MolarEnergy: return "energy per mole";
     case Dimension::FaultStiffness: return "fault stiffness";
     default: return "any";
   }
@@ -336,6 +338,11 @@ std::string fmt_fixed(double v, int decimals) {
   if (std::isnan(v)) return "nan";
   char buf[64];
   auto r = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, decimals);
+  if (r.ec != std::errc()) {  // does not fit: a huge number, or very many decimals
+    std::string large(330 + static_cast<std::size_t>(std::max(0, decimals)), ' ');
+    r = std::to_chars(large.data(), large.data() + large.size(), v, std::chars_format::fixed, decimals);
+    return large.substr(0, static_cast<std::size_t>(r.ptr - large.data()));
+  }
   std::string s(buf, r.ptr);
   if (!s.empty() && s[0] == '-') {
     bool zero = true;

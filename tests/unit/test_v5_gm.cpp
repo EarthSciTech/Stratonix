@@ -317,6 +317,19 @@ TEST_CASE("D2 simulate block: the note's form is accepted; missing rock properti
   CHECK(refused(mesh + fluid + with("ucs: " + q("5 MPa")) + wells + mech + output, "F55", "units[1]: ucs and friction_angle go together"));
   CHECK(refused(mesh + fluid + with("ucs: " + q("5 MPa") + ", friction_angle: " + q("30 deg") + ", dilation_angle: " + q("40 deg")) + wells + mech + output, "F55", "units[1].dilation_angle"));
   CHECK(refused(mesh + fluid + with("ucs: " + q("5 MPa") + ", friction_angle: " + q("30 deg")) + wells + output, "F55"));
+  // the optional rock laws
+  const std::string clay = "critical_slope: " + q("1.2 ratio") + ", plastic_compressibility: " + q("0.01 ratio"), across = "young_across: " + q("5 GPa") + ", poisson_across: " + q("0.3 ratio") + ", shear_across: " + q("2 GPa");
+  const std::string strong = "ucs: " + q("5 MPa") + ", friction_angle: " + q("30 deg");
+  for (const std::string& extra : {strong + ", ucs_after: " + q("1 MPa") + ", softening_slip: " + q("0.1 m"), clay + ", overconsolidation: " + q("1.2 ratio"), clay + ", yield_pressure: " + q("30 MPa"), across})
+    CHECK(validate(text(mesh + fluid + with(extra) + wells + mech + output)).ok());
+  CHECK(refused(mesh + fluid + with(strong + ", softening_slip: " + q("0.1 m")) + wells + mech + output, "F55", "strength that falls needs"));
+  CHECK(refused(mesh + fluid + with(strong + ", ucs_after: " + q("9 MPa") + ", softening_slip: " + q("0.1 m")) + wells + mech + output, "F55", "from 0 to ucs"));
+  CHECK(refused(mesh + fluid + with(clay) + wells + mech + output, "F55", "yield_pressure or overconsolidation"));
+  CHECK(refused(mesh + fluid + with(clay + ", overconsolidation: " + q("0.9 ratio")) + wells + mech + output, "F55", "at least 1"));
+  CHECK(refused(mesh + fluid + with("young_across: " + q("5 GPa")) + wells + mech + output, "F55", "go together"));
+  CHECK(refused(mesh + fluid + with(across + ", " + strong) + wells + mech + output, "F55", "one of them"));
+  CHECK(refused(mesh + fluid + with(across) + wells + output, "F55", "needs mechanics"));
+  CHECK(refused(mesh + fluid + with("creep_rate: " + q("1e-12 1/s") + ", creep_stress: " + q("10 MPa") + ", creep_exponent: " + q("5 ratio")) + wells + mech + output, "F55", "salt block"));
   std::string hot = "  units:\n";
   for (const char* u : {"U1", "U2", "U3", "Over", "Under"}) hot += more(u, "conductivity: " + q("2 W/m/K") + ", heat_capacity: " + q("2.3 MJ/m3/K") + ", thermal_expansion: " + q("1e-05 1/K"));
   const std::string fluid_hot = fluid.substr(0, fluid.size() - 2) + ", heat_capacity: " + q("4.1 MJ/m3/K") + "}\n";
@@ -1119,6 +1132,271 @@ TEST_CASE("T5.5c a block of plastic rock carries its triaxial strength, on disto
     for (std::size_t c = 0; c < m.cells(); ++c) CHECK(std::fabs(r.stress[c][0]) <= 1);  // the sides stay free
   }
   CHECK(relative("axial stress at failure", N * s3 + ucs, s3 + top, "Pa") <= 1e-6);
+}
+/// Largest difference of a tangent from small differences of the stress, over Young's modulus.
+template <class F> double tangent_error(F step, const fem::Stress6& e, double h = 1e-9) {
+  fem::Matrix6 C, other;
+  step(e, C);
+  double worst = 0;
+  for (std::size_t j = 0; j < 6; ++j) {
+    auto up = e, down = e;
+    up[j] += h;
+    down[j] -= h;
+    const fem::Stress6 a = step(up, other), b = step(down, other);
+    for (std::size_t i = 0; i < 6; ++i) worst = std::max(worst, std::fabs((a[i] - b[i]) / (2 * h) - C[i][j]) / E);
+  }
+  return worst;
+}
+TEST_CASE("T5.5f strength that falls with strain: the force over the slip does not depend on the size of the cells") {
+  // a column of cubes sheared at its top; one cell can yield. Known: shear stress = peak - (peak - rest) slip / slip0,
+  // and movement of the top = stress x height / G + slip
+  const double height = 10, peak = 4e6, rest = 1e6, slip0 = 0.02;
+  const fem::MohrCoulomb rock{0, 0, 2 * peak, 0, 0, 100e6};  // without friction: bears half its UCS in shear
+  for (int n : {5, 10, 20}) {
+    const double h = height / n;
+    VolumeMesh m;
+    add_box(m, {0, h}, {0, h}, linspace(0, height, n + 1));
+    geomech::Plasticity plastic;
+    plastic.strength.assign(m.cells(), {});
+    plastic.softening.assign(m.cells(), {});
+    plastic.strength[2] = rock;
+    plastic.softening[2] = {2 * rest, 0, fem::softening_strain(slip0, h)};
+    auto full = rock;
+    full.young = E;
+    full.poisson = NU;
+    CHECK(h < fem::softening_cell_limit(full, plastic.softening[2], slip0, 0));
+    plastic.before = [&](std::size_t, const Vec3&) { return fem::Stress6{-20e6, -20e6, -20e6, 0, 0, 0}; };
+    geomech::Input in;
+    in.mesh = &m;
+    in.rock.assign(m.cells(), {E, NU});
+    in.plastic = &plastic;
+    geomech::State state;
+    double worst = 0;
+    for (double slip : {0.0, 0.004, 0.01, 0.016, 0.03}) {
+      const double tau = slip < slip0 ? peak - (peak - rest) * slip / slip0 : rest, move = tau * height / shear_modulus() + slip;
+      in.fixed.clear();
+      for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+        const int k = static_cast<int>(i);
+        const double z = m.nodes[i].z;
+        in.fixed.push_back({k, 1, 0});
+        in.fixed.push_back({k, 2, 0});
+        if (z < 1e-9) in.fixed.push_back({k, 0, 0});
+        if (z > height - 1e-9) in.fixed.push_back({k, 0, move});
+      }
+      const auto r = geomech::solve(in, &state);
+      CHECK(r.converged);
+      for (std::size_t c = 0; c < m.cells(); ++c) worst = std::max(worst, std::fabs(r.stress[c][4] / tau - 1));
+    }
+    std::printf("  %d cells of %.1f m: shear stress off by at most %.3g of it\n", n, h, worst);
+    CHECK(worst <= 1e-3);
+  }
+  // the tangent
+  auto full = rock;
+  full.young = E; full.poisson = NU; full.ucs = 10e6; full.friction_angle = rad(30); full.dilation_angle = rad(8);
+  const fem::Softening s{4e6, rad(22), 4e-3};
+  const double off = tangent_error([&](const fem::Stress6& e, fem::Matrix6& C) { double so_far = 5e-4; return fem::softening_step(full, s, {-10e6, -8e6, -25e6, 1e6, 2e6, 0}, e, so_far, &C); }, {8e-4, 3e-4, -9e-4, 2e-4, 5e-4, -3e-4});
+  std::printf("  tangent off by %.3g of E\n", off);
+  CHECK(off <= 1e-3);
+}
+TEST_CASE("T5.5g rock that compacts: loss of volume under equal stress, and strength in a drained triaxial test (Cam-Clay)") {
+  const fem::CamClay clay{1.2, 20e6, 0.02, 0};
+  CHECK_NEAR(fem::cam_clay_start({1.2, 0, 0.02, 1.5}, {-20e6, -20e6, -20e6, 0, 0, 0}), 30e6, 1);
+  const double K = E / (3 * (1 - 2 * NU)), G = shear_modulus();
+  // equal stress on all sides beyond the yield pressure: compaction c ln(p / p0)
+  double yield = clay.yield_pressure;
+  fem::Stress6 s{-10e6, -10e6, -10e6, 0, 0, 0};
+  double volume = 0;
+  while (-s[0] < 60e6) { s = fem::cam_clay_step(clay, E, NU, s, {-1e-4, -1e-4, -1e-4, 0, 0, 0}, yield); volume += 3e-4; }
+  const double p = -(s[0] + s[1] + s[2]) / 3;
+  CHECK(relative("compaction at equal stress", (p - 10e6) / K + clay.compressibility * std::log(p / clay.yield_pressure), volume, "-") <= 1e-9);
+  // the sides held at 20 MPa while the rock is shortened: ends where q = slope x p, that is q = 3 slope 20 MPa / (3 - slope)
+  s = {-20e6, -20e6, -20e6, 0, 0, 0};
+  yield = clay.yield_pressure;
+  double side = 0;
+  for (int k = 0; k < 4000; ++k) {
+    fem::Stress6 now;
+    double after = yield;
+    for (int it = 0; it < 60; ++it) {  // the sideways strain that keeps the side stress
+      fem::Matrix6 C;
+      after = yield;
+      now = fem::cam_clay_step(clay, E, NU, s, {side, side, -1e-4, 0, 0, 0}, after, &C);
+      const double miss = now[0] + 20e6;
+      if (std::fabs(miss) < 1e-3) break;
+      side -= miss / (C[0][0] + C[0][1]);
+    }
+    s = now;
+    yield = after;
+    CHECK(std::fabs(s[0] + 20e6) < 1);
+  }
+  CHECK(relative("size of the shear stress at failure", 3 * clay.slope * 20e6 / (3 - clay.slope), s[0] - s[2], "Pa") <= 1e-3);
+  CHECK(std::fabs(fem::cam_clay_excess(clay, s, yield)) <= 1e-6);
+  // tangents: compacting, and swelling on the other side of the top of the ellipse
+  for (const fem::Stress6& from : {fem::Stress6{-15e6, -14e6, -24e6, 1e6, 0, 2e6}, fem::Stress6{-3e6, -4e6, -9e6, 1e6, 0, 1e6}}) {
+    bool yields = false;
+    double y = clay.yield_pressure;
+    const fem::Stress6 e{2e-4, 1e-4, -9e-4, 1e-4, -2e-4, 3e-4};
+    fem::cam_clay_step(clay, E, NU, from, e, y, nullptr, &yields);
+    CHECK(yields);
+    const double off = tangent_error([&](const fem::Stress6& x, fem::Matrix6& C) { double z = clay.yield_pressure; return fem::cam_clay_step(clay, E, NU, from, x, z, &C); }, e);
+    std::printf("  yield pressure %.2f -> %.2f MPa; tangent off by %.3g of E\n", clay.yield_pressure / 1e6, y / 1e6, off);
+    CHECK(off <= 1e-4);
+  }
+  (void)G;
+  // a block, pressed from above without sideways strain by falling pressure: as the single point
+  VolumeMesh m;
+  add_box(m, linspace(0, 1, 3), linspace(0, 1, 3), linspace(0, 1, 3));
+  geomech::Plasticity plastic;
+  plastic.strength.assign(m.cells(), {});
+  plastic.compacting.assign(m.cells(), clay);
+  plastic.before = [&](std::size_t, const Vec3&) { return fem::Stress6{-12e6, -12e6, -18e6, 0, 0, 0}; };
+  geomech::Input in;
+  in.mesh = &m;
+  in.rock.assign(m.cells(), {E, NU});
+  in.biot.assign(m.cells(), 1.0);
+  in.plastic = &plastic;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const Vec3& q = m.nodes[i];
+    const int n = static_cast<int>(i);
+    if (q.x < 1e-9 || q.x > 1 - 1e-9) in.fixed.push_back({n, 0, 0});
+    if (q.y < 1e-9 || q.y > 1 - 1e-9) in.fixed.push_back({n, 1, 0});
+    if (q.z < 1e-9) in.fixed.push_back({n, 2, 0});
+  }
+  geomech::State state;
+  geomech::Result r;
+  s = {-12e6, -12e6, -18e6, 0, 0, 0};
+  yield = clay.yield_pressure;
+  double down = 0;
+  for (double drop : {5e6, 10e6, 15e6}) {
+    in.cell_pressure_change.assign(m.cells(), -drop);
+    r = geomech::solve(in, &state);
+    CHECK(r.converged);
+    double e = 0, after = yield;
+    fem::Stress6 now;
+    for (int it = 0; it < 100; ++it) {
+      fem::Matrix6 C;
+      after = yield;
+      now = fem::cam_clay_step(clay, E, NU, s, {0, 0, e, 0, 0, 0}, after, &C);
+      const double miss = now[2] + 18e6 + drop;
+      if (std::fabs(miss) < 1e-3) break;
+      e -= miss / C[2][2];
+    }
+    s = now;
+    yield = after;
+    down += e;
+  }
+  double top = 0;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) top = std::min(top, r.displacement[3 * i + 2]);
+  CHECK(relative("compaction of a block by depletion", 1e3 * down, 1e3 * top, "mm") <= 1e-6);
+  CHECK(relative("plastic part of it", clay.compressibility * std::log(yield / clay.yield_pressure), r.compaction[0], "-") <= 1e-6);
+}
+TEST_CASE("T5.5h salt that creeps: shear stress at held strain, and shortening under a held load") {
+  const fem::Creep salt{1e-10, 10e6, 5};
+  const double G = shear_modulus(), q0 = 12e6, year = 3.15576e7;
+  // strain held: q^(1 - n) = q0^(1 - n) + (n - 1) 3 G rate t / stress^n
+  const double t = 5 * year;
+  auto known = [&](double time) { return salt.stress * std::pow(std::pow(q0 / salt.stress, 1 - salt.exponent) + (salt.exponent - 1) * 3 * G * salt.rate * time / salt.stress, 1 / (1 - salt.exponent)); };
+  double error[2];
+  for (int fine : {0, 1}) {
+    fem::Stress6 s{-30e6 + q0 / 3, -30e6 + q0 / 3, -30e6 - 2 * q0 / 3, 0, 0, 0};
+    double now = 0;
+    int steps = 0;
+    while (now < t) {
+      const double dt = std::min(t - now, (fine ? 0.05 : 0.2) * std::max(fem::creep_time(salt, E, NU, s), now));
+      s = fem::creep_step(salt, E, NU, s, {0, 0, 0, 0, 0, 0}, dt);
+      now += dt;
+      ++steps;
+    }
+    const double q = s[0] - s[2];
+    std::printf("  shear stress after 5 years: known %.6f, got %.6f MPa in %d steps\n", known(t) / 1e6, q / 1e6, steps);
+    error[fine] = std::fabs(q / known(t) - 1);
+    CHECK_NEAR(s[0] + s[1] + s[2], -90e6, 1);  // the mean stress stays
+  }
+  CHECK(error[0] <= 0.03);
+  CHECK(error[1] <= 0.01);
+  // a block under a load of 12 MPa from above, free at the sides: shortens at rate x (12 / 10)^5
+  VolumeMesh m;
+  add_box(m, linspace(0, 1, 3), linspace(0, 1, 3), linspace(0, 1, 3));
+  geomech::Plasticity plastic;
+  plastic.strength.assign(m.cells(), {});
+  plastic.creep.assign(m.cells(), salt);
+  plastic.before = [&](std::size_t, const Vec3&) { return fem::Stress6{0, 0, 0, 0, 0, 0}; };
+  geomech::Input in;
+  in.mesh = &m;
+  in.rock.assign(m.cells(), {E, NU});
+  in.plastic = &plastic;
+  std::vector<fem::OuterFace> top;
+  for (auto& f : fem::outer_faces(m))
+    if (f.normal.z > 0.5) top.push_back(f);
+  in.force = fem::surface_force(m, top, [&](const fem::OuterFace&, const Vec3&) { return Vec3{0, 0, -q0}; });
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const Vec3& p = m.nodes[i];
+    const int n = static_cast<int>(i);
+    if (p.x < 1e-9) in.fixed.push_back({n, 0, 0});
+    if (p.y < 1e-9) in.fixed.push_back({n, 1, 0});
+    if (p.z < 1e-9) in.fixed.push_back({n, 2, 0});
+  }
+  geomech::State state;
+  geomech::Result r = geomech::solve(in, &state);  // the load, in no time
+  CHECK(r.converged);
+  for (int k = 0; k < 4; ++k) {
+    in.time_step = year;
+    r = geomech::solve(in, &state);
+    CHECK(r.converged);
+    CHECK(r.yields[0] == 0);
+  }
+  double down = 0;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) down = std::max(down, -r.displacement[3 * i + 2]);
+  CHECK(relative("shortening after 4 years", q0 / E + 4 * year * salt.rate * std::pow(1.2, 5), down, "-") <= 1e-6);
+  const double off = tangent_error([&](const fem::Stress6& e, fem::Matrix6& C) { return fem::creep_step(salt, E, NU, {-15e6, -14e6, -24e6, 1e6, 0, 2e6}, e, year, &C); }, {2e-4, 1e-4, -9e-4, 1e-4, -2e-4, 3e-4});
+  std::printf("  tangent off by %.3g of E\n", off);
+  CHECK(off <= 1e-5);
+}
+TEST_CASE("T5.5i layered rock: stiffness of a sample cut at an angle to its layers, on distorted cells") {
+  // known (from the compliances): 1 / E(b) = cos^4 b / Ea + sin^4 b / E + sin^2 b cos^2 b (1 / Ga - 2 nua / Ea), b from the
+  // load to the normal of the layers
+  const double Ea = 0.5 * E, nua = 0.2, Ga = 0.3 * E;
+  for (double deg : {0.0, 30.0, 45.0, 90.0}) {
+    const double b = rad(deg), s = std::sin(b), c = std::cos(b);
+    VolumeMesh m;
+    add_box(m, linspace(0, 1, 3), linspace(0, 1, 3), linspace(0, 1, 3), Shape::Hexahedra, [](const Vec3& p) {
+      const double w = 64 * p.x * (1 - p.x) * p.y * (1 - p.y) * p.z * (1 - p.z);
+      return Vec3{p.x + 0.08 * w, p.y - 0.06 * w, p.z + 0.07 * w};
+    });
+    geomech::Input in;
+    in.mesh = &m;
+    in.rock.assign(m.cells(), {E, NU});
+    in.layered.assign(m.cells(), {Ea, nua, Ga, {s * std::cos(0.4), s * std::sin(0.4), c}});
+    const double load = 10e6;
+    in.force = fem::surface_force(m, fem::outer_faces(m), [&](const fem::OuterFace& f, const Vec3&) { return Vec3{0, 0, std::fabs(f.normal.z) > 0.5 ? -load * f.normal.z : 0}; });
+    int a = 0, bx = 0, by = 0;  // three corners that only stop the block from moving as a whole
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      const Vec3& p = m.nodes[i];
+      if (norm(p) < 1e-9) a = static_cast<int>(i);
+      if (norm(p - Vec3{1, 0, 0}) < 1e-9) bx = static_cast<int>(i);
+      if (norm(p - Vec3{0, 1, 0}) < 1e-9) by = static_cast<int>(i);
+    }
+    in.fixed = {{a, 0, 0}, {a, 1, 0}, {a, 2, 0}, {bx, 1, 0}, {bx, 2, 0}, {by, 2, 0}};
+    const auto r = geomech::solve(in);
+    const double known = load * (c * c * c * c / Ea + s * s * s * s / E + s * s * c * c * (1 / Ga - 2 * nua / Ea));
+    std::printf("  layers at %.0f degrees:\n", deg);
+    for (std::size_t k = 0; k < m.cells(); ++k) CHECK_NEAR(-r.strain[k][2], known, 1e-8 * known);
+    CHECK(relative("shortening", 1e6 * known, -1e6 * r.strain[0][2], "1e-6") <= 1e-8);
+    CHECK(relative("stress", -load, r.stress[0][2], "Pa") <= 1e-8);
+    // heated without load it swells evenly, however stiff each direction is
+    in.force.clear();
+    in.expansion.assign(m.cells(), 1e-5);
+    in.temperature_change.assign(m.cells(), 20);
+    const auto hot = geomech::solve(in);
+    for (std::size_t k = 0; k < 3; ++k) CHECK_NEAR(hot.strain[1][k], 2e-4, 1e-10);
+    CHECK_NEAR(hot.stress[1][0], 0, 1);
+  }
+  // equal constants in both directions: the same as rock without layers
+  const auto same = fem::layered_stiffness(E, NU, {E, NU, shear_modulus(), normalized(Vec3{1, 2, 3})});
+  CHECK_NEAR(same[0][0], E * (1 - NU) / ((1 + NU) * (1 - 2 * NU)), 1e-3);
+  CHECK_NEAR(same[0][3], 0, 1e-3);
+  CHECK_NEAR(same[4][4], shear_modulus(), 1e-3);
+  CHECK_NEAR(fem::layered_bulk(E, NU, {E, NU, shear_modulus(), {0, 0, 1}}), E / (3 * (1 - 2 * NU)), 1e-3);
+  CHECK(fem::layered_error(E, 0.2, {0.2 * E, 0.6, 0.1 * E, {0, 0, 1}}).find("poisson_across") != std::string::npos);
 }
 TEST_CASE("T5.5e pressure brings rock to its strength by the total stress less the pressure, whatever Biot's coefficient") {
   VolumeMesh m;

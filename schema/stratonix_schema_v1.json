@@ -5107,6 +5107,51 @@
               },
               "thermal_expansion": {
                 "$ref": "#/$defs/param"
+              },
+              "ucs_after": {
+                "$ref": "#/$defs/param"
+              },
+              "friction_angle_after": {
+                "$ref": "#/$defs/param"
+              },
+              "softening_slip": {
+                "$ref": "#/$defs/param"
+              },
+              "yield_pressure": {
+                "$ref": "#/$defs/param"
+              },
+              "overconsolidation": {
+                "$ref": "#/$defs/param"
+              },
+              "critical_slope": {
+                "$ref": "#/$defs/param"
+              },
+              "plastic_compressibility": {
+                "$ref": "#/$defs/param"
+              },
+              "creep_rate": {
+                "$ref": "#/$defs/param"
+              },
+              "creep_stress": {
+                "$ref": "#/$defs/param"
+              },
+              "creep_exponent": {
+                "$ref": "#/$defs/param"
+              },
+              "creep_activation": {
+                "$ref": "#/$defs/param"
+              },
+              "creep_temperature": {
+                "$ref": "#/$defs/param"
+              },
+              "young_across": {
+                "$ref": "#/$defs/param"
+              },
+              "poisson_across": {
+                "$ref": "#/$defs/param"
+              },
+              "shear_across": {
+                "$ref": "#/$defs/param"
               }
             }
           }

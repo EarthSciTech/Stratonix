@@ -845,6 +845,7 @@ Result run(const Input& in) {
     double d = std::min(dt, stop - t);
     if (stop - t - d < 1e-3 * d) d = stop - t;  // no sliver of a step before a stop
     const bool lands = d == stop - t;
+    if (in.exchange && in.exchange->begin) in.exchange->begin(d);
     if (!solve_step(x, t, d, now, rate, hole)) { r.converged = false; break; }  // an unconverged step is not used
     if (in.heat && !carry_heat(now, t, d)) { r.converged = false; break; }
     book(x, now, d, rate);
@@ -881,6 +882,7 @@ Result run(const Input& in) {
     }
   }
   r.pressure = x;
+  if (r.lowest > r.highest) r.lowest = r.highest = 0;  // not one step was solved
   r.restrained.assign(needed.begin(), needed.end());
   return r;
 }

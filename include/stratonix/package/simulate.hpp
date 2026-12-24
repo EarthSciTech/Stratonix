@@ -43,12 +43,13 @@ struct FaultSlip {
   double slip = 0, opening = 0;                  ///< largest so far, and now (m)
   Vec3 where;                                    ///< place of the largest slip
 };
-/// Rock of one unit at its strength at one output time (0: before injection).
+/// Rock of one unit that yields, compacts or creeps, at one output time (0: before injection).
 struct Yielded {
   std::string sides, unit;
   double time = 0;                               ///< s
   double volume = 0;                             ///< m3 at its strength now
-  double strain = 0;                             ///< largest plastic shear strain so far
+  double strain = 0;                             ///< largest plastic (or creep) shear strain so far
+  double compaction = 0;                         ///< largest plastic loss of volume so far (share)
   Vec3 where;
 };
 /// Change of temperature at one output time; with simulate.temperature.

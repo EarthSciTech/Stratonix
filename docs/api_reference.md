@@ -746,7 +746,7 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `struct FaultPoint`  
   A fault at one point. Bonded faults keep their two walls together with the stiffnesses.
 - `struct Plasticity`  
-  Plastic rock (section 9.2). Cells whose friction angle and UCS are both zero stay elastic.
+  Rock that does more than stretch (section 9.2). Cells whose friction angle and UCS are both zero, and that neither compact nor creep, stay elastic. A cell has one of the three laws.
 - `fem::StressField before;`  
   Total stress plus pressure before the change (tension positive, Pa). Strength depends on that sum (Terzaghi), also where Biot's coefficient is below 1.
 - `std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;`  
@@ -755,6 +755,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Carried from one load step to the next. While `system` is kept, only loads, pressures and the distances of given movements may change between the calls: the mesh and the stiffnesses stay as they were in the first one. Per fault node: the slip so far, the opening it caused, and whether the fault has opened there.
 - `std::vector<fem::Stress6> stress;`  
   Plastic rock, by integration point (8 per cell): effective stress and plastic shear strain so far.
+- `double creep_time(const Input& in, const State& state);`  
+  Shortest time (s) in which creep takes a share of about 1 / exponent off the shear stress of some cell, if its strain were held; 1e300 without creep. `state` empty: at the start.
 - `std::vector<double> opened_pores(const VolumeMesh& m, const std::vector<double>& biot, const std::vector<double>& displacement);`  
   The parts of two-way coupling (section 9.1), per node. Volume that the pores open where the rock is strained (m3): Biot's coefficient times the change of volume of every cell, shared by its shape functions.
 - `std::vector<double> to_nodes(const VolumeMesh& m, const std::vector<double>& per_cell);`  
@@ -960,6 +962,37 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `double eroded_section(const std::vector<std::pair<double, double>>& log, double phi0, double c);`  
   Eroded section from a porosity log (depth below the unconformity, porosity) against the normal Athy trend phi0 exp(-c z): the maximum burial minus the present depth (m).
 
+## include/stratonix/engines/rocklaw.hpp
+
+- `(file)`  
+  Optional rock behaviour (STX-TN-19 section 9.2), switched on per rock unit: strength that falls with plastic strain, compacting rock, creeping salt, and stiffness that differs along and across the layering. Tension positive; stress components xx, yy, zz, xy, xz, yz; shear strains are engineering strains.
+- `struct Softening { double ucs_after = 0, friction_after = 0, strain = 0; };`  
+  Mohr-Coulomb rock whose strength falls evenly to `ucs_after` and `friction_after` while the equivalent plastic shear strain grows to `strain`. All of that strain gathers in one cell, so `strain` must follow the cell size: see `softening_strain`.
+- `double softening_strain(double slip, double cell_size);`  
+  Equivalent plastic shear strain of a cell of this size (m) that holds a shear band with this slip (m).
+- `double softening_cell_limit(const MohrCoulomb& r, const Softening& s, double slip, double smallest_stress);`  
+  The largest cell (m) in which rock softens evenly; in larger ones it would snap (at this smallest principal stress, compression positive).
+- `Stress6 softening_step(const MohrCoulomb& r, const Softening& s, const Stress6& stress, const Stress6& strain_step, double& strain, Matrix6* tangent = nullptr, bool* yields = nullptr);`  
+  As mohr_coulomb_step, with the strength at the end of the step. `strain`: equivalent plastic shear strain so far.
+- `struct CamClay`  
+  Rock that compacts (modified Cam-Clay): yields where q^2 / slope^2 + p (p - yield) = 0, with p the mean effective stress and q the size of the shear stress. The yield pressure grows by the factor exp(compaction / compressibility).
+- `double cam_clay_start(const CamClay& r, const Stress6& stress);`  
+  The yield pressure before the change, where this is the effective stress then (Pa).
+- `Stress6 cam_clay_step(const CamClay& r, double young, double poisson, const Stress6& stress, const Stress6& strain_step, double& yield_pressure, Matrix6* tangent = nullptr, bool* yields = nullptr);`  
+  `yield_pressure`: at the start of the step, and at its end. Elastic part: constant stiffness.
+- `double cam_clay_excess(const CamClay& r, const Stress6& stress, double yield_pressure);`  
+  q^2 / slope^2 + p (p - yield), as a stress (Pa): above zero, the stress is outside.
+- `struct Creep { double rate = 0, stress = 1, exponent = 1; };  ///< 1/s (0: it does not creep), Pa, - Stress6 creep_step(const Creep& r, double young, double poisson, const Stress6& stress, const Stress6& strain_step, double time_step, Matrix6* tangent = nullptr);`  
+  Rock that creeps by a power law: the strain rate under a shear stress q is rate (q / stress)^exponent.
+- `double creep_time(const Creep& r, double young, double poisson, const Stress6& stress);`  
+  Time (s) in which creep at this stress takes away a share of about 1 / exponent of it, if the strain is held.
+- `struct Layered { double young_across = 0, poisson_across = 0, shear_across = 0; Vec3 normal{0, 0, 1}; };  ///< young_across 0: not layered`  
+  Stiffness across the layering; `young` and `poisson` of the rock then hold along it. poisson_across: narrowing along the layers per shortening across them, under a load across.
+- `Matrix6 layered_stiffness(double young, double poisson, const Layered& l);`  
+  Stress from strain, in the axes of the model.
+- `double layered_bulk(double young, double poisson, const Layered& l);`  
+  Mean stress over change of volume under equal stress on all sides (Pa).
+
 ## include/stratonix/engines/stability.hpp
 
 - `(file)`  
@@ -979,6 +1012,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   The stress before a pressure change, in balance with weight and boundaries (STX-TN-19 section 7.1), the supports of a block of rock, and a mesh with its sides moved outward.
 - `std::vector<FixedDof> supports(const VolumeMesh& m, const std::vector<fem::OuterFace>& faces, bool base_vertical_only = false);`  
   No movement across the upright sides; the base fixed, or held in the vertical only. A side that runs neither north-south nor east-west is held in both horizontal directions.
+- `std::vector<Vec3> layering(const VolumeMesh& m, const std::vector<char>& wanted);`  
+  Across the layers, upward, in the wanted cells: from the bottom and top of prisms and hexahedra that lie in layers, elsewhere from the nearest boundary between two units (vertical where there is none).
 - `std::vector<double> biot, cell_pressure;  ///< per cell; pressure before the change (Pa) std::vector<std::pair<int, double>> fit;  ///< cells the horizontal stresses are fitted in, with weights };`  
   for gravity_and_strain only
 - `struct Start`  
@@ -1601,7 +1636,7 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `struct FaultSlip`  
   What one frictional fault did by one output time.
 - `struct Yielded`  
-  Rock of one unit at its strength at one output time (0: before injection).
+  Rock of one unit that yields, compacts or creeps, at one output time (0: before injection).
 - `struct Warmed`  
   Change of temperature at one output time; with simulate.temperature.
 - `SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});`  

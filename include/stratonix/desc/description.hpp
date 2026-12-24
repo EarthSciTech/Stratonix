@@ -488,6 +488,10 @@ struct SimRockDesc {
   std::string unit;
   Param permeability, vertical_permeability, porosity, pore_compressibility, young, poisson, biot, density, ucs, friction_angle, dilation_angle, tensile;
   Param conductivity, heat_capacity, thermal_expansion;  ///< of the rock with its fluid; with simulate.temperature
+  Param ucs_after, friction_angle_after, softening_slip;                ///< strength that falls with slip in a shear band
+  Param yield_pressure, overconsolidation, critical_slope, plastic_compressibility;        ///< rock that compacts
+  Param creep_rate, creep_stress, creep_exponent, creep_activation, creep_temperature;  ///< salt that creeps
+  Param young_across, poisson_across, shear_across;                     ///< layered rock
 };
 struct SimFaultTags { std::string fault; bool shared = false; int wall0 = 0, wall1 = 0, surface = 0; };
 struct SimMeshDesc {

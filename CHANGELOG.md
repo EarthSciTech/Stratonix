@@ -59,6 +59,9 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   `simulate.units` yield at their Mohr-Coulomb strength, with dilation and a tensile limit;
   `simulate.temperature` carries heat with the injected fluid and adds the stress of cooling. Units
   `MJ/m3/K`, `J/m3/K`, `K/km` and `K/m`.
+- Four more rock laws for units in `simulate.units` (step 5.2): strength that falls with slip, rock that compacts
+  (modified Cam-Clay), salt that creeps, and stiffness that differs along and across the layers. Units
+  `1/yr` and `kJ/mol`.
 
 ### Changed
 
