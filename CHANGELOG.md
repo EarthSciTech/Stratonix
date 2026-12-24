@@ -80,6 +80,8 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 - `saturation_change` in `simulate.co2` and `simulate.gas` for smaller time steps.
 - Cross-check of CO2 and hydrogen in brine, with and without a fault, against OPM Flow, which reads ECLIPSE decks
   (`tests/tools/flow_crosscheck.py`, run by continuous integration).
+- Comparison with GEOS: properties of CO2, brine and a gas mixture, movement and stress around a reservoir, a fault patch that
+  slides, and CO2 in brine for ten years (`tests/geos`, `test_v6_geos`, `flow_crosscheck.py --cases geos`).
 
 ### Fixed
 

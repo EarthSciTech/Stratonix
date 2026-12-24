@@ -131,7 +131,7 @@ jobs:
       - name: CO2 and hydrogen in brine against OPM Flow
         run: |
           python -m pip install "opm-simulators==2026.10" "opm==2026.10" numpy
-          python tests/tools/flow_crosscheck.py build/linux-gcc-release/apps/stratonix/stratonix crosscheck_report/flow
+          python tests/tools/flow_crosscheck.py build/linux-gcc-release/apps/stratonix/stratonix crosscheck_report/flow --cases tables,fault,co2,hydrogen,geos
           rm -f crosscheck_report/flow/*.msh crosscheck_report/flow/*/simulate/*.vtu
       - uses: actions/upload-artifact@v4
         if: always()

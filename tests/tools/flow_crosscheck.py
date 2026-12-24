@@ -7,6 +7,7 @@ work on the same control volumes: around every node of the mesh the deck has a c
   co2, hydrogen   every program with its own fluid properties (CO2STORE, H2STORE in Flow) and with dissolution
   tables          CO2 with dissolution; the deck holds the properties of Stratonix as black-oil tables (PVTO, PVDG), so what
                   differs is the solver alone. This deck has no keyword of OPM's own: ECLIPSE 100 can read it too.
+  geos            the case co2 against the tables that GEOS gave for it (tests/data/geos, by tests/geos/geos_cases.py): needs no other program
 Usage: flow_crosscheck.py <stratonix> <output folder> [--decks-only] [--cases co2,hydrogen,tables]
 """
 import argparse, csv, pathlib, re, subprocess, sys, tempfile
@@ -378,6 +379,47 @@ TITLES = {"tables": "CO2, the same properties in both", "fault": "CO2 beside a f
           "hydrogen": "hydrogen, every program with its own properties"}
 
 
+# GEOS measures the way between two cells from middle to middle, and with cells that grow outwards the middle is not the node: 6 % of the
+# pressure rise, as much as OPM Flow was off by before its decks were given the ways between the nodes (MULTX).
+GEOS_LIMITS = {"put in": 2e-3, "dissolved": 0.05, "pressure": 0.07, "edge, over the distance of the nodes there": 0.5}
+
+
+def against_geos(ours, report):
+    """GEOS works on the same volumes, but takes a pressure as that of the middle of its cell: ours is read there."""
+    import numpy as np
+    folder = pathlib.Path(__file__).resolve().parents[1] / "data" / "geos"
+    rows = list(csv.DictReader(open(folder / "flow_masses.csv"), delimiter=";"))
+    section = [tuple(float(v) for v in l) for l in list(csv.reader(open(folder / "flow_section.csv"), delimiter=";"))[1:]]
+    report.append("\ngeos: CO2, every program with its own properties. Every pair: Stratonix, GEOS")
+    report.append("  time (yr)   put in (kt)        dissolved (kt)      rise at 420 m (MPa)  edge at the top (m)")
+    worst = dict.fromkeys(GEOS_LIMITS, 0.0)
+    c, j = LINES.index(0), LINES.index(0)
+    top = max(z for t, x, z, p, s in section)
+    middle = min({z for t, x, z, p, s in section}, key=lambda z: abs(z + TOP + LAYERS[-1] / 2))
+    for u, r in zip(ours, rows):
+        t = u["time"]
+        put_in, dissolved = float(r["free_kg"]) + float(r["dissolved_kg"]), float(r["dissolved_kg"])
+        rise = {x: p / 1e6 for w, x, z, p, s in section if abs(w - t) < 1e-3 and z == middle}
+        x = min(rise, key=lambda v: abs(v - 420))
+        mine = float(np.interp(x, LINES, u["rise"][len(LAYERS) // 2, j, :]))
+        # saturation: of a volume around a node there, of the cells between the nodes here
+        gas = {x: s for w, x, z, p, s in section if abs(w - t) < 1e-3 and z == top}
+        cells = [gas[v] for v in sorted(gas)]
+        below = {x: s for w, x, z, p, s in section if abs(w - t) < 1e-3 and z == sorted({q[2] for q in section})[-2]}
+        under = [below[v] for v in sorted(below)]
+        profile = [(cells[k] + cells[k + 1] + under[k] + under[k + 1]) / 4 for k in range(len(cells) - 1)]
+        ends = edge([float(u["saturation"][-1, j, c + i]) for i in range(len(HALF) - 1)], 0.05), edge(profile, 0.05)
+        pairs = [(u["put_in"] / 1e6, put_in / 1e6), (u["dissolved"] / 1e6, dissolved / 1e6), (mine, rise[x])]
+        for key, q in zip(GEOS_LIMITS, pairs):
+            worst[key] = max(worst[key], abs(q[0] - q[1]) / max(q))
+        near = [b - a for a, b in zip(HALF, HALF[1:]) if a <= max(ends) < b][0]
+        worst["edge, over the distance of the nodes there"] = max(worst["edge, over the distance of the nodes there"], abs(ends[0] - ends[1]) / near)
+        report.append("  %8.2f  " % t + "    ".join("%8.4f %8.4f" % q for q in pairs) + "    %7.0f %7.0f" % ends)
+    for key, limit in GEOS_LIMITS.items():
+        report.append(f"  {'PASS' if worst[key] <= limit else 'FAIL'}  {key}: largest difference {100 * worst[key]:.2f} % (limit {100 * limit:g} %)")
+    return sum(worst[k] > limit for k, limit in GEOS_LIMITS.items())
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("stratonix")
@@ -388,7 +430,8 @@ def main():
     stx, out = str(pathlib.Path(o.stratonix).resolve()), pathlib.Path(o.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report, bad = [], 0
-    for case in o.cases.split(","):
+    cases = o.cases.split(",")
+    for case in [c for c in cases if c != "geos"] + ["co2"] * ("geos" in cases and "co2" not in cases):
         own, fault = case in ("tables", "fault"), case == "fault"
         gas = "co2" if own else case
         mesh(out / f"{case}.msh", fault)
@@ -402,6 +445,10 @@ def main():
             r = subprocess.run([stx, "simulate", f"{case}.yaml", "-o", case, "--no-figures"], cwd=out, capture_output=True, text=True)
             if r.returncode:
                 sys.exit(r.stdout[-3000:] + r.stderr)
+        if case == "co2" and "geos" in cases:
+            bad += against_geos(stratonix_results(out / case, fault), report)
+        if case not in cases:
+            continue
         if not (out / f"{name}.UNRST").exists():
             run_flow(out, name)
         ours, theirs = stratonix_results(out / case, fault), flow_results(out, name, std_gas, fault)

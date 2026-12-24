@@ -125,20 +125,6 @@ struct WellBlock {
   }
 };
 
-/// Two blocks that meet on the plane x = 0 of a fault dipping `dip` towards +x; spacing may differ on the two walls.
-void tag_wall(VolumeMesh& m, int wall, std::size_t first_cell, const std::function<bool(const Vec3&)>& on) {
-  static const int hex[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
-  for (std::size_t c = first_cell; c < m.cells(); ++c) {
-    if (m.type[c] != CellType::Hexahedron) throw std::runtime_error("tag_wall: hexahedra only");
-    const int* n = &m.cell_nodes[m.start[c]];
-    for (auto& f : hex) {
-      bool all = true;
-      for (int q : f) all = all && on(m.nodes[static_cast<std::size_t>(n[q])]);
-      if (all) m.walls.push_back({0, wall, {n[f[0]], n[f[1]], n[f[2]], n[f[3]]}, static_cast<int>(c)});
-    }
-  }
-}
-
 /// Mandel's series: pressure / undrained pressure factor (Cheng and Detournay 1988).
 double mandel(double tt, double xa, double nu, double nuu) {
   const double k = (1 - nu) / (nuu - nu);

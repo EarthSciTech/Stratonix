@@ -353,6 +353,11 @@ The compilers are told not to fuse multiplications and additions (`cmake/Straton
 The small files in `tests/data/geomechanics` were written by Gmsh, VTK and meshio (`gmsh_*`, `vtk_*`,
 `meshio.vtu`), and the two large ones by the note's reference script.
 
+Two simulators check `simulate`; both are test tools only, never linked or shipped (STX-TN-20 section 9). OPM Flow runs in every
+continuous integration (`tests/tools/flow_crosscheck.py`). GEOS has no program to download: the workflow `geos` builds it, runs the
+problems of `tests/geos/geos_cases.py` and prints its results as tables. They are kept in `tests/data/geos`, where `test_v6_geos`
+and `flow_crosscheck.py --cases geos` read them. After a change of the problems, take the new tables from the log of that workflow.
+
 ### Grids and properties (2026.3)
 
 `repr/grid.hpp` takes plain inputs (`GridOptions`, `PropertyInputs`, `FaultRockInput`).

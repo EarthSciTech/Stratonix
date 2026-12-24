@@ -85,6 +85,19 @@ inline int add_box(VolumeMesh& m, const std::vector<double>& xs, const std::vect
       }
   return base;
 }
+/// The faces of the cells from `first_cell` on whose nodes are all `on` the fault become its wall.
+inline void tag_wall(VolumeMesh& m, int wall, std::size_t first_cell, const std::function<bool(const Vec3&)>& on) {
+  static const int hex[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+  for (std::size_t c = first_cell; c < m.cells(); ++c) {
+    if (m.type[c] != CellType::Hexahedron) throw std::runtime_error("tag_wall: hexahedra only");
+    const int* n = &m.cell_nodes[m.start[c]];
+    for (auto& f : hex) {
+      bool all = true;
+      for (int q : f) all = all && on(m.nodes[static_cast<std::size_t>(n[q])]);
+      if (all) m.walls.push_back({0, wall, {n[f[0]], n[f[1]], n[f[2]], n[f[3]]}, static_cast<int>(c)});
+    }
+  }
+}
 inline std::vector<int> nodes_where(const VolumeMesh& m, const std::function<bool(const Vec3&)>& f) {
   std::vector<int> v;
   for (std::size_t i = 0; i < m.nodes.size(); ++i)

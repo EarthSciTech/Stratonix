@@ -1,7 +1,9 @@
 // Gases, brine and dissolution (STX-TN-20): against the reference programs of the equations, against each other, and
 // against measurements. The tolerances against measurements are what the note reports as the agreement reached.
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <string>
 
 #include "../stx_test.hpp"
@@ -128,6 +130,55 @@ TEST_CASE("P6 gases dissolve by their own share, and make the brine lighter or h
   // water in dense CO2: Spycher et al. (2003) at 50 degC and 10 MPa give 0.0041; in methane the chart of McKetta and Wehe 0.0012 at 37.8 degC and 6.9 MPa
   CHECK(off(dissolve(pure(kCarbonDioxide), 1e7, 323.15, 0).water, 0.0041) < 0.05);
   CHECK(off(dissolve(pure(kMethane), 6.895e6, 310.93, 0).water, 0.00124) < 0.05);
+}
+
+TEST_CASE("P8 CO2 and methane together over water, against measurements") {
+  // both from the ThermoML archive of NIST. Kastanidis et al. (2018), J. Chem. Eng. Data 63, 1027: K, kPa, mole fractions of CO2 and methane in the water, of methane in the gas
+  const double all[][5] = {
+      {323.2, 10039, 0.01824, 0.000154, 0.0738}, {323.35, 9993, 0.00987, 0.000822, 0.5331}, {323.25, 10020, 0.01029, 0.00088, 0.5327},
+      {323.25, 10016, 0.01078, 0.000907, 0.5237}, {323.55, 10020, 0.01287, 0.000725, 0.4123}, {323.55, 10010, 0.01353, 0.000721, 0.4153},
+      {323.55, 10000, 0.01301, 0.00067, 0.4122}, {323.45, 10027, 0.01354, 0.000713, 0.4051}, {322.75, 10025, 0.0092, 0.000882, 0.5765},
+      {322.95, 10011, 0.00974, 0.000972, 0.5739}, {323.05, 9985, 0.00942, 0.000897, 0.5718}, {323.3, 10021, 0.01845, 0.00018, 0.1121},
+      {322.95, 9995, 0.00998, 0.000969, 0.5677}, {323.15, 10014, 0.0061, 0.00104, 0.71018}, {323.15, 10034, 0.00681, 0.00128, 0.707},
+      {323.15, 10023, 0.0066, 0.001069, 0.70683}, {323.35, 10037, 0.00672, 0.00113, 0.70664}, {322.95, 10018, 0.00375, 0.001381, 0.82195},
+      {322.85, 10008, 0.00372, 0.001261, 0.81908}, {322.95, 10020, 0.00384, 0.001262, 0.80892}, {322.95, 10026, 0.00394, 0.001254, 0.81404},
+      {323.2, 9975, 0.0175, 0.00019, 0.1126}, {323.15, 10010, 0.01901, 0.000207, 0.0937}, {323.45, 9990, 0.0159, 0.000368, 0.231},
+      {323.75, 10041, 0.01628, 0.000383, 0.236}, {323.15, 10025, 0.01605, 0.000385, 0.2443}, {323.3, 10015, 0.01612, 0.000388, 0.2506},
+      {323.25, 10034, 0.00915, 0.000775, 0.541}};
+  double carbon = 0, methane = 0, n = 0;
+  for (auto& k : all) {
+    const auto d = dissolve({1 - k[4], k[4], 0, 0}, 1e3 * k[1], k[0], 0).dissolved;
+    const double moles = 1000 / 18.01528 + d[0] + d[1];
+    carbon += off(d[0] / moles, k[2]); methane += off(d[1] / moles, k[3]); n += 1;
+  }
+  std::printf("  10 MPa, 50 degC: CO2 off by %.1f %% on average, methane by %.1f %%\n", 100 * carbon / n, 100 * methane / n);
+  CHECK(carbon / n < 0.06);
+  CHECK(methane / n < 0.10);
+  // Qin et al. (2008), J. Chem. Eng. Data 53, 1246: K, kPa, CO2 and methane in the water. The gas was not analysed: here it is the one
+  // that gives the two in the ratio measured, and what is compared is how much of both there is
+  const double high[][4] = {
+      {324.0, 30800, 0.01446, 0.00123}, {324.2, 49900, 0.00982, 0.00219}, {324.3, 30400, 0.00822, 0.00189}, {324.6, 50300, 0.0181, 0.00153},
+      {324.8, 30600, 0.01891, 0.00069}, {324.8, 49300, 0.02241, 0.00097}, {374.8, 10500, 0.00669, 0.00075}, {375.2, 40300, 0.01321, 0.00164},
+      {375.3, 30500, 0.01245, 0.00126}, {375.4, 20200, 0.00872, 0.00129}, {375.4, 30200, 0.00968, 0.0017}, {375.5, 40200, 0.01806, 0.00095},
+      {375.5, 49900, 0.01935, 0.0011}, {375.6, 20600, 0.01508, 0.00058}, {375.6, 20700, 0.01073, 0.00106}, {375.6, 30400, 0.01664, 0.00079},
+      {375.6, 40200, 0.01033, 0.00205}, {375.7, 50600, 0.01096, 0.00238}, {375.8, 11000, 0.00866, 0.00057}, {375.9, 10700, 0.01115, 0.00035},
+      {376.2, 49800, 0.01423, 0.00188}};
+  double sum = 0, worst = 0;
+  n = 0;
+  for (auto& q : high) {
+    double lo = 0, hi = 1;
+    Amounts d{};
+    for (int k = 0; k < 60; ++k) {
+      const double y = 0.5 * (lo + hi);
+      d = dissolve({y, 1 - y, 0, 0}, 1e3 * q[1], q[0], 0).dissolved;
+      (d[0] / d[1] > q[2] / q[3] ? hi : lo) = y;
+    }
+    const double e = off(d[0] / (1000 / 18.01528 + d[0] + d[1]), q[2]);
+    sum += e; worst = std::max(worst, e); n += 1;
+  }
+  std::printf("  10 to 51 MPa, 51 to 103 degC: both off by %.1f %% on average, by at most %.1f %%\n", 100 * sum / n, 100 * worst);
+  CHECK(sum / n < 0.08);
+  CHECK(worst < 0.21);
 }
 
 TEST_CASE("P7 states outside the range are refused") {
