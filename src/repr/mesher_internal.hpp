@@ -17,6 +17,10 @@ class FaultSurfacePoints {
   /// The point at position u along strike and at a depth; empty where the fault does not reach it.
   std::optional<Vec3> at(double u, double depth) const;
   double distance(const Vec3& p) const;
+  /// The distance of p, seen from just inside the rock in direction `in` (unit length) and carried back to p. Where
+  /// younger faults end on this one, they move the rock beside it without moving the fault: `distance` then jumps
+  /// across the fault from one value to another without passing zero. Here it is measured from the fault itself.
+  double level(const Vec3& p, const Vec3& in, double from = 1e-6) const;
   double extent(const Vec3& p) const;        ///< below 1: inside the tip line
   bool moves(const Vec3& p) const;           ///< true where the fault displaces the rock on one of its sides
   double along(const Vec3& p) const { return dot(p - info_->ref_point, s_); }
@@ -26,6 +30,7 @@ class FaultSurfacePoints {
   int fault_;
   const FaultInfo* info_;
   Vec3 s_, h_;
+  bool jumps_ = false;                       // younger faults end on this one
   double slope_ = 0, span_ = 0;              // horizontal distance per metre of depth; largest search
 };
 /// The fault another one ends on ("abuts ...", "splay of ..."), or -1.

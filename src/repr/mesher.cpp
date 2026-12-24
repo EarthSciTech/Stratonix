@@ -103,6 +103,8 @@ FaultSurfacePoints::FaultSurfacePoints(const Model& m, int fault) : m_(m), fault
   h_ = cross(s_, up);
   if (dot(h_, info_->normal) < 0) h_ = h_ * -1.0;
   if (std::fabs(info_->dip_dir.z) > 1e-9) slope_ = dot(info_->dip_dir, h_) / -info_->dip_dir.z;
+  for (std::size_t g = 0; g < m.info().faults.size(); ++g)
+    jumps_ = jumps_ || (m.info().faults[g].age > info_->age && abutted_fault(m, static_cast<int>(g)) == fault);
   const auto& d = m.info().domain;
   span_ = 4 * std::hypot(d.sx, d.sy) + 4 * (d.z_top - d.z_base);
 }
@@ -111,6 +113,17 @@ double FaultSurfacePoints::distance(const Vec3& p) const {
   m_.evaluate_fault_geometry(fault_, {&p, 1}, e);
   return e.distance[0];
 }
+double FaultSurfacePoints::level(const Vec3& p, const Vec3& in, double from) const {
+  auto seen = [&](const Vec3& q, const Vec3& n) { return 2 * distance(q + n) - distance(q + n * 2.0); };
+  const Vec3 n = in * from;
+  const double d = seen(p, n);
+  if (!jumps_) return d;
+  const auto q = at(along(p), -p.z);
+  if (!q) return d;
+  for (const Vec3& to : {n, h_ * (d > 0 ? 1e-6 : -1e-6)})
+    if ((distance(*q + to) > 0) == (d > 0)) return d - seen(*q, to);
+  return d;
+}
 double FaultSurfacePoints::extent(const Vec3& p) const {
   FaultEval e;
   m_.evaluate_fault_geometry(fault_, {&p, 1}, e);
@@ -118,9 +131,9 @@ double FaultSurfacePoints::extent(const Vec3& p) const {
 }
 bool FaultSurfacePoints::moves(const Vec3& p) const {
   FaultEval e;
-  const Vec3 q[2] = {p + h_ * 0.01, p - h_ * 0.01};
+  const Vec3 up{0, 0, 0.01}, q[4] = {p + h_ * 0.01, p - h_ * 0.01, p + up, p - up};  // flat parts are left upwards
   m_.evaluate_fault(fault_, q, e);
-  return std::max(e.displacement[0], e.displacement[1]) > 1e-6;
+  return *std::max_element(e.displacement.begin(), e.displacement.end()) > 1e-6;
 }
 std::optional<Vec3> FaultSurfacePoints::at(double u, double depth) const {
   const Vec3 r = info_->ref_point;
@@ -134,6 +147,7 @@ std::optional<Vec3> FaultSurfacePoints::at(double u, double depth) const {
     const double dz = q[k].second - q[k - 1].second;
     x = dz > 1e-9 ? q[k - 1].first + (depth - q[k - 1].second) * (q[k].first - q[k - 1].first) / dz : q[k].first;
   }
+  if (jumps_ && (f(x - 1e-9) > 0) != (f(x + 1e-9) > 0)) return o + h_ * x;  // a jump gives a root finder nothing to go by
   x = expand_and_solve(f, std::clamp(x, -span_, span_), 1.0, span_, 1e-11);
   if (!std::isfinite(x)) return {};
   return o + h_ * x;
@@ -192,7 +206,7 @@ class CutTetrahedraMesher final : public Mesher {
 }  // namespace
 
 MeshResult generate_mesh(const Model& m, const MesherOptions& o) {
-  auto make = [&](const std::string& name) { return registry::Registry::global().create<Mesher>(registry::Kind::Mesher, name)->generate(m, o); };
+  auto make = [&](const std::string& name, const MesherOptions& sizes) { return registry::Registry::global().create<Mesher>(registry::Kind::Mesher, name)->generate(m, sizes); };
   if (o.mesher != "auto" && !registry::Registry::global().find(registry::Kind::Mesher, o.mesher))
     throw Error(ErrorCode::InvalidArgument, "mesher '" + o.mesher + "': auto, layered, cut_tetrahedra or the name of a mesher plug-in");
   // rule 6: a mesh that does not keep the rules is never handed over
@@ -206,7 +220,7 @@ MeshResult generate_mesh(const Model& m, const MesherOptions& o) {
     if (!(q.min_jacobian > 0)) stop("a cell is folded");
     if (q.open_faces || q.shared_by_more) stop("neighbouring cells do not fit together");
     for (std::size_t f = 0; f < m.info().faults.size(); ++f) {
-      const auto w = overlap_polygons(r.mesh, static_cast<int>(f), fault_coordinates(m, static_cast<int>(f)));
+      const auto w = overlap_polygons(r.mesh, static_cast<int>(f), fault_coordinates(m, static_cast<int>(f)), &m);
       if (w.uncovered > 1e-6) stop("the two walls of fault " + m.info().faults[f].name + " do not cover each other: a share of " + fmt_shortest(w.uncovered) + " of a face is left");
     }
   };
@@ -217,7 +231,7 @@ MeshResult generate_mesh(const Model& m, const MesherOptions& o) {
         const auto& f = m.info().faults;
         throw Error(ErrorCode::Build, "layered mesh: faults " + f[static_cast<std::size_t>(x->a)].name + " and " + f[static_cast<std::size_t>(x->b)].name + " cross near " + place(x->at));
       }
-      auto r = make("layered");
+      auto r = make("layered", o);
       check(r);
       r.reason = o.mesher == "layered" ? why : "pillars can follow all faults";
       return r;
@@ -227,10 +241,31 @@ MeshResult generate_mesh(const Model& m, const MesherOptions& o) {
       why = e.what();
     }
   }
-  auto r = make(o.mesher == "auto" ? "cut_tetrahedra" : o.mesher);
-  check(r);
-  r.reason = why;
-  return r;
+  const std::string name = o.mesher == "auto" ? "cut_tetrahedra" : o.mesher;
+  if (name != "cut_tetrahedra") {
+    auto r = make(name, o);
+    check(r);
+    r.reason = why;
+    return r;
+  }
+  // Where many faults cross, an unlucky place of the cells can spoil a few of them: other sizes at the faults place them anew.
+  std::string first;
+  for (double part : {1.0, 0.93, 0.86, 0.8}) {
+    MesherOptions sizes = o;
+    sizes.size_fault *= part;
+    try {
+      auto r = make(name, sizes);
+      check(r);
+      r.reason = why;
+      if (part < 1) r.reason += "; cells of " + fmt_shortest(sizes.size_fault) + " m at the faults, because with " + fmt_shortest(o.size_fault) + " m: " + first;
+      return r;
+    } catch (const Error& e) {
+      if (e.code() != ErrorCode::Build) throw;
+      if (first.empty()) first = e.what();
+      if (part == 0.8) throw Error(ErrorCode::Build, first);
+    }
+  }
+  throw Error(ErrorCode::Build, first);
 }
 
 FaultCoordinates fault_coordinates(const Model& m, int fault) {
@@ -238,6 +273,67 @@ FaultCoordinates fault_coordinates(const Model& m, int fault) {
   // down the dip, horizontal distance and depth grow together, so their sum also serves flat faults
   return [r = f.info().ref_point, s = f.strike(), h = f.across()](const Vec3& p) { return Point2{dot(p - r, s), dot(p - r, h) - p.z}; };
 }
+
+namespace {
+/// Faults seen from the cells of a mesh.
+struct FaultViews {
+  std::vector<FaultSurfacePoints> of;
+  explicit FaultViews(const Model& m) {
+    for (std::size_t f = 0; f < m.info().faults.size(); ++f) of.emplace_back(m, static_cast<int>(f));
+  }
+  /// The distance of fault f at p, seen towards `middle`, a point inside a cell. A thin cell beside a curved fault can lead
+  /// from a corner on that fault to its middle by way of the other side, where older faults lie elsewhere: p is looked at
+  /// from the side of every other fault through p on which the middle lies.
+  double seen(std::size_t f, const Vec3& p, const Vec3& middle) const {
+    Vec3 to = normalized(middle - p);
+    std::vector<std::size_t> near;
+    for (std::size_t g = 0; g < of.size(); ++g)
+      if (g != f && std::fabs(of[g].distance(p + to * 1e-6)) < 1e-5) near.push_back(g);
+    for (int pass = 0; pass < 10; ++pass) {
+      bool good = true;
+      for (std::size_t g : near) {
+        const double side = of[g].distance(middle) > 0 ? 1.0 : -1.0;
+        if (of[g].distance(p + to * 1e-6) * side > 0) continue;
+        const double e = 0.002;
+        const Vec3 q = p + normalized(middle - p) * (10 * e);
+        const Vec3 up = normalized(Vec3{of[g].distance(q + Vec3{e, 0, 0}) - of[g].distance(q - Vec3{e, 0, 0}), of[g].distance(q + Vec3{0, e, 0}) - of[g].distance(q - Vec3{0, e, 0}),
+                                        of[g].distance(q + Vec3{0, 0, e}) - of[g].distance(q - Vec3{0, 0, e})}) * side;
+        to = normalized(to + up * std::max(0.02, 0.05 - dot(to, up)));
+        good = false;
+      }
+      if (good) break;
+    }
+    return of[f].level(p, to);
+  }
+  /// A point inside a cell on its side of the faults on which it has corners. That is its middle; but where that of a thin
+  /// cell lies beyond a curved fault, the corner furthest from the fault tells the side, and a point close to it is taken.
+  Vec3 inside(const VolumeMesh& v, std::size_t c, const std::function<double(std::size_t, std::size_t)>& distance) const {
+    const Vec3 centre = cell_centre(v, static_cast<int>(c));
+    std::vector<std::pair<std::size_t, bool>> sides;
+    std::size_t from = v.start[c];
+    bool beyond = false;
+    for (std::size_t f = 0; f < of.size(); ++f) {
+      double least = 1e300, most = 0;
+      std::size_t far = v.start[c];
+      for (std::size_t q = v.start[c]; q < v.start[c + 1]; ++q) {
+        const double d = distance(f, q);
+        least = std::min(least, std::fabs(d));
+        if (std::fabs(d) > std::fabs(most)) { most = d; far = q; }
+      }
+      if (least > 1e-6 || std::fabs(most) < 1e-6) continue;
+      sides.push_back({f, most > 0});
+      if ((of[f].distance(centre) > 0) != (most > 0)) { beyond = true; from = far; }
+    }
+    if (!beyond) return centre;
+    const Vec3 corner = v.nodes[static_cast<std::size_t>(v.cell_nodes[from])];
+    for (double w : {0.5, 0.25, 0.1, 0.03, 0.01, 0.003}) {
+      const Vec3 p = corner + (centre - corner) * w;
+      if (std::all_of(sides.begin(), sides.end(), [&](auto& g) { return (of[g.first].distance(p) > 0) == g.second; })) return p;
+    }
+    return centre;
+  }
+};
+}  // namespace
 
 CleanFaults clean_faults(const Model& m, const VolumeMesh& v) {
   CleanFaults r;
@@ -254,33 +350,63 @@ CleanFaults clean_faults(const Model& m, const VolumeMesh& v) {
     }
   }
   std::vector<std::vector<double>> dist(nf), ext(nf);  // of every corner of every cell
-  FaultEval e;
-  for (std::size_t f = 0; f < nf; ++f) {
-    m.evaluate_fault_geometry(static_cast<int>(f), in, e);
-    dist[f] = e.distance;
-    ext[f] = e.extent;
-    m.evaluate_fault_geometry(static_cast<int>(f), further, e);
-    for (std::size_t q = 0; q < in.size(); ++q) dist[f][q] = 2 * dist[f][q] - e.distance[q];  // carried back to the corner
+  parallel_for(nf, 1, [&](std::size_t f, std::size_t end) {
+    for (; f < end; ++f) {
+      FaultEval e;
+      m.evaluate_fault_geometry(static_cast<int>(f), in, e);
+      dist[f] = e.distance;
+      ext[f] = e.extent;
+      std::vector<std::size_t> near;  // carried back to the corner, which matters close to the fault only
+      std::vector<Vec3> p;
+      for (std::size_t q = 0; q < in.size(); ++q)
+        if (std::fabs(dist[f][q]) < 0.01) { near.push_back(q); p.push_back(further[q]); }
+      m.evaluate_fault_geometry(static_cast<int>(f), p, e);
+      for (std::size_t k = 0; k < near.size(); ++k) dist[f][near[k]] = 2 * dist[f][near[k]] - e.distance[k];
+    }
+  });
+  const FaultViews faults(m);
+  for (std::size_t c = 0; c < v.cells(); ++c) {
+    const Vec3 p = faults.inside(v, c, [&](std::size_t f, std::size_t q) { return dist[f][q]; });
+    if (p == mid[c]) continue;
+    mid[c] = p;
+    for (std::size_t q = v.start[c]; q < v.start[c + 1]; ++q) {
+      const Vec3 n = v.nodes[static_cast<std::size_t>(v.cell_nodes[q])], to = normalized(p - n);
+      in[q] = n + to * 1e-6;
+      further[q] = n + to * 2e-6;
+      for (std::size_t f = 0; f < nf; ++f) dist[f][q] = 2 * faults.of[f].distance(in[q]) - faults.of[f].distance(further[q]);
+    }
   }
   for (auto& w : v.walls)
     for (int n : corners(w))
       for (std::size_t q = v.start[static_cast<std::size_t>(w.cell)]; q < v.start[static_cast<std::size_t>(w.cell) + 1]; ++q)
-        if (v.cell_nodes[q] == n) r.max_distance = std::max(r.max_distance, std::fabs(dist[static_cast<std::size_t>(w.fault)][q]));
+        if (v.cell_nodes[q] == n) {
+          const auto f = static_cast<std::size_t>(w.fault);
+          double d = std::fabs(dist[f][q]);
+          const Vec3 p = v.nodes[static_cast<std::size_t>(n)], &middle = mid[static_cast<std::size_t>(w.cell)];
+          if (d > 1e-7) d = std::fabs(faults.of[f].level(p, normalized(middle - p)));
+          if (d > 1e-7) d = std::min(d, std::fabs(faults.seen(f, p, middle)));
+          r.max_distance = std::max(r.max_distance, d);
+        }
   // faults: a cell with corners on both sides, where the fault moves rock
   for (std::size_t c = 0; c < v.cells(); ++c) {
     bool cut = false;
     for (std::size_t f = 0; f < nf && !cut; ++f) {
-      Vec3 at;
-      int cuts = 0;
-      for (std::size_t a = v.start[c]; a < v.start[c + 1]; ++a)
-        for (std::size_t b = v.start[c]; b < v.start[c + 1]; ++b) {
-          const double da = dist[f][a], db = dist[f][b];
-          if (da < -1e-6 && db > 1e-6) { at += in[a] + (in[b] - in[a]) * (da / (da - db)); ++cuts; }
-        }
-      if (!cuts) continue;
-      const FaultSurfacePoints s(m, static_cast<int>(f));
-      at = at / static_cast<double>(cuts);
-      cut = s.extent(at) < 1 && s.moves(at);
+      const std::size_t first = v.start[c], n = v.start[c + 1] - first;
+      double d[8];
+      auto crossed = [&] {
+        Vec3 at;
+        int cuts = 0;
+        for (std::size_t a = 0; a < n; ++a)
+          for (std::size_t b = 0; b < n; ++b)
+            if (d[a] < -1e-6 && d[b] > 1e-6) { at += in[first + a] + (in[first + b] - in[first + a]) * (d[a] / (d[a] - d[b])); ++cuts; }
+        if (!cuts) return false;
+        at = at / static_cast<double>(cuts);
+        return faults.of[f].extent(at) < 1 && faults.of[f].moves(at);
+      };
+      for (std::size_t a = 0; a < n; ++a) d[a] = dist[f][first + a];
+      if (!crossed()) continue;
+      for (std::size_t a = 0; a < n; ++a) d[a] = faults.seen(f, v.nodes[static_cast<std::size_t>(v.cell_nodes[first + a])], mid[c]);
+      cut = crossed();
     }
     if (cut && !r.crossing_fault) r.where = mid[c];
     r.crossing_fault += cut;
@@ -352,10 +478,12 @@ FaultCoordinates fitted_plane_coordinates(const VolumeMesh& m, int fault) {
   return [mean, strike, down](const Vec3& p) { return Point2{dot(p - mean, strike), dot(p - mean, down)}; };
 }
 
-OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordinates& uv) {
+OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordinates& uv, const Model* model) {
   struct Face {
     int index;
     std::vector<Point2> p;  // counter-clockwise in fault coordinates
+    std::vector<std::vector<Point2>> part;  // the face, or the triangles into which corners of the other wall divide it
+    std::vector<double> sign;  // of the parts: -1 where a thin face folds over itself that way
     double flat, factor;    // area in fault coordinates; true area / that
     Vec3 normal;            // from the footwall to the hanging wall
     double lo[2], hi[2], covered = 0;
@@ -396,6 +524,152 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
   }
   OverlapResult r;
   if (wall[0].empty() && wall[1].empty()) return r;
+  // Where a curved fault ends on a side of the block or on another fault, each wall follows the curve with corners of its
+  // own. There the outer edge of a face runs through all corners on that curve, or gaps would stay between the straight
+  // edges of the two walls. This needs the model.
+  struct Edge { int a, b; std::size_t face; int next; };  // next: the fault whose wall begins there, or -1
+  std::vector<Edge> outer[2];
+  std::vector<std::pair<double, std::size_t>> ends[2];  // x of an end of an outer edge; 2 * edge + end
+  const auto node = [&](int n) { return m.nodes[static_cast<std::size_t>(n)]; };
+  std::array<Vec3, 2> block_ends{Vec3{1e300, 1e300, 1e300}, Vec3{-1e300, -1e300, -1e300}};  // of the block
+  for (auto& p : m.nodes) {
+    block_ends[0] = {std::min(block_ends[0].x, p.x), std::min(block_ends[0].y, p.y), std::min(block_ends[0].z, p.z)};
+    block_ends[1] = {std::max(block_ends[1].x, p.x), std::max(block_ends[1].y, p.y), std::max(block_ends[1].z, p.z)};
+  }
+  std::optional<FaultViews> faults;
+  std::map<std::pair<int, int>, int> next;
+  if (model) {
+    faults.emplace(*model);
+    std::set<int> own;
+    for (auto& w : wall)
+      for (auto& f : w)
+        for (int c : corners(m.walls[static_cast<std::size_t>(f.index)])) own.insert(c);
+    for (auto& w : m.walls) {
+      if (w.fault == fault) continue;
+      const auto c = corners(w);
+      for (std::size_t i = 0; i < c.size(); ++i)
+        if (own.count(c[i]) && own.count(c[(i + 1) % c.size()])) next.emplace(std::minmax(c[i], c[(i + 1) % c.size()]), w.fault);
+    }
+  }
+  for (int side = 0; side < 2 && model; ++side) {
+    std::map<std::pair<int, int>, std::pair<int, std::size_t>> count;
+    for (std::size_t k = 0; k < wall[side].size(); ++k) {
+      const auto c = corners(m.walls[static_cast<std::size_t>(wall[side][k].index)]);
+      for (std::size_t i = 0; i < c.size(); ++i) {
+        const auto it = count.emplace(std::minmax(c[i], c[(i + 1) % c.size()]), std::pair{0, k}).first;
+        ++it->second.first;
+      }
+    }
+    for (auto& [e, n] : count)
+      if (n.first == 1) {
+        ends[side].push_back({node(e.first).x, 2 * outer[side].size()});
+        ends[side].push_back({node(e.second).x, 2 * outer[side].size() + 1});
+        const auto it = next.find(e);
+        outer[side].push_back({e.first, e.second, n.second, it == next.end() ? -1 : it->second});
+      }
+    std::sort(ends[side].begin(), ends[side].end());
+  }
+  for (int side = 0; side < 2; ++side) {
+    std::map<std::size_t, std::map<std::pair<int, int>, std::vector<std::pair<double, Point2>>>> between;  // face -> edge -> places along it
+    for (auto& e : outer[side]) {
+      const Vec3 A = node(e.a), B = node(e.b), d = B - A;
+      const double l = norm(d), slack = 0.05 * l;
+      std::vector<std::pair<double, Point2>> list;
+      std::vector<std::size_t> on;  // the faults that the edge lies on
+      Vec3 inner;
+      bool known = false;
+      for (int from = 0; from < 2; ++from) {  // an older fault that ends on this one leaves a seam in one wall
+        auto it = std::lower_bound(ends[from].begin(), ends[from].end(), std::pair{std::min(A.x, B.x) - slack, std::size_t{0}});
+        for (; it != ends[from].end() && it->first <= std::max(A.x, B.x) + slack; ++it) {
+          const auto& o = outer[from][it->second / 2];
+          if (o.next != e.next) continue;
+          const Vec3 P = node(it->second % 2 ? o.b : o.a);
+          const double w = dot(P - A, d) / (l * l), off = norm(A + d * w - P);
+          if (!(w > 1e-9 && w < 1 - 1e-9) || off < 1e-7 * l || off > 0.1 * l) continue;
+          if (!known) {
+            const auto c = static_cast<std::size_t>(m.walls[static_cast<std::size_t>(wall[side][e.face].index)].cell);
+            auto distance = [&](std::size_t f, const Vec3& p) { return faults->of[f].level(p, normalized(cell_centre(m, static_cast<int>(c)) - p)); };
+            inner = faults->inside(m, c, [&](std::size_t f, std::size_t q) { return distance(f, node(m.cell_nodes[q])); });
+            on.push_back(static_cast<std::size_t>(fault));
+            if (e.next >= 0) on.push_back(static_cast<std::size_t>(e.next));
+            known = true;
+          }
+          // on a side of the block, which is upright; an edge on the fault alone is one of its tip line, where both walls meet
+          auto beside = [&](double Vec3::*x) {
+            return std::any_of(block_ends.begin(), block_ends.end(), [&](const Vec3& c) { return std::fabs(A.*x - c.*x) < 1e-9 && std::fabs(B.*x - c.*x) < 1e-9 && std::fabs(P.*x - c.*x) < 1e-9; });
+          };
+          if (on.size() < 2 && !beside(&Vec3::x) && !beside(&Vec3::y)) continue;
+          if (!std::all_of(on.begin(), on.end(), [&](std::size_t f) { return std::fabs(faults->seen(f, P, inner)) < 1e-6; })) continue;
+          list.push_back({w, uv(P)});
+        }
+      }
+      if (list.empty()) continue;
+      std::sort(list.begin(), list.end());
+      list.erase(std::unique(list.begin(), list.end(), [](auto& p, auto& q) { return q.first - p.first < 1e-9; }), list.end());
+      between[e.face][{e.a, e.b}] = std::move(list);
+    }
+    for (auto& [k, edges] : between) {
+      auto& f = wall[side][k];
+      const auto c = corners(m.walls[static_cast<std::size_t>(f.index)]);
+      std::vector<Point2> round;
+      for (std::size_t i = 0; i < c.size(); ++i) {
+        round.push_back(uv(node(c[i])));
+        const int p = c[i], q = c[(i + 1) % c.size()];
+        const auto it = edges.find(std::minmax(p, q));
+        if (it == edges.end()) continue;
+        auto list = it->second;
+        if (p > q) std::reverse(list.begin(), list.end());
+        for (auto& g : list) round.push_back(g.second);
+      }
+      if (area(round) < 0) std::reverse(round.begin(), round.end());
+      // into triangles, ear by ear, the fattest first
+      std::vector<std::vector<Point2>> part;
+      double sum = 0;
+      auto cross2 = [](const Point2& a, const Point2& b, const Point2& c) { return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); };
+      while (round.size() >= 3) {
+        const std::size_t n = round.size();
+        std::size_t best = n;
+        double most = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+          const Point2 &a = round[(i + n - 1) % n], &b = round[i], &c = round[(i + 1) % n];
+          const double s = cross2(a, b, c);
+          if (!(s > 0)) continue;
+          bool ear = true;
+          for (std::size_t k = 0; k < n && ear; ++k)
+            if (k != i && k != (i + 1) % n && k != (i + n - 1) % n) ear = !(cross2(a, b, round[k]) >= 0 && cross2(b, c, round[k]) >= 0 && cross2(c, a, round[k]) >= 0);
+          const double l = std::max({std::hypot(b[0] - a[0], b[1] - a[1]), std::hypot(c[0] - b[0], c[1] - b[1]), std::hypot(a[0] - c[0], a[1] - c[1])});
+          if (ear && s / (l * l) > most) { most = s / (l * l); best = i; }
+        }
+        if (best == n) break;
+        part.push_back({round[(best + n - 1) % n], round[best], round[(best + 1) % n]});
+        sum += area(part.back());
+        round.erase(round.begin() + static_cast<std::ptrdiff_t>(best));
+      }
+      std::vector<double> sign(part.size(), 1.0);
+      for (std::size_t i = 1; i + 1 < round.size(); ++i) {  // what is left is folded
+        std::vector<Point2> p{round[0], round[i], round[i + 1]};
+        const double a = area(p);
+        if (a == 0) continue;
+        if (a < 0) std::reverse(p.begin(), p.end());
+        part.push_back(std::move(p));
+        sign.push_back(a > 0 ? 1.0 : -1.0);
+        sum += a;
+      }
+      if (!(sum > 0)) continue;
+      f.sign = std::move(sign);
+      f.part = std::move(part);
+      f.factor *= f.flat / sum;
+      f.flat = sum;
+      for (auto& piece : f.part)
+        for (auto& q : piece)
+        for (int j = 0; j < 2; ++j) {
+          f.lo[j] = std::min(f.lo[j], q[static_cast<std::size_t>(j)]);
+          f.hi[j] = std::max(f.hi[j], q[static_cast<std::size_t>(j)]);
+        }
+    }
+    for (auto& f : wall[side])
+      if (f.part.empty()) { f.part.push_back(f.p); f.sign.push_back(1.0); }
+  }
   // A fault shifted by a younger one is in several pieces, which can overlap in these coordinates. Pieces are
   // groups of faces that share edges; each belongs with the pieces of the other wall that lie closest to it.
   std::vector<int> piece[2];
@@ -426,7 +700,7 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
   std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return W1[a].lo[0] != W1[b].lo[0] ? W1[a].lo[0] < W1[b].lo[0] : a < b; });
   double widest = 0;
   for (auto& f : W1) widest = std::max(widest, f.hi[0] - f.lo[0]);
-  struct Pair { std::size_t a, b; std::vector<Point2> p; double s; };
+  struct Pair { std::size_t a, b; std::vector<Point2> p; double s, sign; };
   std::vector<Pair> found;
   for (std::size_t ia = 0; ia < wall[0].size(); ++ia) {
     const auto& a = wall[0][ia];
@@ -438,16 +712,20 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
     }
     std::sort(hit.begin(), hit.end());
     for (std::size_t k : hit) {
-      auto p = clip(a.p, W1[k].p);
-      if (p.size() < 3) continue;
-      const double s = area(p);
-      if (!(s > 1e-12 * std::min(a.flat, W1[k].flat))) continue;
-      found.push_back({ia, k, std::move(p), s});
+      const auto& b = W1[k];
+      for (std::size_t i = 0; i < a.part.size(); ++i)
+        for (std::size_t j = 0; j < b.part.size(); ++j) {
+          auto p = clip(a.part[i], b.part[j]);
+          if (p.size() < 3) continue;
+          const double s = area(p);
+          if (!(s > 1e-12 * std::min(a.flat, b.flat))) continue;
+          found.push_back({ia, k, std::move(p), s, a.sign[i] * b.sign[j]});
+        }
     }
   }
   std::vector<char> joined(static_cast<std::size_t>(pieces[0] * pieces[1]), 1);
   auto at = [&](int i, int j) { return static_cast<std::size_t>(i * pieces[1] + j); };
-  if (pieces[0] > 1 || pieces[1] > 1) {
+  if (!model && (pieces[0] > 1 || pieces[1] > 1)) {  // the model tells it below
     // mean distance between the two pieces where they overlap, across the fault
     std::vector<double> gap(joined.size(), 0), size(joined.size(), 0);
     for (auto& o : found) {
@@ -474,11 +752,64 @@ OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordi
         if (close(distance(i, j), best)) joined[at(i, j)] = 1;
     }
   }
+  for (auto& q : found)
+    if (!joined[at(piece[0][q.a], piece[1][q.b])]) q.s = 0;
+  // Parts that a younger fault put one over the other can still hang together somewhere else. Where a face meets two faces
+  // in the same place, its partner is the one on the same side of the younger faults, or without a model the nearer one.
+  std::map<int, Vec3> middles;
+  auto inside = [&](const Face& f) {
+    const int cell = m.walls[static_cast<std::size_t>(f.index)].cell;
+    const auto it = middles.find(cell);
+    if (it != middles.end()) return it->second;
+    const Vec3 c = cell_centre(m, cell);
+    return middles[cell] = faults->inside(m, static_cast<std::size_t>(cell), [&](std::size_t k, std::size_t q) { const Vec3 p = node(m.cell_nodes[q]); return faults->of[k].level(p, normalized(c - p)); });
+  };
+  auto apart = [&](const Pair& p, const Vec3& at) {
+    if (!model) return false;
+    const Vec3 a = inside(wall[0][p.a]), b = inside(W1[p.b]);
+    for (std::size_t g = 0; g < faults->of.size(); ++g)
+      if (abutted_fault(*model, static_cast<int>(g)) != fault &&  // one that ends here moves the rock of one wall only
+          model->info().faults[g].age > model->info().faults[static_cast<std::size_t>(fault)].age && (faults->of[g].distance(a) > 0) != (faults->of[g].distance(b) > 0) && faults->of[g].extent(at) < 1.5) return true;
+    return false;
+  };
+  auto lift = [&](const Face& f, const Point2& c) {  // the point of a face above a place in fault coordinates
+    const auto n = corners(m.walls[static_cast<std::size_t>(f.index)]);
+    const Vec3 p[3] = {m.nodes[static_cast<std::size_t>(n[0])], m.nodes[static_cast<std::size_t>(n[1])], m.nodes[static_cast<std::size_t>(n[2])]};
+    const Point2 o = uv(p[0]), i = uv(p[1]), j = uv(p[2]);
+    const double a = i[0] - o[0], b = j[0] - o[0], d = i[1] - o[1], e = j[1] - o[1], det = a * e - b * d, x = c[0] - o[0], y = c[1] - o[1];
+    return p[0] + (p[1] - p[0]) * ((x * e - b * y) / det) + (p[2] - p[0]) * ((a * y - x * d) / det);
+  };
+  for (int side = 0; side < 2; ++side) {
+    std::vector<std::vector<std::size_t>> of(wall[side].size());
+    for (std::size_t k = 0; k < found.size(); ++k)
+      if (found[k].s > 0) of[side ? found[k].b : found[k].a].push_back(k);
+    for (std::size_t f = 0; f < of.size(); ++f) {
+      double sum = 0;
+      for (std::size_t k : of[f]) sum += found[k].s * found[k].sign;
+      if (sum <= wall[side][f].flat * (1 + 1e-9)) continue;
+      for (std::size_t i = 0; i < of[f].size(); ++i)
+        for (std::size_t j = i + 1; j < of[f].size(); ++j) {
+          Pair &p = found[of[f][i]], &q = found[of[f][j]];
+          if (!(p.s > 0 && q.s > 0)) continue;
+          const auto both = clip(p.p, q.p);
+          if (both.size() < 3 || !(area(both) > 1e-9 * wall[side][f].flat)) continue;
+          Point2 c{0, 0};
+          for (auto& v : both) { c[0] += v[0] / static_cast<double>(both.size()); c[1] += v[1] / static_cast<double>(both.size()); }
+          const Vec3 own = lift(wall[side][f], c);
+          const bool ap = apart(p, own), aq = apart(q, own);
+          if (ap != aq) (ap ? p : q).s = 0;
+          if (model) continue;  // the shares that are covered tell the rest
+          const double dp = norm(lift(side ? wall[0][p.a] : W1[p.b], c) - own), dq = norm(lift(side ? wall[0][q.a] : W1[q.b], c) - own);
+          (dp <= dq ? q : p).s = 0;
+        }
+    }
+  }
   for (auto& q : found) {
-    if (!joined[at(piece[0][q.a], piece[1][q.b])]) continue;
+    if (!(q.s > 0)) continue;
     auto &a = wall[0][q.a], &b = W1[q.b];
-    a.covered += q.s;
-    b.covered += q.s;
+    a.covered += q.s * q.sign;
+    b.covered += q.s * q.sign;
+    if (q.sign < 0) continue;
     Overlap o;
     o.fault = fault;
     o.face0 = a.index;

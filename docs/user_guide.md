@@ -1105,7 +1105,9 @@ pressure change to fault slip is left. `stratonix build` only checks the block. 
 
 - **Mesh** (`simulate.mesh`). `source: generate` makes it from the model: give the cell size at faults,
   at wells and far away, the thickest layer (`layers.default`, and thinner ones by unit), and the rock
-  added below and around the model (`burden`). `source: file` reads a `.msh` or `.vtu` file; name the
+  added below and around the model (`burden`). Cells at the faults should be several times smaller than
+  the faults are long: `polygonal_faults`, with faults 600 m long, needs about 75 m. If a few cells come
+  out wrong, sizes up to 20 % smaller are tried, and the report says so. `source: file` reads a `.msh` or `.vtu` file; name the
   tag of every unit and of both walls of every fault, or of one shared surface.
 - **Rock.** Constants per unit (`simulate.units`), or names of grid properties (`simulate.properties`,
   for example `permeability: PERMX`), which are read in the grid column at each cell, in the same unit:

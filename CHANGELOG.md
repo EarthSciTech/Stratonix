@@ -34,6 +34,10 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   block; poor cells are improved afterwards. `mesher: auto` takes layered prisms where they fit and
   cut tetrahedra otherwise, and says why. Both are plug-ins of the new kind `Mesher`. Overlap polygons
   also serve faults that a younger fault has divided into shifted pieces.
+- Cut tetrahedra also mesh faults that share a floor and a roof and bend sharply (`thrust_duplex`),
+  splays that end on one line of their main fault (`negative_flower`), and networks of many faults
+  that cross and shift each other (`polygonal_faults`). Where the cells happen to lie badly, the mesher
+  tries slightly smaller cells at the faults, up to 20 %, and says so.
 - Injection pressure (part GM-5): the command `stratonix simulate` calculates pressure from wells with
   rate and pressure limits and a schedule, across faults with fault-rock permeability and thickness,
   with open and with closed sides, and gives the margin to fault slip along a simple stress path and

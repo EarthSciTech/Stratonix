@@ -247,8 +247,30 @@ lies elsewhere beyond a younger one. The edge of an open fault is shared by both
 it is. Set the environment variable `STRATONIX_MESH_TRACE` to see the cells and the smallest angle after each
 step.
 
+Three cases need more than planes that cross:
+
+- **Sharp bends** (faults with a profile, `thrust_duplex`). A straight edge cannot follow a fault across a
+  bend, and corners made on it would lie off the fault. `find_guides` finds the bends in a section
+  across the fault; each gives an upright plane (`Guide`). Close to the bend that plane cuts the cells
+  before the fault does, and `crease` gives every remaining edge of the fault a corner in the bend.
+  Swaps and moves may not make an edge that passes over a bend again (`across_bends`). `settle` puts
+  corners that stayed on a straight edge back onto their fault, step by step.
+- **Faults that share a surface**, such as the floor of a duplex. A corner carries both faults; the wall
+  is given to the younger one. Where a fault comes out of an older cut in its bend, that cut gets its
+  corners first (`crease` with `there`).
+- **Many faults that cross** (`polygonal_faults`). Where two faults meet, the older one jumps across the
+  younger one, so `project` first works from 1 m inside the rock and comes closer as it converges. A
+  thin cell beside a curved fault can have its middle beyond that fault: `middle`, `upper` and
+  `FaultViews` read the side from the corners instead.
+
+Where a curved fault ends on another one, its two walls follow the curve with corners of their own, and
+straight edges between them would leave gaps. `overlap_polygons` therefore lets the outer edge of a
+face run through the corners of both walls on that curve. It needs the model for that; pass it when you
+have it. The limit for what stays uncovered (1e-6 of a face) is the same as for flat faults.
+
 Mesh generators are plug-ins of kind `Mesher` (`repr/mesher.hpp`). `generate_mesh` checks the result of
-every one of them.
+every one of them. When cut tetrahedra are refused, it tries again with cells at the faults of 93, 86 and
+80 % of the size asked for, which places the cells anew; `MeshResult::reason` then says so.
 
 Pressure (part GM-5):
 

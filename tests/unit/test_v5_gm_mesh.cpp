@@ -3,6 +3,7 @@
 // meshes are made from Stratonix's own example models through the Model interface; the two .msh
 // files were written by the note's reference script (Appendix B) with an independent writer.
 #include <cstdio>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -59,7 +60,7 @@ std::vector<Overlap> join(const Model* model, const VolumeMesh& m, double& uncov
   uncovered = 0;
   for (std::size_t f = 0; f < m.fault_names.size(); ++f) {
     const int k = static_cast<int>(f);
-    auto r = repr::overlap_polygons(m, k, model ? repr::fault_coordinates(*model, k) : repr::fitted_plane_coordinates(m, k));
+    auto r = repr::overlap_polygons(m, k, model ? repr::fault_coordinates(*model, k) : repr::fitted_plane_coordinates(m, k), model);
     all.insert(all.end(), r.overlaps.begin(), r.overlaps.end());
     uncovered = std::max(uncovered, r.uncovered);
   }
@@ -399,6 +400,18 @@ TEST_CASE("M14a auto takes cut tetrahedra where pillars cannot follow the faults
   CHECK(r.mesher == "cut_tetrahedra");
   CHECK(r.reason.find("pillars") != std::string::npos);
 }
+/// A mesher that spoils a good mesh.
+class MovesAWall final : public repr::Mesher {
+ public:
+  repr::MeshResult generate(const Model& m, const repr::MesherOptions& o) const override {
+    auto r = registry::Registry::global().create<repr::Mesher>(registry::Kind::Mesher, "layered")->generate(m, o);
+    r.mesher = "moves_a_wall";
+    r.mesh.nodes[static_cast<std::size_t>(r.mesh.walls[r.mesh.walls.size() / 2].node[0])].x += 1;
+    return r;
+  }
+};
+STRATONIX_REGISTER(mesher_moves_a_wall, ::stratonix::registry::Kind::Mesher, "moves_a_wall", "1.0.0", "Test: moves one corner of a wall by 1 m",
+                   [] { return std::make_unique<MovesAWall>(); })
 TEST_CASE("M14b cut tetrahedra: rock around the model, wells, threads, and what is refused") {
   auto model = crossing_faults();
   auto o = options("cut_tetrahedra", 300, 1200, 300);
@@ -420,14 +433,42 @@ TEST_CASE("M14b cut tetrahedra: rock around the model, wells, threads, and what 
   std::sort(z.begin(), z.end());
   std::printf("  %zu corners on the well\n", z.size());
   CHECK(z.size() >= 8);
-  // faults that share one flat detachment cannot be told apart there
+  // a mesh that does not keep the rules is never handed over, whoever made it
   std::string why;
-  try { repr::generate_mesh(*example("thrust_duplex"), options("cut_tetrahedra", 400, 800, 200)); } catch (const Error& e) { why = e.code() == ErrorCode::Build ? e.what() : ""; }
-  std::printf("  thrust_duplex: %s\n", why.c_str());
-  CHECK(!why.empty());
+  try { repr::generate_mesh(*example("one_fault"), options("moves_a_wall")); } catch (const Error& e) { why = e.code() == ErrorCode::Build ? e.what() : ""; }
+  std::printf("  a wall moved by 1 m: %s\n", why.c_str());
+  CHECK(why.rfind("moves_a_wall: ", 0) == 0);
   bool unknown = false;
   try { repr::generate_mesh(*model, options("nothing")); } catch (const Error& e) { unknown = e.code() == ErrorCode::InvalidArgument; }
   CHECK(unknown);
+}
+
+// Three networks that generator B refused at first (decision D-081).
+TEST_CASE("M15 thrust duplex: faults that share a floor and a roof, with sharp bends") {
+  auto model = example("thrust_duplex");
+  for (auto o : {options("auto", 250, 1000, 100), options("auto", 400, 1600, 200)}) {
+    const auto m = mesh_checks(*model, o, true, nullptr, false);
+    CHECK(volume_mesh_quality(m).min_angle >= 3);
+    std::set<int> faults;
+    for (auto& w : m.walls) faults.insert(w.fault);
+    CHECK(faults.size() == model->info().faults.size());
+  }
+}
+TEST_CASE("M15a negative flower: four splays that end on one line of the main fault") {
+  auto model = example("negative_flower");
+  const auto m = mesh_checks(*model, options("auto", 250, 1000, 100), true, nullptr, false);
+  CHECK(volume_mesh_quality(m).min_angle >= 1);
+  std::set<int> faults;
+  for (auto& w : m.walls) faults.insert(w.fault);
+  CHECK(faults.size() == model->info().faults.size());
+}
+TEST_CASE("M15b polygonal faults: forty faults that cross and shift each other") {
+  auto model = example("polygonal_faults");
+  const auto m = mesh_checks(*model, options("auto", 75, 300, 75), true, nullptr, false);
+  CHECK(volume_mesh_quality(m).min_angle >= 1);
+  std::set<int> faults;
+  for (auto& w : m.walls) faults.insert(w.fault);
+  CHECK(faults.size() == model->info().faults.size());
 }
 
 // ------------------------------------------------------------------ meshes from files (GM-2)

@@ -49,7 +49,9 @@ struct OverlapResult {
   std::vector<Overlap> overlaps;
   double uncovered = 0;                      ///< largest share of a wall face, by area, without a partner or counted twice
 };
-OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordinates& uv);
+/// `model`: needed where a curved fault ends on another fault or on a side along a curve; there the two walls have
+/// different corners, and the polygons run through all of them.
+OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordinates& uv, const Model* model = nullptr);
 
 /// Open faults given as shared surfaces: one copy of a node per group of cells that can be reached
 /// around it without crossing a fault. `faces` holds triangles or quads (node[3] = -1) with their

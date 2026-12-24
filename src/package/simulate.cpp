@@ -180,7 +180,7 @@ void Run::mesh() {
   double uncovered = 0;
   for (size_t f = 0; f < m_.fault_names.size(); ++f) {
     const auto uv = on_model && model_fault_[f] >= 0 ? repr::fault_coordinates(*model_, model_fault_[f]) : repr::fitted_plane_coordinates(m_, static_cast<int>(f));
-    auto o = repr::overlap_polygons(m_, static_cast<int>(f), uv);
+    auto o = repr::overlap_polygons(m_, static_cast<int>(f), uv, own ? model_.get() : nullptr);
     uncovered = std::max(uncovered, o.uncovered);
     overlaps_.insert(overlaps_.end(), o.overlaps.begin(), o.overlaps.end());
   }

@@ -1712,6 +1712,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Coordinates on a fault surface: along strike, and down the dip (depth plus horizontal distance, which also serves faults that flatten).
 - `FaultCoordinates fitted_plane_coordinates(const VolumeMesh& m, int fault);`  
   The same from a plane fitted to the walls of one fault, for a mesh without a model (planar faults only).
+- `OverlapResult overlap_polygons(const VolumeMesh& m, int fault, const FaultCoordinates& uv, const Model* model = nullptr);`  
+  `model`: needed where a curved fault ends on another fault or on a side along a curve; there the two walls have different corners, and the polygons run through all of them.
 - `std::vector<int> open_walls(VolumeMesh& m, const std::vector<WallFace>& faces);`  
   Open faults given as shared surfaces: one copy of a node per group of cells that can be reached around it without crossing a fault. `faces` holds triangles or quads (node[3] = -1) with their fault; `wall` and `cell` are filled here. Returns, per node, the node it was copied from.
 - `struct CleanFaults`  
