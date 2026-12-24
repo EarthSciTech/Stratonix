@@ -232,7 +232,7 @@ def write(folder):
 """)
     # hm: the cells of flow, with rock above and below; flow and rock are solved together
     levels = HM_BELOW + layers + HM_ABOVE
-    blocks = ["below"] * len(HM_BELOW) + ["reservoir"] * (len(layers) - 1) + ["above"] * len(HM_ABOVE)
+    blocks = ["below"] * len(HM_BELOW) + ["middle"] * (len(layers) - 1) + ["above"] * len(HM_ABOVE)
     n = len(faces) - 1
     for name in ("hm_oil.txt", "hm_gas.txt", "hm_water.txt"):
         shutil.copy(HERE / name, folder / name)
@@ -256,7 +256,7 @@ def write(folder):
   <Geometry>
 {boxes}  </Geometry>
 {space}  <ElementRegions>
-    <CellElementRegion name="reservoir" cellBlocks="{{ reservoir }}" materialList="{{ fluid, rock, relperm, cappres }}"/>
+    <CellElementRegion name="reservoir" cellBlocks="{{ middle }}" materialList="{{ fluid, rock, relperm, cappres }}"/>
     <CellElementRegion name="burden" cellBlocks="{{ above, below }}" materialList="{{ around }}"/>
   </ElementRegions>
   <Constitutive>
