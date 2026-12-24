@@ -1140,6 +1140,21 @@ movement of the rock and the change of its stress. `stratonix build` only checks
   one-way coupling. Use it where rock hardly drains, where the reservoir is small against the rock around it, or to
   see how much it matters. Pressure can then truly fall a little in caprock while injection goes on. Storage comes
   from porosity, fluid compressibility, `biot`, `young` and `poisson`; `pore_compressibility` is not used.
+- **Plastic rock** (`ucs` and `friction_angle` of a unit). The unit then yields where its stress reaches the
+  Mohr-Coulomb strength; the other units stay elastic. Optional: `dilation_angle` (0 if not given: it yields
+  without swelling) and `tensile` (the largest effective tension; at most, and if not given,
+  `ucs` / (N - 1), with N = (1 + sin(friction_angle)) / (1 - sin(friction_angle))). The report gives the share of the unit at its strength and the
+  largest plastic shear strain. Strength does not fall with strain. If the stress before injection is
+  already beyond the strength, C53 fails and says so. Do not read much into the strain in the cells at a
+  well: the bore hole itself is not in the mesh.
+- **Temperature** (`simulate.temperature`). The injected fluid cools or warms the rock, and the rock shrinks or
+  swells. Give the temperature before injection as `{surface, gradient}`, or `{from: heat}` for the present
+  temperature of the `heat` block; `fluid.heat_capacity` (per volume, `MJ/m3/K`); `conductivity`, `heat_capacity`
+  and, with mechanics, `thermal_expansion` for every unit, all for the rock with its fluid; and the
+  `temperature` of the fluid of every injection well where it enters the rock. That is not the temperature at
+  the wellhead: the fluid warms on its way down. Cooling lowers the horizontal stress, by roughly 0.13 MPa per
+  kelvin for rock of 10 GPa, so it matters near the well. The cold zone is small: cells at the well must be
+  smaller than it is wide, or the cooling is spread too thin. Viscosity and density do not change with temperature.
 - **Weak cells** (`model: weak_cells`). The cells beside the fault become softer by as much as the two
   stiffnesses give. Meant for comparison and coarse models. They show no slip.
 - **Stress before injection** (`initial_stress`). `method: balance` starts from the `stress` block (also
@@ -1162,7 +1177,8 @@ With mechanics there are also `initial_stress.csv` (along the wells: given and b
 (normal and shear stress and margin on both walls at the points of `fault_points.csv`) and
 `cells_before.vtu`; the cells carry displacement, total stress and change of strain (compression
 positive). The report repeats the last output time with the sides at twice the distance: the margins should
-hardly change. If they do, increase `burden.sides`.
+hardly change. If they do, increase `burden.sides`. Plastic units add `plastic_shear_strain_1e-6` and `at_its_strength`
+to the cells, and temperature adds `temperature_change_K` to their nodes.
 
 **Margins.** The margin is what is left of the smallest pressure change to slip or opening. It is given
 twice: with total horizontal stress following the pressure as in a wide, flat reservoir without

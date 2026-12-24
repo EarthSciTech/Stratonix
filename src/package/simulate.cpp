@@ -16,6 +16,8 @@
 #include "stratonix/engines/flow.hpp"
 #include "stratonix/engines/stability.hpp"
 #include "stratonix/engines/stressstate.hpp"
+#include "stratonix/engines/structure.hpp"
+#include "stratonix/engines/thermal.hpp"
 #include "stratonix/engines/walls.hpp"
 #include "stratonix/engines/wells.hpp"
 #include "stratonix/figures/figures.hpp"
@@ -66,6 +68,8 @@ class Run {
   std::vector<int> model_fault_;     // of every fault of the mesh
   std::vector<double> face_k_;       // conductive permeability of the rock beside every wall face
   std::vector<int> sides_;           // nodes on the outer sides
+  flow::Heat heat_;                  // with simulate.temperature
+  std::vector<double> expansion_;    // per cell
   std::vector<flow::Well> wells_;
   std::vector<double> well_p0_;      // initial pressure at the middle of the completion
   std::set<int> well_units_;         // units the completions are in
@@ -78,11 +82,12 @@ class Run {
   static constexpr double kBonded = 1e12;  // Pa/m, for bonded faults without stiffnesses of their own
   std::vector<char> salt_;                 // per cell
   geomech::Input mech_;                    // rock, supports and faults; the loads change
+  geomech::Plasticity plastic_;            // empty strength: all rock is elastic
   geomech::Start start_;
   std::set<int> restrained_;               // nodes whose false couplings the coupled runs leave out
   std::vector<double> guess_;              // start of the next solution of the rock
   geomech::State state_;                   // keeps the equations between the output times
-  struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; std::vector<geomech::FaultNodeResult> faults; std::vector<double> higher; };  // stress and strain: the change, compression positive; higher: of the walls' pressures over the one used, per fault node
+  struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; std::vector<geomech::FaultNodeResult> faults; std::vector<double> higher, plastic_strain; std::vector<char> yields; };  // stress and strain: the change, compression positive; higher: of the walls' pressures over the one used, per fault node
   std::map<std::string, std::vector<Moved>> moved_;  // by the kind of side
   std::map<std::string, std::vector<geomech::Result>> coupled_;  // with two-way coupling: the rock at the output times
   struct Drained { fem::Stress6 stress{}; double pressure = 0; };
@@ -104,6 +109,9 @@ class Run {
   void properties();
   void wells();
   void sides();
+  void temperature();
+  std::vector<double> cell_warmer(const std::vector<double>& at_nodes) const;
+  void warmed();
   flow::FaultRock fault_rock(int fault, const Vec3& p, double host) const;
   void solve();
   void faults();
@@ -122,6 +130,7 @@ class Run {
   std::vector<double> set_pressure(geomech::Input& in, const std::vector<double>& change) const;
   bool advance(geomech::Input& in, geomech::State& state, const std::vector<double>& from, const std::vector<double>& to, geomech::Result& r, int parts, int& steps) const;
   void slipped();
+  void yielded(const std::string& sides, double time, const std::vector<double>& strain, const std::vector<char>& yields);
   std::pair<double, double> strength(int fault) const;  // friction coefficient, cohesion
   /// A value of the fault nodes on every wall face: the mean over its corners, and on wall 1 of the faces it meets.
   template <class F> std::vector<double> on_faces(const std::vector<geomech::FaultNodeResult>& r, F value) const {
@@ -596,6 +605,100 @@ flow::FaultRock Run::fault_rock(int fault, const Vec3& p, double host) const {
   return r;
 }
 
+/// Heat: properties of the rock, and the temperature before injection.
+void Run::temperature() {
+  if (!M_.temperature) return;
+  std::map<std::string, const desc::SimRockDesc*> by_unit;
+  for (auto& u : M_.units) by_unit[u.unit] = &u;
+  for (size_t c = 0; c < m_.cells(); ++c) {
+    const auto& u = *by_unit.at(m_.unit_names[Z(m_.cell_unit[c])]);
+    heat_.capacity.push_back(u.heat_capacity.si());
+    heat_.conductivity.push_back(u.conductivity.si());
+    expansion_.push_back(u.thermal_expansion.present ? u.thermal_expansion.si() : 0.0);
+  }
+  heat_.fluid_capacity = M_.fluid_heat_capacity.si();
+  heat_.injected.clear();
+  for (auto& w : M_.wells) heat_.injected.push_back(w.temperature.present ? w.temperature.si() : 0.0);
+  heat_.initial.assign(m_.nodes.size(), 0.0);
+  say("\nTemperature");
+  if (M_.temperature_from_heat) {
+    // the present profile of the heat block, in columns on a grid, linear in between
+    const auto* st = static_cast<const Structure*>(model_->capability("structure"));
+    if (!st) throw Error(ErrorCode::Validation, "rule F55: the heat block's columns need a model with a burial history", "simulate.temperature.from");
+    ThermalColumnSpec ts;
+    ts.t_surface = d_.heat.surface_temperature.si();
+    ts.q_base = d_.heat.basal_heat_flow.si();
+    for (auto& [a, q] : d_.heat.history) ts.q_history.push_back({a.si(), q.si()});
+    ts.k_water = d_.heat.water_conductivity.si();
+    if (d_.heat.column_depth.present) ts.column_depth = d_.heat.column_depth.si();
+    const auto& info = model_->info();
+    ts.props.conductivity.assign(info.units.size(), kNaN);
+    ts.props.heat_production.assign(info.units.size(), kNaN);
+    ts.props.perm_law.assign(info.units.size(), 0);
+    ts.props.k0 = ts.props.b = ts.props.phi0 = std::vector<double>(info.units.size(), kNaN);
+    for (auto& u : d_.heat.units)
+      for (size_t k = 0; k < info.units.size(); ++k)
+        if (info.units[k].name == u.unit) { ts.props.conductivity[k] = u.conductivity.si(); ts.props.heat_production[k] = u.heat_production.si(); }
+    constexpr int side = 5;
+    std::vector<ThermalHistory> column(side * side);
+    const auto& D = info.domain;
+    parallel_for(column.size(), 1, [&](size_t a, size_t b) {
+      for (size_t k = a; k < b; ++k) column[k] = thermal_history(*st, ts, D.x0 + D.sx * static_cast<double>(k % side) / (side - 1), D.y0 + D.sy * static_cast<double>(k / side) / (side - 1));
+    });
+    auto at = [&](const ThermalHistory& h, double depth) {
+      const auto &z = h.present_depth, &t = h.present_temperature;
+      if (z.size() < 2) throw Error(ErrorCode::Validation, "rule F55: the heat block gives no present temperature", "heat");
+      size_t k = static_cast<size_t>(std::upper_bound(z.begin(), z.end(), depth) - z.begin());
+      k = std::clamp<size_t>(k, 1, z.size() - 1);
+      return t[k - 1] + (t[k] - t[k - 1]) * (depth - z[k - 1]) / (z[k] - z[k - 1]);
+    };
+    for (size_t i = 0; i < m_.nodes.size(); ++i) {
+      const Vec3& p = m_.nodes[i];
+      const double u = std::clamp((p.x - D.x0) / D.sx, 0.0, 1.0) * (side - 1), v = std::clamp((p.y - D.y0) / D.sy, 0.0, 1.0) * (side - 1);
+      const int a = std::min(side - 2, static_cast<int>(u)), b = std::min(side - 2, static_cast<int>(v));
+      const double s = u - a, t = v - b;
+      const size_t k = Z(b * side + a);
+      heat_.initial[i] = (1 - t) * ((1 - s) * at(column[k], -p.z) + s * at(column[k + 1], -p.z)) + t * ((1 - s) * at(column[k + side], -p.z) + s * at(column[k + side + 1], -p.z));
+    }
+    say("  before injection: the present temperature of the heat block");
+  } else {
+    for (size_t i = 0; i < m_.nodes.size(); ++i) heat_.initial[i] = M_.surface_temperature.si() - M_.temperature_gradient.si() * m_.nodes[i].z;
+    say("  before injection: " + num(M_.surface_temperature.si()) + " degC at depth 0, " + num(1e3 * M_.temperature_gradient.si()) + " K/km");
+  }
+  say("  the change is solved: conduction, and heat carried by the flow (upwind); pressure does not depend on temperature");
+  for (size_t w = 0; w < wells_.size(); ++w) {
+    double mean = 0;
+    for (size_t i = 0; i < wells_[w].nodes.size(); ++i) mean += wells_[w].share[i] * heat_.initial[Z(wells_[w].nodes[i])];
+    if (M_.wells[w].temperature.present) say("  well " + wells_[w].name + ": fluid of " + num(heat_.injected[w]) + " degC into rock of " + num(mean) + " degC");
+  }
+}
+std::vector<double> Run::cell_warmer(const std::vector<double>& t) const {
+  std::vector<double> r(m_.cells(), 0.0);
+  for (size_t c = 0; c < r.size(); ++c)
+    for (size_t q = m_.start[c]; q < m_.start[c + 1]; ++q) r[c] += t[Z(m_.cell_nodes[q])] / static_cast<double>(m_.start[c + 1] - m_.start[c]);
+  return r;
+}
+
+/// How far the change of temperature went.
+void Run::warmed() {
+  if (!M_.temperature) return;
+  auto pad = [](std::string s, size_t n) { while (s.size() < n) s = " " + s; return s; };
+  say("\nTemperature during injection");
+  say("  sides   time (yr)  coldest, warmest change (K)  volume changed by more than 1 K (million m3)");
+  for (auto& c : cases_)
+    for (size_t t = 0; t < c.flow.warmer.size(); ++t) {
+      Warmed w;
+      w.sides = c.name;
+      w.time = M_.times.si(t);
+      for (double v : c.flow.warmer[t]) { w.coldest = std::min(w.coldest, v); w.warmest = std::max(w.warmest, v); }
+      const auto mean = cell_warmer(c.flow.warmer[t]);
+      for (size_t k = 0; k < mean.size(); ++k)
+        if (std::fabs(mean[k]) > 1) w.volume += cell_volume(m_, k);
+      say("  " + c.name + std::string(c.name.size() < 8 ? 8 - c.name.size() : 0, ' ') + pad(num(w.time / kYearS), 9) + pad(fmt_fixed(w.coldest, 2) + ", " + fmt_fixed(w.warmest, 2), 29) + pad(fmt_fixed(1e-6 * w.volume, 3), 46));
+      r_.warmed.push_back(w);
+    }
+}
+
 void Run::solve() {
   flow::Input in;
   in.mesh = &m_;
@@ -604,6 +707,7 @@ void Run::solve() {
   in.storage = rock_.storage;
   in.viscosity = M_.viscosity.si();
   in.wells = wells_;
+  if (M_.temperature) in.heat = &heat_;
   std::map<int, double> host;  // of the wall nodes
   for (size_t f = 0; f < m_.walls.size(); ++f)
     for (int n : m_.walls[f].node)
@@ -644,6 +748,7 @@ void Run::solve() {
     r_.converged = r_.converged && done;
     say("  " + c.name + ": " + std::to_string(r.steps) + " steps, " + std::to_string(r.iterations) + " iterations of the linear solver, pressure change " + mpa(r.lowest) + " to " + mpa(r.highest) + " MPa" +
         (r.limited ? "; false undershoots of the elements removed in " + std::to_string(r.limited) + " steps" : "") +
+        (in.heat ? "; temperature change " + fmt_fixed(r.coldest, 1) + " to " + fmt_fixed(r.warmest, 1) + " K" : "") +
         (two_way ? "; the rock solved " + std::to_string(r.exchanges) + " times, at most " + std::to_string(r.most_exchanges) + " times in a step" : ""));
     double in_volume = 0;
     for (auto& w : r.wells)
@@ -676,13 +781,17 @@ void Run::solve() {
       say("  fault " + m_.fault_names[f] + ": fault rock " + num(seen[f][0] / mD) + (seen[f][0] < seen[f][1] ? " to " + num(seen[f][1] / mD) : "") + " mD, " + num(seen[f][2]) + (seen[f][2] < seen[f][3] ? " to " + num(seen[f][3]) : "") + " m thick");
   for (size_t w = 0; w < wells_.size(); ++w)
     if (wells_[w].radius > 0) say("  well " + wells_[w].name + ": equivalent radius of the cells " + fmt_fixed(cases_[0].flow.wells[w].equivalent_radius, 2) + " m, bore hole " + fmt_fixed(wells_[w].radius, 3) + " m");
+  warmed();
 }
 
 /// Pressure with the rock answering in every step (section 9.1).
 flow::Result Run::coupled(flow::Input in, const std::string& side) {
   // at faults whose walls do not match, elements undershoot beside steep fronts. A run without the rock shows where; there
   // the same couplings are left out as without two-way coupling.
+  const flow::Heat* heat = in.heat;
+  in.heat = nullptr;
   in.restrained = flow::run(in).restrained;
+  in.heat = heat;
   restrained_.insert(in.restrained.begin(), in.restrained.end());
   in.storage = rock_.fluid;
   geomech::State history, latest;  // at the start of the step, and at its end
@@ -716,18 +825,24 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
     for (size_t i = 0; i < o.size(); ++i) o[i] += t[i] - open_start[i];
     return o;
   };
-  x.accept = [&](double time) {
+  x.accept = [&](double time, const std::vector<double>& warmer) {
     history = latest;
     start = last;
     open_start = now.opened;
     for (double t : in.output_times) {
       if (std::fabs(time - t) > 1e-9 * t) continue;
       set_pressure(mech_, last);  // once more, with stresses
+      mech_.expansion = rock.expansion;
+      mech_.temperature_change = rock.temperature_change;
       geomech::State same = before;
       same.unknown = guess_;
       coupled_[side].push_back(geomech::solve(mech_, &same));
     }
     before = history;
+    if (!warmer.empty()) {  // the rock follows the temperature one time step later
+      rock.expansion = expansion_;
+      rock.temperature_change = cell_warmer(warmer);
+    }
   };
   in.exchange = &x;
   return flow::run(in);
@@ -737,6 +852,7 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
 /// into the storage: the pressures must be those of the one-way run.
 void Run::compare_uncoupled(flow::Input in) {
   in.limit = false;  // as in the coupled runs
+  in.heat = nullptr;
   in.restrained.assign(restrained_.begin(), restrained_.end());
   std::vector<double> simple, loose;
   for (size_t c = 0; c < m_.cells(); ++c) {
@@ -757,7 +873,7 @@ void Run::compare_uncoupled(flow::Input in) {
     last = p;
     return o;
   };
-  x.accept = [&](double) { start = last; };
+  x.accept = [&](double, const std::vector<double>&) { start = last; };
   in.exchange = &x;
   const auto two = flow::run(in);
   double worst = 0;
@@ -1000,11 +1116,33 @@ void Run::initial_stress() {
     if (from_mem) std::erase_if(a.cells, [&](auto& c) { return -c.base > stress_.prof_z.back(); });
     if (!a.cells.empty()) wells.push_back(std::move(a));
   }
+  // units with a strength are plastic
+  for (auto& u : M_.units) {
+    if (!u.ucs.present) continue;
+    if (plastic_.strength.empty()) plastic_.strength.resize(m_.cells());
+    fem::MohrCoulomb r;
+    r.ucs = u.ucs.si();
+    r.friction_angle = u.friction_angle.si();
+    if (u.dilation_angle.present) r.dilation_angle = u.dilation_angle.si();
+    if (u.tensile.present) r.tensile = u.tensile.si();
+    for (size_t c = 0; c < m_.cells(); ++c)
+      if (m_.unit_names[Z(m_.cell_unit[c])] == u.unit) plastic_.strength[c] = r;
+    const double sn = std::sin(r.friction_angle);
+    say("  plastic: " + u.unit + ", UCS " + mpa(r.ucs, 2) + " MPa, friction angle " + num(r.friction_angle * 180 / 3.14159265358979323846) + " deg, dilation angle " + num(r.dilation_angle * 180 / 3.14159265358979323846) + " deg, tensile strength " +
+        mpa(std::min(r.tensile, sn > 0 ? r.ucs * (1 - sn) / (2 * sn) : r.tensile), 2) + " MPa");
+  }
+  if (!plastic_.strength.empty()) {
+    plastic_.before = [this](size_t cell, const Vec3& x) {
+      auto s = before(cell, x);
+      for (size_t k = 0; k < 3; ++k) s.stress[k] -= s.pressure;
+      return fem::flip_sign(s.stress);
+    };
+  }
   geomech::State keep;
   const bool balance = M_.stress_method != "gravity_and_strain";
   if (!salt.empty()) in.equal_stress = salt_;
   if (balance) {
-    start_ = geomech::balance(in, mech_.fixed, salt.empty() && !friction ? &keep : nullptr);
+    start_ = geomech::balance(in, mech_.fixed, salt.empty() && !friction && plastic_.strength.empty() ? &keep : nullptr);
     say("  method: the stress block's stress in every cell, brought into balance elastically (equation 13)");
     say("  largest force without balance before: " + num(100 * start_.before) + " % of the largest weight at a node; largest elastic movement to remove it " + num(start_.moved) + " m, not kept");
   } else {
@@ -1068,6 +1206,7 @@ void Run::initial_stress() {
   // C53: no pressure change, no movement
   mech_.pressure_change.assign(m_.nodes.size(), 0.0);
   start_faults();
+  if (!plastic_.strength.empty()) mech_.plastic = &plastic_;
   const auto zero = geomech::solve(mech_, &keep);
   double u = 0, slip = 0, beyond = 0, area = 0;
   Vec3 where;
@@ -1079,7 +1218,12 @@ void Run::initial_stress() {
   }
   check("C53", "no pressure change, no movement", "mesh", std::max(u, slip), 1e-9, "m", zero.converged && u <= 1e-9 && slip <= 1e-9,
         "largest movement " + num(u) + " m, largest slip " + num(slip) + " m" +
-            (beyond > 0 ? ": the stress before injection is beyond the friction of " + fmt_fixed(100 * beyond / area, 1) + " % of the faults, by area, most near " + spot(where) + "; compare stress and friction" : std::string()));
+            (beyond > 0 ? ": the stress before injection is beyond the friction of " + fmt_fixed(100 * beyond / area, 1) + " % of the faults, by area, most near " + spot(where) + "; compare stress and friction" : std::string()) + (std::any_of(zero.yields.begin(), zero.yields.end(), [](char y) { return y; }) ? ": the stress before injection is beyond the strength of some rock (see the plastic units); compare stress and strength" : ""));
+  if (mech_.plastic) {
+    say("\nPlastic rock");
+    say("  sides   unit             time (yr)  volume at its strength (%)  largest plastic shear strain (1e-6)  where");
+    yielded("before", 0, zero.plastic_strain, zero.yields);
+  }
   state_.system = keep.system;
 }
 
@@ -1137,6 +1281,33 @@ bool Run::advance(geomech::Input& in, geomech::State& state, const std::vector<d
   return advance(in, state, from, half, r, 2 * parts, steps) && advance(in, state, half, to, r, 2 * parts, steps);
 }
 
+/// How much of every plastic unit is at its strength, and how far it has flowed.
+void Run::yielded(const std::string& sides, double time, const std::vector<double>& strain, const std::vector<char>& yields) {
+  auto pad = [](std::string s, size_t n, bool right = true) { while (s.size() < n) s = right ? " " + s : s + " "; return s; };
+  for (auto& u : M_.units) {
+    if (!u.ucs.present) continue;
+    Yielded y;
+    y.sides = sides;
+    y.unit = u.unit;
+    y.time = time;
+    double all = 0;
+    for (size_t c = 0; c < m_.cells(); ++c) {
+      if (m_.unit_names[Z(m_.cell_unit[c])] != u.unit) continue;
+      const double v = cell_volume(m_, c);
+      all += v;
+      if (yields[c]) y.volume += v;
+      if (strain[c] > y.strain) {
+        y.strain = strain[c];
+        y.where = {};
+        for (size_t q = m_.start[c]; q < m_.start[c + 1]; ++q) y.where += m_.nodes[Z(m_.cell_nodes[q])] / static_cast<double>(m_.start[c + 1] - m_.start[c]);
+      }
+    }
+    if (!(all > 0)) continue;
+    say("  " + pad(sides, 8, false) + pad(u.unit, 16, false) + pad(num(time / kYearS), 10) + pad(fmt_fixed(100 * y.volume / all, 3), 28) + pad(fmt_fixed(1e6 * y.strain, 2), 37) + "  " + (y.strain > 0 ? spot(y.where) : "-"));
+    r_.yielded.push_back(y);
+  }
+}
+
 /// Section 7.2: movement, strain and stress from the pressure change at every output time.
 void Run::respond() {
   say("\nMechanics");
@@ -1173,6 +1344,10 @@ void Run::respond() {
       if (two_way) {
         r = std::move(coupled_.at(c.name).at(t));
       } else {
+        if (M_.temperature) {
+          mech_.expansion = expansion_;
+          mech_.temperature_change = cell_warmer(c.flow.warmer[t]);
+        }
         done = advance(mech_, state, last, c.flow.at_times[t], r, 1, steps);
       }
       last = c.flow.at_times[t];
@@ -1188,6 +1363,8 @@ void Run::respond() {
         if (over > excess) { excess = over; where = "fault " + q->fault + " near " + spot(f.x) + " after " + num(M_.times.si(t) / kYearS) + " yr"; }
       }
       v.faults = std::move(r.faults);
+      v.plastic_strain = std::move(r.plastic_strain);
+      v.yields = std::move(r.yields);
       v.u = std::move(r.displacement);
       double up = -1e300, move = 0, most[3] = {0, 0, 0};
       for (int n : top) up = std::max(up, v.u[3 * Z(n) + 2]);
@@ -1205,6 +1382,12 @@ void Run::respond() {
       check("C54", "friction limit, and no tension on closed faults", c.name + " sides", std::max(excess, 0.0) / kMPa, 1e-6, "MPa", excess <= 1.0, "largest shear stress over the strength, or tension over the tensile strength; closest at " + where);
   }
   if (friction) slipped();
+  if (mech_.plastic) {
+    say("\nPlastic rock during injection");
+    say("  sides   unit             time (yr)  volume at its strength (%)  largest plastic shear strain (1e-6)  where");
+    for (auto& c : cases_)
+      for (size_t t = 0; t < moved_[c.name].size(); ++t) yielded(c.name, M_.times.si(t), moved_[c.name][t].plastic_strain, moved_[c.name][t].yields);
+  }
 }
 
 /// Sliding and open area, slip and opening of the frictional faults.
@@ -1353,6 +1536,13 @@ void Run::stability() {
       if (std::fabs(f.normal.z) < 0.1 && k++ == ring) { in.rock.push_back(mech_.rock[Z(f.cell)]); break; }
     in.biot.push_back(0);
   }
+  if (M_.temperature) in.expansion = expansion_;
+  in.expansion.resize(M_.temperature ? wide.cells() : 0, 0.0);
+  geomech::Plasticity plastic = plastic_;
+  if (mech_.plastic) {
+    plastic.strength.resize(wide.cells());  // the new rock is elastic
+    in.plastic = &plastic;
+  }
   in.fixed = geomech::supports(wide, fem::outer_faces(wide));
   in.pressure_change.assign(wide.nodes.size(), 0.0);
   const bool friction = std::any_of(frictional_.begin(), frictional_.end(), [](char f) { return f; });
@@ -1364,8 +1554,12 @@ void Run::stability() {
     geomech::Result r;
     std::vector<double> last(m_.nodes.size(), 0.0), higher_by;
     bool done = true;
-    for (size_t t = friction ? 0 : c.face.size() - 1; t < c.face.size() && done; ++t) {  // slip depends on what came before
+    for (size_t t = friction || in.plastic ? 0 : c.face.size() - 1; t < c.face.size() && done; ++t) {  // slip depends on what came before
       int steps = 0;
+      if (M_.temperature) {
+        in.temperature_change = cell_warmer(c.flow.warmer[t]);
+        in.temperature_change.resize(wide.cells(), 0.0);
+      }
       done = advance(in, state, last, c.flow.at_times[t], r, 1, steps);
       last = c.flow.at_times[t];
       higher_by = set_pressure(in, last);
@@ -1546,7 +1740,8 @@ void Run::write() {
       std::vector<double> kh;
       for (auto& k : rock_.k) kh.push_back(k[0] / 9.869233e-16);
       std::vector<io::MeshValues> at_nodes{{"pressure_change_Pa", &c.flow.at_times[q], 0}}, in_cells{{"permeability_mD", &kh, 9}, {"porosity", &rock_.phi, 4}};
-      std::vector<double> stress, strain;
+      if (M_.temperature) at_nodes.push_back({"temperature_change_K", &c.flow.warmer[q], 4});
+      std::vector<double> stress, strain, flowed, at_limit;
       if (const auto it = moved_.find(c.name); it != moved_.end() && q < it->second.size()) {
         const Moved& v = it->second[q];
         const auto field = fem::cell_means(m_, [&](size_t cell, const Vec3& x) { return before(cell, x).stress; });
@@ -1558,6 +1753,13 @@ void Run::write() {
         at_nodes.push_back({"displacement_m", &v.u, 6, 3});
         in_cells.push_back({"total_stress_Pa", &stress, 0, 6});
         in_cells.push_back({"strain_change_1e-6", &strain, 4, 6});
+        if (!v.yields.empty()) {
+          flowed = v.plastic_strain;
+          for (double& e : flowed) e *= 1e6;
+          at_limit.assign(v.yields.begin(), v.yields.end());
+          in_cells.push_back({"plastic_shear_strain_1e-6", &flowed, 4});
+          in_cells.push_back({"at_its_strength", &at_limit, 0});
+        }
       }
       io::write_vtu_cells(m_, dir / cells, at_nodes, in_cells);
       pc += "<DataSet timestep=\"" + yr + "\" part=\"0\" file=\"" + cells + "\"/>\n";
@@ -1596,6 +1798,7 @@ SimulateResult Run::run() {
     properties();
     wells();
     sides();
+    temperature();
     if (M_.coupling != "none") initial_stress();
     solve();
     faults();

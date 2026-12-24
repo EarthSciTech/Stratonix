@@ -55,6 +55,10 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   `friction_after` and `weakening_slip`.
 - Two-way coupling (part GM-8): with `mechanics: {coupling: two_way}` the strain of the rock changes the pressure as
   well, solved in every time step until both agree, with bonded and with sliding faults. Check C56.
+- Plastic rock and temperature (part GM-9, steps 5.2 and 5.3): units with `ucs` and `friction_angle` in
+  `simulate.units` yield at their Mohr-Coulomb strength, with dilation and a tensile limit;
+  `simulate.temperature` carries heat with the injected fluid and adds the stress of cooling. Units
+  `MJ/m3/K`, `J/m3/K`, `K/km` and `K/m`.
 
 ### Changed
 

@@ -316,6 +316,12 @@ Mechanics (parts GM-6 and GM-7):
   pores opened. The fixed-stress sequence is speeded up by combining its last solutions (Anderson 1965). Volume left
   over at the end of a step goes into the next one, so the balance does not drift. `coupled_step` is the single step
   the tests use; with `monolithic` it solves the pressure system with the rock eliminated.
+- Plastic rock (part GM-9): `mohr_coulomb_step` returns the stress to the strength in principal axes, and handles edges and
+  tips by the set of planes that act; the tangent follows from the same set. `Input::plastic` holds the strength by cell
+  and the stress before the change, because strength depends on the whole stress, not on its change. `State` carries
+  stress and plastic strain at the integration points.
+- Heat (part GM-9): `flow::Heat`. After every pressure step the change of temperature is solved with that step's flow,
+  upwind and implicit. The rock takes it through `expansion` and `temperature_change`.
 - `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration
   points, not once per cell: a stress that grows evenly with depth is then in balance on any mesh. The
   result is the field plus one correction per cell, and the traction at every fault node. `move_sides_outward` adds rings of cells behind the

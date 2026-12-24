@@ -310,6 +310,31 @@ TEST_CASE("D2 simulate block: the note's form is accepted; missing rock properti
   CHECK_NEAR(d.simulate.faults.at(0).normal_stiffness.si(), 20e9, 1);
   CHECK(refused(mesh + fluid + "  units:\n" + rock("U1") + rock("U2", false) + rock("U3") + rock("Over") + rock("Under") + wells + mech + output, "F55", "unit 'U2' has no porosity"));
   CHECK(refused(mesh + fluid + "  units:\n" + rock("U1") + rock("U2") + rock("U3") + rock("Over") + wells + mech + output, "F55", "unit 'Under' has no permeability"));
+  // plastic rock (section 9.2) and heat (section 9.3)
+  auto more = [&](const std::string& u, const std::string& extra) { const auto l = rock(u); return l.substr(0, l.size() - 2) + ", " + extra + "}\n"; };
+  auto with = [&](const std::string& extra) { return "  units:\n" + rock("U1") + more("U2", extra) + rock("U3") + rock("Over") + rock("Under"); };
+  CHECK(validate(text(mesh + fluid + with("ucs: " + q("5 MPa") + ", friction_angle: " + q("30 deg") + ", dilation_angle: " + q("5 deg") + ", tensile: " + q("1 MPa")) + wells + mech + output)).ok());
+  CHECK(refused(mesh + fluid + with("ucs: " + q("5 MPa")) + wells + mech + output, "F55", "units[1]: ucs and friction_angle go together"));
+  CHECK(refused(mesh + fluid + with("ucs: " + q("5 MPa") + ", friction_angle: " + q("30 deg") + ", dilation_angle: " + q("40 deg")) + wells + mech + output, "F55", "units[1].dilation_angle"));
+  CHECK(refused(mesh + fluid + with("ucs: " + q("5 MPa") + ", friction_angle: " + q("30 deg")) + wells + output, "F55"));
+  std::string hot = "  units:\n";
+  for (const char* u : {"U1", "U2", "U3", "Over", "Under"}) hot += more(u, "conductivity: " + q("2 W/m/K") + ", heat_capacity: " + q("2.3 MJ/m3/K") + ", thermal_expansion: " + q("1e-05 1/K"));
+  const std::string fluid_hot = fluid.substr(0, fluid.size() - 2) + ", heat_capacity: " + q("4.1 MJ/m3/K") + "}\n";
+  const std::string start = "  temperature: {surface: " + q("10 degC") + ", gradient: " + q("30 K/km") + "}\n";
+  auto wells_hot = wells;
+  wells_hot.insert(wells_hot.find("      radius:"), "      temperature: " + q("20 degC") + "\n");
+  desc::Description h;
+  r = validate(text(mesh + fluid_hot + start + hot + wells_hot + mech + output), &h);
+  if (!r.ok()) std::cerr << r.text();
+  REQUIRE(r.ok());
+  CHECK_NEAR(h.simulate.temperature_gradient.si(), 0.03, 1e-12);
+  CHECK_NEAR(h.simulate.fluid_heat_capacity.si(), 4.1e6, 1e-3);
+  CHECK(refused(mesh + fluid + start + hot + wells_hot + mech + output, "F55", "heat capacity of the fluid"));
+  CHECK(refused(mesh + fluid_hot + start + units + wells_hot + mech + output, "F55", "unit 'U1' has no conductivity"));
+  CHECK(refused(mesh + fluid_hot + start + hot + wells + mech + output, "F56", "temperature of its fluid"));
+  CHECK(refused(mesh + fluid_hot + "  temperature: {from: heat}\n" + hot + wells_hot + mech + output, "F55", "no heat block"));
+  CHECK(refused(mesh + fluid_hot + "  temperature: {surface: " + q("10 degC") + "}\n" + hot + wells_hot + mech + output, "F55", "surface and gradient"));
+  CHECK(refused(mesh + fluid + hot + wells + mech + output, "F55", "only with simulate.temperature"));
   CHECK(refused("  mesh: {source: file, path: a.msh, length_unit: m, units: {U1: 1, U9: 2}}\n" + fluid + units + wells + output, "F54", "unknown unit 'U9'"));
   CHECK(refused("  mesh: {source: generate}\n" + fluid + units + output, "F54"));
   CHECK(refused(mesh + fluid + units + "  sides: [open]\n" + output, "F56"));
@@ -1008,6 +1033,174 @@ TEST_CASE("T5.5 triaxial strength of Mohr-Coulomb rock at 10 MPa confinement") {
   CHECK(relative("axial stress at failure", ucs + nphi * s3, -s[2], "Pa") <= 1e-3);
   CHECK(relative("confinement held", s3, -s[0], "Pa") <= 1e-6);
 }
+TEST_CASE("T5.5b plastic rock: any strain step ends on or inside the yield surface, edges and tips too, and the tangent is right") {
+  std::uint64_t seed = 12345;
+  auto next = [&] {  // uniform in (-1, 1)
+    seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+    return static_cast<double>(seed >> 11) * 0x1.0p-52 - 1;
+  };
+  int yielded = 0, edges = 0, tips = 0;
+  double out_by = 0, off = 0, turned = 0;
+  for (int k = 0; k < 20000; ++k) {
+    const fem::MohrCoulomb rock{E, NU, k % 5 == 0 ? 0.0 : 10e6, rad(k % 7 == 0 ? 0 : 30), rad(k % 3 == 0 ? 0 : 10), 2e6};
+    const double p = -20e6 * std::fabs(next());
+    fem::Stress6 s{p, p, p, 0, 0, 0}, e;
+    for (double& v : e) v = 3e-3 * next();
+    if (k % 4 == 0) e[1] = e[2], e[3] = e[4] = e[5] = 0;  // two equal stresses
+    if (k % 11 == 0) e = {4e-3, 4e-3, 4e-3, 0, 0, 0};     // pulled apart in all directions
+    fem::Matrix6 C;
+    bool plastic = false;
+    const auto r = fem::mohr_coulomb_step(rock, s, e, &C, &plastic);
+    out_by = std::max(out_by, fem::mohr_coulomb_excess(rock, r));
+    if (!plastic) continue;
+    ++yielded;
+    edges += k % 4 == 0;
+    tips += k % 11 == 0;
+    // a second step without strain changes nothing
+    const auto again = fem::mohr_coulomb_step(rock, r, {0, 0, 0, 0, 0, 0});
+    for (std::size_t i = 0; i < 6; ++i) turned = std::max(turned, std::fabs(again[i] - r[i]));
+    if (k % 4 == 0 || k % 11 == 0) continue;
+    // the tangent against small differences; not across a corner of the surface, where it jumps
+    double worst = 0;
+    bool smooth = true;
+    for (std::size_t j = 0; j < 6; ++j) {
+      auto up = e, down = e;
+      up[j] += 1e-9;
+      down[j] -= 1e-9;
+      fem::Matrix6 Cu, Cd;
+      const auto a = fem::mohr_coulomb_step(rock, s, up, &Cu), b = fem::mohr_coulomb_step(rock, s, down, &Cd);
+      for (std::size_t i = 0; i < 6; ++i) {
+        smooth = smooth && std::fabs(Cu[i][j] - Cd[i][j]) <= 1e-3 * E;
+        worst = std::max(worst, std::fabs((a[i] - b[i]) / 2e-9 - C[i][j]) / E);
+      }
+    }
+    if (smooth) off = std::max(off, worst);
+  }
+  std::printf("  %d of 20000 steps yield (%d near edges, %d at tips); beyond the surface by at most %.3g Pa; a second step moves it by %.3g Pa; tangent off by %.3g of E\n", yielded, edges, tips, out_by, turned, off);
+  CHECK(yielded > 5000);
+  CHECK(edges > 100);
+  CHECK(tips > 100);
+  CHECK(out_by <= 0.1);
+  CHECK(turned <= 0.1);
+  CHECK(off <= 1e-3);
+}
+TEST_CASE("T5.5c a block of plastic rock carries its triaxial strength, on distorted cells") {
+  VolumeMesh m;
+  add_box(m, linspace(0, 1, 4), linspace(0, 1, 4), linspace(0, 1, 4), Shape::Hexahedra, [](const Vec3& p) {
+    const double b = 16 * p.x * (1 - p.x) * p.y * (1 - p.y) * p.z * (1 - p.z) * 4;
+    return Vec3{p.x + 0.05 * b, p.y - 0.04 * b, p.z + 0.06 * b};
+  });
+  const double N = 3, ucs = 10e6, s3 = 10e6;
+  geomech::Plasticity plastic;
+  plastic.strength.assign(m.cells(), {0, 0, ucs, rad(30), rad(10), 1e6});
+  plastic.before = [&](std::size_t, const Vec3&) { return fem::Stress6{-s3, -s3, -s3, 0, 0, 0}; };
+  geomech::Input in;
+  in.mesh = &m;
+  in.rock.assign(m.cells(), {E, NU});
+  in.plastic = &plastic;
+  geomech::State state;
+  double top = 0;
+  for (double e : {0.001, 0.003, 0.006, 0.01}) {
+    in.fixed.clear();
+    std::vector<int> loaded;
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      const Vec3& p = m.nodes[i];
+      const int n = static_cast<int>(i);
+      if (p.x < 1e-9) in.fixed.push_back({n, 0, 0});
+      if (p.y < 1e-9) in.fixed.push_back({n, 1, 0});
+      if (p.z < 1e-9) in.fixed.push_back({n, 2, 0});
+      if (p.z > 1 - 1e-9) { in.fixed.push_back({n, 2, -e}); loaded.push_back(n); }
+    }
+    const auto r = geomech::solve(in, &state);
+    CHECK(r.converged);
+    std::printf("  shortening %.1f %%: %d Newton steps, %d iterations\n", 100 * e, r.newton_iterations, r.linear_iterations);
+    top = 0;
+    for (int n : loaded) top -= r.reaction[3 * static_cast<std::size_t>(n) + 2];
+    for (std::size_t c = 0; c < m.cells(); ++c) CHECK(std::fabs(r.stress[c][0]) <= 1);  // the sides stay free
+  }
+  CHECK(relative("axial stress at failure", N * s3 + ucs, s3 + top, "Pa") <= 1e-6);
+}
+TEST_CASE("T5.5e pressure brings rock to its strength by the total stress less the pressure, whatever Biot's coefficient") {
+  VolumeMesh m;
+  add_box(m, linspace(0, 1, 3), linspace(0, 1, 3), linspace(0, 1, 3));
+  geomech::Plasticity plastic;
+  plastic.strength.assign(m.cells(), {0, 0, 10e6, rad(30), 0, 0});
+  plastic.before = [&](std::size_t, const Vec3&) { return fem::Stress6{-20e6, -20e6, -45e6, 0, 0, 0}; };  // fails when 45 - p = 3 (20 - p) + 10
+  geomech::Input in;
+  in.mesh = &m;
+  in.rock.assign(m.cells(), {E, NU});
+  in.biot.assign(m.cells(), 0.6);
+  in.plastic = &plastic;
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const Vec3& p = m.nodes[i];
+    const int n = static_cast<int>(i);
+    if (p.x < 1e-9) in.fixed.push_back({n, 0, 0});
+    if (p.y < 1e-9) in.fixed.push_back({n, 1, 0});
+    if (p.z < 1e-9) in.fixed.push_back({n, 2, 0});
+  }
+  in.cell_pressure_change.assign(m.cells(), 12.45e6);
+  auto r = geomech::solve(in);
+  CHECK(r.converged);
+  for (char y : r.yields) CHECK(y == 0);
+  in.cell_pressure_change.assign(m.cells(), 12.55e6);  // the load stays: nothing can carry it any more
+  r = geomech::solve(in);
+  CHECK(!r.converged);
+}
+TEST_CASE("T5.5d plastic zone around a circular opening, equal stress far away") {
+  // known: radius a ((2 / (N + 1)) (p0 + S) / (pi + S))^(1 / (N - 1)) with S = UCS / (N - 1)
+  const double a = 1, p0 = 20e6, pi = 1e6, ucs = 5e6, N = 3, far = 60;
+  VolumeMesh m;
+  add_box(m, graded(1, far, 60, 0.03), linspace(0, 1, 19), {0, 0.2}, Shape::Hexahedra, [](const Vec3& p) {
+    const double t = p.y * kPiGm / 2;
+    return Vec3{p.x * std::cos(t), p.x * std::sin(t), p.z};
+  });
+  geomech::Plasticity plastic;
+  plastic.strength.assign(m.cells(), {0, 0, ucs, rad(30), 0, 0});
+  plastic.before = [&](std::size_t, const Vec3&) { return fem::Stress6{-p0, -p0, -p0, 0, 0, 0}; };
+  geomech::Input in;
+  in.mesh = &m;
+  in.rock.assign(m.cells(), {E, NU});
+  in.plastic = &plastic;
+  std::vector<fem::OuterFace> wall;
+  for (auto& f : fem::outer_faces(m)) {
+    const Vec3& p = m.nodes[static_cast<std::size_t>(f.node[0])];
+    if (std::fabs(f.normal.z) < 0.5 && std::hypot(p.x, p.y) < 1.001 && std::fabs(std::hypot(m.nodes[static_cast<std::size_t>(f.node[2])].x, m.nodes[static_cast<std::size_t>(f.node[2])].y) - 1) < 1e-6) wall.push_back(f);
+  }
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+    const Vec3& p = m.nodes[i];
+    const int n = static_cast<int>(i);
+    in.fixed.push_back({n, 2, 0});
+    if (p.x < 1e-9) in.fixed.push_back({n, 0, 0});
+    if (p.y < 1e-9) in.fixed.push_back({n, 1, 0});
+  }
+  geomech::State state;
+  geomech::Result r;
+  const auto open = fem::surface_force(m, wall, [&](const fem::OuterFace& f, const Vec3&) { return f.normal * (p0 - pi); });
+  for (double part : {0.4, 0.6, 0.8, 0.9, 1.0}) {
+    in.force = open;
+    for (double& v : in.force) v *= part;
+    r = geomech::solve(in, &state);
+    CHECK(r.converged);
+    std::printf("  %.0f %% of the support gone: %d Newton steps, %d iterations\n", 100 * part, r.newton_iterations, r.linear_iterations);
+  }
+  const double S = ucs / (N - 1), radius = a * std::pow(2 / (N + 1) * (p0 + S) / (pi + S), 1 / (N - 1));
+  // the area that yields, as the radius of a circle
+  double area = 0;
+  for (std::size_t c = 0; c < m.cells(); ++c)
+    if (r.plastic_strain[c] > 0) area += cell_volume(m, c) / 0.2;
+  CHECK(relative("radius of the plastic zone", radius, std::sqrt(4 * area / kPiGm + 1), "m") <= 0.03);
+  // hoop and radial stress in the zone: s_t + S = N (s_r + S), s_r + S = (pi + S) (r / a)^(N - 1)
+  double worst = 0;
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const Vec3 q = centre(m, c);
+    const double at = std::hypot(q.x, q.y), cs = q.x / at, sn = q.y / at;
+    if (at > 0.9 * radius) continue;
+    const double sx = p0 - r.stress[c][0], sy = p0 - r.stress[c][1], sxy = -r.stress[c][3], radial = sx * cs * cs + sy * sn * sn + 2 * sxy * sn * cs;
+    worst = std::max(worst, std::fabs(radial - ((pi + S) * std::pow(at / a, N - 1) - S)) / p0);
+  }
+  std::printf("  radial stress in the plastic zone: largest difference over the stress far away %.3g\n", worst);
+  CHECK(worst <= 0.02);
+}
 TEST_CASE("T5.6 horizontal stress change for 20 K cooling") {
   VolumeMesh m;
   add_box(m, {0, 1}, {0, 1}, {0, 1});
@@ -1020,6 +1213,96 @@ TEST_CASE("T5.6 horizontal stress change for 20 K cooling") {
   in.linear.tolerance = 1e-14;
   const auto r = geomech::solve(in);
   CHECK(relative("horizontal stress change", E * 1e-5 * -20 / (1 - NU), -r.stress.at(0)[0], "Pa") <= 1e-9);
+}
+TEST_CASE("T5.6b heat carried by water along a column") {
+  // Water of another temperature is fed in at x = 0, and the rock there conducts. Known (van Genuchten and Alves 1982, inflow
+  // given): 1/2 erfc(a) + sqrt(v^2 t / pi D) exp(-a^2) - 1/2 (1 + v x / D + v^2 t / D) exp(v x / D) erfc(b), with
+  // a, b = (x -+ v t) / 2 sqrt(D t)
+  const double length = 200, q = 1e-6, rock = 2.5e6, water = 4.2e6, lambda = 2.5, v = q * water / rock, D = lambda / rock, end = 60 / v;
+  double error[2] = {0, 0};
+  for (int fine : {0, 1}) {
+    const int cells = fine ? 800 : 200;
+    VolumeMesh m;
+    add_box(m, linspace(0, length, cells + 1), {0, 1}, {0, 1});
+    flow::Input in;
+    in.mesh = &m;
+    in.permeability.assign(m.cells(), iso(1e-13));
+    in.storage.assign(m.cells(), 1e-12);
+    in.viscosity = VISC;
+    flow::Well w;
+    w.name = "inlet";
+    w.nodes = nodes_where(m, [](const Vec3& p) { return p.x < 1e-9; });
+    w.share.assign(4, 0.25);
+    w.schedule = {{0, q, 0}};
+    in.wells = {w};
+    for (int k : nodes_where(m, [&](const Vec3& p) { return p.x > length - 1e-9; })) in.fixed.push_back({k, 0.0});
+    in.end = end;
+    in.output_times = {end};
+    in.first_step = end / (fine ? 800 : 200);
+    flow::Heat h;
+    h.capacity.assign(m.cells(), rock);
+    h.conductivity.assign(m.cells(), lambda);
+    h.fluid_capacity = water;
+    h.initial.assign(m.nodes.size(), 90.0);
+    h.injected = {30.0};
+    in.heat = &h;
+    const auto r = flow::run(in);
+    CHECK(r.converged);
+    REQUIRE(r.warmer.size() == 1);
+    CHECK(r.coldest >= -60 - 1e-6);
+    CHECK(r.warmest <= 1e-6);
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      const double x = m.nodes[i].x, w2 = 2 * std::sqrt(D * end);
+      const double lo = (x - v * end) / w2, hi = (x + v * end) / w2;
+      const double known = -60 * (0.5 * std::erfc(lo) + std::sqrt(v * v * end / (kPiGm * D)) * std::exp(-lo * lo) - 0.5 * (1 + v * x / D + v * v * end / D) * std::exp(v * x / D) * std::erfc(hi));
+      if (x < 0.9 * length) error[fine] = std::max(error[fine], std::fabs(r.warmer[0][i] - known) / 60);
+    }
+  }
+  std::printf("  largest error of the temperature over the difference of 60 K: %.3g, with cells and steps a quarter of the size %.3g\n", error[0], error[1]);
+  CHECK(error[1] <= 0.05);
+  CHECK(error[1] <= 0.4 * error[0]);
+}
+TEST_CASE("T5.6c the steady temperature of the ground does not change without flow, and flow up a warm ground cools or warms it by the known amount") {
+  // a column of 100 m with 3 K per 100 m; water moves up through it for a short time: change = -(C_w / C) q dT/dz t inside
+  VolumeMesh m;
+  add_box(m, {0, 1}, {0, 1}, linspace(-100, 0, 51));
+  flow::Input in;
+  in.mesh = &m;
+  in.permeability.assign(m.cells(), iso(1e-13));
+  in.storage.assign(m.cells(), 1e-13);
+  in.viscosity = VISC;
+  flow::Heat h;
+  h.capacity.assign(m.cells(), 2.5e6);
+  h.conductivity.assign(m.cells(), 1e-6);
+  h.fluid_capacity = 4.2e6;
+  for (auto& p : m.nodes) h.initial.push_back(10 - 0.03 * p.z);
+  for (int moves : {0, 1}) {
+    in.wells.clear();
+    h.injected.clear();
+    if (moves) {
+      flow::Well w;
+      w.name = "below";
+      w.nodes = nodes_where(m, [](const Vec3& p) { return p.z < -100 + 1e-9; });
+      w.share.assign(4, 0.25);
+      w.schedule = {{0, 1e-7, 0}};
+      in.wells = {w};
+      h.injected = {13.0};
+    }
+    in.fixed.clear();
+    for (int k : nodes_where(m, [](const Vec3& p) { return p.z > -1e-9; })) in.fixed.push_back({k, 0.0});
+    in.end = 1e7;
+    in.output_times = {1e7};
+    in.first_step = 1e5;
+    in.heat = &h;
+    const auto r = flow::run(in);
+    CHECK(r.converged);
+    const double known = moves ? 4.2e6 / 2.5e6 * 1e-7 * 0.03 * 1e7 : 0;
+    double worst = 0;
+    for (std::size_t i = 0; i < m.nodes.size(); ++i)
+      if (std::fabs(m.nodes[i].z + 50) < 30) worst = std::max(worst, std::fabs(r.warmer.at(0)[i] - known));
+    std::printf("  %s: known change %.4f K, largest difference %.2g K\n", moves ? "with flow" : "without flow", known, worst);
+    CHECK(worst <= 1e-3 * known + 1e-12);
+  }
 }
 TEST_CASE("T5.7 CO2 front in one-dimensional displacement (Welge)") {
   const flow::Corey c{.2, .2, 3, 2, .4};

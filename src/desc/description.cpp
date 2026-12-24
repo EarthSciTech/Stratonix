@@ -211,15 +211,16 @@ std::vector<const Param*> Description::all_params() const {
   if (simulate.present) {
     const auto& M = simulate;
     for (auto* q : {&M.mesh.size_fault, &M.mesh.size_well, &M.mesh.size_far, &M.mesh.layer_default, &M.mesh.burden_below, &M.mesh.burden_sides,
-                    &M.mesh.smallest_angle, &M.viscosity, &M.compressibility, &M.density, &M.injected_density, &M.contact_depth, &M.times, &M.fault_points})
+                    &M.mesh.smallest_angle, &M.viscosity, &M.compressibility, &M.density, &M.injected_density, &M.contact_depth, &M.times, &M.fault_points, &M.fluid_heat_capacity, &M.surface_temperature, &M.temperature_gradient})
       add(*q);
     for (auto& l : M.mesh.layers) add(l.second);
     for (auto& r : M.units)
       for (auto* q : {&r.permeability, &r.vertical_permeability, &r.porosity, &r.pore_compressibility, &r.young, &r.poisson, &r.biot, &r.density, &r.ucs,
-                      &r.friction_angle, &r.dilation_angle, &r.tensile})
+                      &r.friction_angle, &r.dilation_angle, &r.tensile, &r.conductivity, &r.heat_capacity, &r.thermal_expansion})
         add(*q);
     for (auto& w : M.wells) {
       add(w.radius);
+      add(w.temperature);
       add(w.skin);
       for (auto& p : w.schedule) { add(p.from); add(p.rate); add(p.max_pressure); }
     }
@@ -530,6 +531,14 @@ struct Typer {
       M.density = P(x, "density", fb, Dimension::Density, false, 1);
       M.injected_density = P(x, "injected_density", fb, Dimension::Density, false, 1);
       M.contact_depth = P(x, "contact_depth", fb, Dimension::Length, false, 1);
+      M.fluid_heat_capacity = P(x, "heat_capacity", fb, Dimension::HeatCapacity, false, 1);
+    }
+    if (const Node* x = n.get("temperature")) {
+      const std::string tb = b + ".temperature";
+      M.temperature = true;
+      M.temperature_from_heat = S(x, "from") == "heat";
+      M.surface_temperature = P(x, "surface", tb, Dimension::Temperature, false, 1);
+      M.temperature_gradient = P(x, "gradient", tb, Dimension::TemperatureGradient, false, 1);
     }
     if (const Node* x = n.get("properties"))
       for (auto& kv : x->map) M.properties.emplace_back(kv.first, kv.second.str);
@@ -551,6 +560,9 @@ struct Typer {
         r.friction_angle = P(&x, "friction_angle", ub, Dimension::Angle, false, 1);
         r.dilation_angle = P(&x, "dilation_angle", ub, Dimension::Angle, false, 1);
         r.tensile = P(&x, "tensile", ub, Dimension::Pressure, false, 1);
+        r.conductivity = P(&x, "conductivity", ub, Dimension::ThermalConductivity, false, 1);
+        r.heat_capacity = P(&x, "heat_capacity", ub, Dimension::HeatCapacity, false, 1);
+        r.thermal_expansion = P(&x, "thermal_expansion", ub, Dimension::ThermalExpansion, false, 1);
         M.units.push_back(std::move(r));
       }
     if (const Node* x = n.get("sides"))
@@ -564,6 +576,7 @@ struct Typer {
         w.completion = S(&x, "completion");
         w.radius = P(&x, "radius", wb, Dimension::Length, false, 1);
         w.skin = P(&x, "skin", wb, Dimension::Dimensionless, false, 1);
+        w.temperature = P(&x, "temperature", wb, Dimension::Temperature, false, 1);
         if (const Node* sc = x.get("schedule"))
           for (std::size_t q = 0; q < sc->seq.size(); ++q) {
             const std::string sb = wb + ".schedule[" + std::to_string(q) + "]";
@@ -688,6 +701,12 @@ struct Typer {
       if (r.porosity.present && !(r.porosity.si() > 0 && r.porosity.si() < 1)) c.err(ub + ".porosity", "F55", "porosity in (0, 1)");
       if (r.poisson.present && !(r.poisson.si() >= 0 && r.poisson.si() < 0.5)) c.err(ub + ".poisson", "F55", "Poisson's ratio from 0 to 0.5 (exclusive)");
       if (r.biot.present && !(r.biot.si() > 0 && r.biot.si() <= 1)) c.err(ub + ".biot", "F55", "Biot's coefficient in (0, 1]");
+      if (r.ucs.present != r.friction_angle.present) c.err(ub, "F55", "ucs and friction_angle go together: they make the unit plastic");
+      if (r.ucs.present && !(r.ucs.si() >= 0)) c.err(ub + ".ucs", "F55", "strength must not be negative");
+      if (r.friction_angle.present && !(r.friction_angle.si() >= 0 && r.friction_angle.si() <= 1.0472)) c.err(ub + ".friction_angle", "F55", "friction angle from 0 to 60 degrees");
+      if (r.dilation_angle.present && !(r.friction_angle.present && r.dilation_angle.si() >= 0 && r.dilation_angle.si() <= r.friction_angle.si())) c.err(ub + ".dilation_angle", "F55", "dilation angle from 0 to the friction angle, which must be given");
+      if (r.tensile.present && !(r.ucs.present && r.tensile.si() >= 0)) c.err(ub + ".tensile", "F55", "tensile strength from 0, with ucs and friction_angle");
+      if (r.ucs.present && M.coupling == "none") c.err(ub + ".ucs", "F55", "plastic rock needs mechanics (coupling one_way or two_way)");
     }
     auto by_name = [&](const char* key) { return std::any_of(M.properties.begin(), M.properties.end(), [&](auto& q) { return q.first == key; }); };
     const bool mechanical = M.coupling != "none";
@@ -711,6 +730,34 @@ struct Typer {
       } else if (!(r && r->pore_compressibility.present) && !by_name("pore_compressibility") && !(E && nu && al)) {
         c.err(b + ".units", "F55", "unit '" + u + "' has no pore_compressibility, and no young, poisson and biot to derive it from");
       }
+    }
+    if (M.temperature) {
+      const std::string tb = b + ".temperature";
+      const bool given = M.surface_temperature.present && M.temperature_gradient.present;
+      if (M.temperature_from_heat == given || M.surface_temperature.present != M.temperature_gradient.present) c.err(tb, "F55", "give either from: heat, or surface and gradient");
+      if (M.temperature_from_heat && !d.heat.present) c.err(tb + ".from", "F55", "there is no heat block");
+      if (M.temperature_gradient.present && !(M.temperature_gradient.si() >= 0 && M.temperature_gradient.si() <= 0.2)) c.err(tb + ".gradient", "F55", "temperature gradient from 0 to 200 K/km");
+      if (!M.fluid_heat_capacity.present) c.err(b + ".fluid.heat_capacity", "F55", "heat needs the heat capacity of the fluid");
+      positive(M.fluid_heat_capacity, b + ".fluid.heat_capacity", "F55");
+      for (auto& u : all) {
+        const SimRockDesc* r = rock.count(u) ? rock[u] : nullptr;
+        for (auto [p, nm] : {std::pair{&SimRockDesc::conductivity, "conductivity"}, {&SimRockDesc::heat_capacity, "heat_capacity"}, {&SimRockDesc::thermal_expansion, "thermal_expansion"}})
+          if (!r || !(r->*p).present) {
+            if (std::string(nm) != "thermal_expansion" || mechanical) c.err(b + ".units", "F55", "unit '" + u + "' has no " + nm);
+          } else if (!((r->*p).si() > 0)) {
+            c.err(b + ".units", "F55", "unit '" + u + "': " + nm + " must be positive");
+          }
+      }
+      for (std::size_t k = 0; k < M.wells.size(); ++k)
+        if (!M.wells[k].temperature.present && std::any_of(M.wells[k].schedule.begin(), M.wells[k].schedule.end(), [](auto& s) { return s.rate.present && s.rate.si() > 0; }))
+          c.err(b + ".wells[" + std::to_string(k) + "]", "F56", "an injection well needs the temperature of its fluid");
+    } else {
+      const std::string alone = " is used only with simulate.temperature";
+      if (M.fluid_heat_capacity.present) c.err(b + ".fluid.heat_capacity", "F55", "the heat capacity" + alone);
+      for (auto& u : M.units)
+        if (u.conductivity.present || u.heat_capacity.present || u.thermal_expansion.present) c.err(b + ".units", "F55", "unit '" + u.unit + "': a thermal property" + alone);
+      for (std::size_t k = 0; k < M.wells.size(); ++k)
+        if (M.wells[k].temperature.present) c.err(b + ".wells[" + std::to_string(k) + "].temperature", "F56", "the temperature of the fluid" + alone);
     }
     // F56: wells and sides
     if (!M.sides.empty() && M.sides.size() != 2) c.err(b + ".sides", "F56", "open and closed sides both run; list both or leave the key out");

@@ -670,8 +670,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Nodal forces that a field exerts through the fault walls: the mean of what it gives on the two sides.
 - `struct MohrCoulomb { double young = 0, poisson = 0, ucs = 0, friction_angle = 0, dilation_angle = 0, tensile = 0; };`  
   Mohr-Coulomb rock with a tensile cut-off and a separate dilation angle (equation 20).
-- `Stress6 mohr_coulomb_step(const MohrCoulomb& r, const Stress6& stress, const Stress6& strain_step);`  
-  Stress after a strain step (engineering shear strains), returned to the yield surface.
+- `Stress6 mohr_coulomb_step(const MohrCoulomb& r, const Stress6& stress, const Stress6& strain_step, Matrix6* tangent = nullptr, bool* yields = nullptr);`  
+  Effective stress after a strain step (engineering shear strains), returned to the yield surface. Edges and tip, where two or three stresses are equal, are met exactly. `tangent`: its change with the strain step. `yields`: whether it did.
+- `double mohr_coulomb_excess(const MohrCoulomb& r, const Stress6& stress);`  
+  Largest principal stress less what the rock bears (above zero: beyond its strength), or tension beyond its limit (Pa).
 
 ## include/stratonix/engines/fields.hpp
 
@@ -698,6 +700,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Two-way coupling (STX-TN-19 section 9.1): how the rock answers to pressure within a time step. The step is solved again and again with the pores opened by the last pressure, plus `relaxation` times the change (equation 18).
 - `std::function<std::vector<double>(const std::vector<double>& pressure)> opened;`  
   Volume the pores have opened since the start of the step, for a pressure at its end (m3 per node); empty: no answer found.
+- `std::function<void(double time, const std::vector<double>& warmer)> accept;`  
+  The step ends with the pressure `opened` was asked for last; `warmer`: change of temperature then (empty without heat).
+- `struct Heat`  
+  Heat that moves with the fluid and through the rock (section 9.3). The temperature before injection is steady; the change is solved, from the flow at the end of every time step. Pressure does not depend on temperature.
 - `struct Equation`  
   The pressure equation without time and wells: conductance with the rows and columns of fixed nodes taken out, storage on the diagonal.
 - `double equivalent_radius(const Input& in, std::size_t well);`  
@@ -739,10 +745,16 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Nodes that move together in one direction and carry one force (N), as under a rigid plate.
 - `struct FaultPoint`  
   A fault at one point. Bonded faults keep their two walls together with the stiffnesses.
+- `struct Plasticity`  
+  Plastic rock (section 9.2). Cells whose friction angle and UCS are both zero stay elastic.
+- `fem::StressField before;`  
+  Total stress plus pressure before the change (tension positive, Pa). Strength depends on that sum (Terzaghi), also where Biot's coefficient is below 1.
 - `std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;`  
   Extra traction through the walls, on the footwall by the hanging wall (tension positive, Pa); may be empty.
 - `struct State`  
   Carried from one load step to the next. While `system` is kept, only loads, pressures and the distances of given movements may change between the calls: the mesh and the stiffnesses stay as they were in the first one. Per fault node: the slip so far, the opening it caused, and whether the fault has opened there.
+- `std::vector<fem::Stress6> stress;`  
+  Plastic rock, by integration point (8 per cell): effective stress and plastic shear strain so far.
 - `std::vector<double> opened_pores(const VolumeMesh& m, const std::vector<double>& biot, const std::vector<double>& displacement);`  
   The parts of two-way coupling (section 9.1), per node. Volume that the pores open where the rock is strained (m3): Biot's coefficient times the change of volume of every cell, shared by its shape functions.
 - `std::vector<double> to_nodes(const VolumeMesh& m, const std::vector<double>& per_cell);`  
@@ -1588,6 +1600,10 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   One fault at one output time (0: before injection) with the stresses calculated in the rock on its two sides (STX-TN-19 section 7): pressures in Pa, NaN when not available.
 - `struct FaultSlip`  
   What one frictional fault did by one output time.
+- `struct Yielded`  
+  Rock of one unit at its strength at one output time (0: before injection).
+- `struct Warmed`  
+  Change of temperature at one output time; with simulate.temperature.
 - `SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});`  
   Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 

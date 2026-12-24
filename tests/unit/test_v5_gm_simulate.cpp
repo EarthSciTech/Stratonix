@@ -715,6 +715,75 @@ TEST_CASE("S13 simulate: two-way coupling with a fault that slides") {
   CHECK(r.slips.size() == 2);
   CHECK(r.slips.back().slip > 1e-4);
 }
+/// Heat: 45 degC at the well before injection, fluid of 20 degC.
+std::string with_heat(std::string s) {
+  const std::string t = " | assumed | t\"";
+  s = swap(s, "    contact_depth:", "    heat_capacity: \"4.1 MJ/m3/K" + t + "\n    contact_depth:");
+  s = swap(s, "      completion: C1\n", "      completion: C1\n      temperature: \"20 degC" + t + "\n");
+  s = swap(s, "  units:\n    - {unit: Overburden, permeability", "  temperature: {surface: \"10 degC" + t + ", gradient: \"30 K/km" + t + "}\n  units:\n    - {unit: Overburden, permeability");
+  const std::string density = "density: \"2300 kg/m3 | assumed | synthetic example\"}";
+  for (int k = 0; k < 4; ++k) s = swap(s, density, density.substr(0, density.size() - 1) + ", conductivity: \"2.5 W/m/K" + t + ", heat_capacity: \"2.3 MJ/m3/K" + t + ", thermal_expansion: \"1e-05 1/K" + t + "}");
+  return s;
+}
+/// The strength of the reservoir.
+std::string with_strength(std::string s, const std::string& degrees) {
+  const auto i = s.find("density:", s.find("{unit: Reservoir, permeability"));
+  return s.substr(0, i) + "ucs: \"0.1 MPa | assumed | t\", friction_angle: \"" + degrees + " deg | assumed | t\", " + s.substr(i);
+}
+TEST_CASE("S14 simulate: cold fluid stretches the rock at the well until it reaches its strength; as warm as the rock it does not") {
+  const auto base = swap(swap(with_heat(small(mechanics_text())), "times: \"[0.1, 1, 5, 10] yr", "times: \"[5] yr"), "well: \"400 m", "well: \"200 m");
+  const auto text = with_strength(base, "20");
+  const auto cold = simulate(text, fresh("cold")), warm = simulate(swap(text, "temperature: \"20 degC", "temperature: \"45 degC"), fresh("warm"));
+  CHECK(cold.converged);
+  CHECK(cold.checks.passed());
+  CHECK(warm.checks.passed());
+  REQUIRE(cold.warmed.size() == 2);
+  REQUIRE(cold.yielded.size() == 3);  // before injection, open and closed sides
+  REQUIRE(warm.yielded.size() == 3);
+  std::printf("  coldest %.2f K (fluid as warm as the rock: %.2f K); at its strength %.3g million m3 (%.3g); plastic shear strain %.3g (%.3g)\n", cold.warmed[0].coldest, warm.warmed[0].coldest, 1e-6 * cold.yielded[1].volume,
+              1e-6 * warm.yielded[1].volume, cold.yielded[1].strain, warm.yielded[1].strain);
+  CHECK(cold.warmed[0].coldest < -2);
+  CHECK(cold.warmed[0].coldest > -29);  // no colder than the fluid in the warmest rock of the well
+  CHECK(cold.warmed[0].warmest < 0.5);
+  CHECK(warm.warmed[0].coldest > -4);
+  CHECK(cold.yielded[0].volume == 0);
+  CHECK(cold.yielded[1].strain > 1e-6);
+  CHECK(warm.yielded[1].strain == 0);
+  CHECK(cold.report.find("Temperature during injection") != std::string::npos);
+  CHECK(cold.report.find("Plastic rock during injection") != std::string::npos);
+}
+TEST_CASE("S15 simulate: a stress before injection beyond the strength of a plastic unit fails check C53, and the unit is named") {
+  const auto r = simulate(with_strength(swap(small(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[0.1] yr"), "15"), fresh("beyond"));
+  CHECK(!r.checks.passed());
+  bool seen = false;
+  for (auto& q : r.checks.results)
+    if (!q.passed) { seen = true; CHECK(q.id == "C53"); CHECK(q.detail.find("beyond the strength") != std::string::npos); }
+  CHECK(seen);
+  REQUIRE(!r.yielded.empty());
+  CHECK(r.yielded[0].sides == "before");
+  CHECK(r.yielded[0].unit == "Reservoir");
+  CHECK(r.yielded[0].volume > 0);
+}
+TEST_CASE("S16 simulate: temperature from the heat block, and a well on the crest of a fold") {
+  const std::string t = " | assumed | t\"";
+  std::string s = read_file(stxtest::source_dir() + "/examples/basin_heat_pressure_fractures.yaml");
+  s = swap(s, "stratigraphy:\n", "stratigraphy:\n  above_top_name: Above\n  below_base_name: Below\n");
+  s = swap(s, "    total_depth: \"2800 m | user_instruction | worked example\"\n", "    total_depth: \"2800 m | user_instruction | worked example\"\n    completions: [{name: C1, top: \"1000 m" + t + ", base: \"1700 m" + t + "}]\n");
+  std::string b = "simulate:\n  mesh:\n    source: generate\n    size: {fault: \"800 m" + t + ", well: \"500 m" + t + ", far: \"2000 m" + t + "}\n    layers: {default: \"400 m" + t + "}\n    burden: {above: surface, below: \"500 m" + t +
+                  ", sides: \"2000 m" + t + "}\n  fluid: {viscosity: \"0.6 mPa.s" + t + ", compressibility: \"4.5e-10 1/Pa" + t + ", density: \"1020 kg/m3" + t + ", injected_density: \"1000 kg/m3" + t + ", heat_capacity: \"4.1 MJ/m3/K" + t +
+                  "}\n  temperature: {from: heat}\n  units:\n";
+  for (auto& [u, k] : std::vector<std::pair<std::string, std::string>>{{"Above", "0.01"}, {"Shale_upper", "0.001"}, {"Sand", "100"}, {"Shale_lower", "0.001"}, {"Basement", "0.001"}, {"Below", "0.001"}})
+    b += "    - {unit: " + u + ", permeability: \"" + k + " mD" + t + ", porosity: \"0.15 fraction" + t + ", pore_compressibility: \"1e-09 1/Pa" + t + ", conductivity: \"2 W/m/K" + t + ", heat_capacity: \"2.3 MJ/m3/K" + t + "}\n";
+  b += "  sides: [open, closed]\n  wells:\n    - {well: W2, completion: C1, radius: \"0.1 m" + t + ", temperature: \"20 degC" + t + ", schedule: [{from: \"0 yr" + t + ", rate: \"0.2 Mt/yr" + t + "}]}\n  faults:\n    - {fault: F1, model: bonded, permeability: \"0.1 mD" +
+       t + ", thickness: \"0.5 m" + t + "}\n  output: {times: \"[5] yr" + t + "}\n";
+  s = swap(s, "\noutputs:", "\n" + b + "outputs:");
+  const auto r = simulate(s, fresh("heat_block"));
+  CHECK(r.checks.passed());
+  CHECK(r.report.find("before injection: the present temperature of the heat block") != std::string::npos);
+  REQUIRE(r.warmed.size() == 2);
+  std::printf("  coldest %.2f K\n", r.warmed[0].coldest);
+  CHECK(r.warmed[0].coldest < -0.2);
+}
 TEST_CASE("S11 weak cells give as much as a fault with the springs they stand for") {
   // two layers of 100 m with a fault between them, pressed from above without sideways strain
   VolumeMesh m;

@@ -43,12 +43,29 @@ struct FaultSlip {
   double slip = 0, opening = 0;                  ///< largest so far, and now (m)
   Vec3 where;                                    ///< place of the largest slip
 };
+/// Rock of one unit at its strength at one output time (0: before injection).
+struct Yielded {
+  std::string sides, unit;
+  double time = 0;                               ///< s
+  double volume = 0;                             ///< m3 at its strength now
+  double strain = 0;                             ///< largest plastic shear strain so far
+  Vec3 where;
+};
+/// Change of temperature at one output time; with simulate.temperature.
+struct Warmed {
+  std::string sides;
+  double time = 0;                               ///< s
+  double coldest = 0, warmest = 0;               ///< change of any node (K)
+  double volume = 0;                             ///< m3 whose mean changed by more than 1 K
+};
 struct SimulateResult {
   bool converged = false;
   std::string report;                            ///< simulate_report.txt
   CheckReport checks;                            ///< C46 to C56
   std::vector<FaultPressure> faults;
   std::vector<FaultStress> stresses;             ///< with mechanics only
+  std::vector<Warmed> warmed;                    ///< with simulate.temperature only
+  std::vector<Yielded> yielded;                  ///< with plastic rock only
   std::vector<FaultSlip> slips;                  ///< with frictional faults only
 };
 /// Run the description's `simulate` block into a new or empty folder: with open and with closed sides.

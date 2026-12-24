@@ -29,9 +29,19 @@ struct Exchange {
   std::vector<double> relaxation;  ///< per node, m3/Pa
   /// Volume the pores have opened since the start of the step, for a pressure at its end (m3 per node); empty: no answer found.
   std::function<std::vector<double>(const std::vector<double>& pressure)> opened;
-  std::function<void(double time)> accept;  ///< the step ends with the pressure `opened` was asked for last
+  /// The step ends with the pressure `opened` was asked for last; `warmer`: change of temperature then (empty without heat).
+  std::function<void(double time, const std::vector<double>& warmer)> accept;
   double tolerance = 1e-4;         ///< largest change of a pressure between two solutions over the largest pressure change; what is left of the volume goes into the next step
   int max_iterations = 60;
+};
+/// Heat that moves with the fluid and through the rock (section 9.3). The temperature before injection is steady; the
+/// change is solved, from the flow at the end of every time step. Pressure does not depend on temperature.
+struct Heat {
+  std::vector<double> capacity;      ///< per cell, rock with its fluid, J/(m3 K)
+  std::vector<double> conductivity;  ///< per cell, W/(m K)
+  double fluid_capacity = 0;         ///< J/(m3 K)
+  std::vector<double> initial;       ///< per node, degC
+  std::vector<double> injected;      ///< per well: temperature of the fluid that enters the rock, degC
 };
 struct Input {
   const VolumeMesh* mesh = nullptr;
@@ -50,12 +60,15 @@ struct Input {
   LinearOptions linear;
   bool limit = true;                               ///< false undershoots are removed (without two-way coupling)
   std::vector<int> restrained;                     ///< nodes whose false couplings are taken out in every step (Result::restrained of a run without two-way coupling)
+  const Heat* heat = nullptr;
   const Exchange* exchange = nullptr;              ///< two-way coupling; `storage` is then 1/M of equation 17
 };
 struct WellResult { std::vector<double> time, rate, bottom_hole; std::vector<bool> on_limit; double equivalent_radius = 0; };
 struct Result {
   std::vector<double> pressure;                 ///< at the end, per node (Pa)
   std::vector<std::vector<double>> at_times;    ///< per output time
+  std::vector<std::vector<double>> warmer;      ///< change of temperature per output time and node (K; with heat only)
+  double coldest = 0, warmest = 0;              ///< changes of temperature at any time (K)
   std::vector<WellResult> wells;
   double injected = 0, stored = 0, outflow = 0; ///< m3
   double lowest = 0;                            ///< smallest pressure rise at any node after any step (Pa)

@@ -50,7 +50,11 @@ std::vector<double> wall_force(const VolumeMesh& m, const std::vector<Overlap>& 
 
 /// Mohr-Coulomb rock with a tensile cut-off and a separate dilation angle (equation 20).
 struct MohrCoulomb { double young = 0, poisson = 0, ucs = 0, friction_angle = 0, dilation_angle = 0, tensile = 0; };
-/// Stress after a strain step (engineering shear strains), returned to the yield surface.
-Stress6 mohr_coulomb_step(const MohrCoulomb& r, const Stress6& stress, const Stress6& strain_step);
+using Matrix6 = std::array<std::array<double, 6>, 6>;
+/// Effective stress after a strain step (engineering shear strains), returned to the yield surface. Edges and tip, where
+/// two or three stresses are equal, are met exactly. `tangent`: its change with the strain step. `yields`: whether it did.
+Stress6 mohr_coulomb_step(const MohrCoulomb& r, const Stress6& stress, const Stress6& strain_step, Matrix6* tangent = nullptr, bool* yields = nullptr);
+/// Largest principal stress less what the rock bears (above zero: beyond its strength), or tension beyond its limit (Pa).
+double mohr_coulomb_excess(const MohrCoulomb& r, const Stress6& stress);
 
 }  // namespace stratonix::fem

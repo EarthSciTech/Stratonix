@@ -4981,6 +4981,29 @@
             },
             "contact_depth": {
               "$ref": "#/$defs/param"
+            },
+            "heat_capacity": {
+              "$ref": "#/$defs/param",
+              "description": "Heat capacity of the fluid per volume (MJ/m3/K); with `temperature`."
+            }
+          }
+        },
+        "temperature": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Heat that moves with the injected fluid, and its stress. The temperature before injection: from the `heat` block, or a surface temperature and a gradient.",
+          "properties": {
+            "from": {
+              "type": "string",
+              "enum": [
+                "heat"
+              ]
+            },
+            "surface": {
+              "$ref": "#/$defs/param"
+            },
+            "gradient": {
+              "$ref": "#/$defs/param"
             }
           }
         },
@@ -5075,6 +5098,15 @@
               },
               "tensile": {
                 "$ref": "#/$defs/param"
+              },
+              "conductivity": {
+                "$ref": "#/$defs/param"
+              },
+              "heat_capacity": {
+                "$ref": "#/$defs/param"
+              },
+              "thermal_expansion": {
+                "$ref": "#/$defs/param"
               }
             }
           }
@@ -5114,6 +5146,10 @@
               },
               "skin": {
                 "$ref": "#/$defs/param"
+              },
+              "temperature": {
+                "$ref": "#/$defs/param",
+                "description": "Temperature of the injected fluid where it enters the rock (degC); with `simulate.temperature`."
               },
               "schedule": {
                 "type": "array",

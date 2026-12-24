@@ -487,6 +487,7 @@ struct UncertaintyDesc {
 struct SimRockDesc {
   std::string unit;
   Param permeability, vertical_permeability, porosity, pore_compressibility, young, poisson, biot, density, ucs, friction_angle, dilation_angle, tensile;
+  Param conductivity, heat_capacity, thermal_expansion;  ///< of the rock with its fluid; with simulate.temperature
 };
 struct SimFaultTags { std::string fault; bool shared = false; int wall0 = 0, wall1 = 0, surface = 0; };
 struct SimMeshDesc {
@@ -501,7 +502,7 @@ struct SimMeshDesc {
   std::vector<SimFaultTags> faults;
 };
 struct SimPeriodDesc { Param from, rate, max_pressure; };
-struct SimWellDesc { std::string well, completion; Param radius, skin; std::vector<SimPeriodDesc> schedule; };
+struct SimWellDesc { std::string well, completion; Param radius, skin, temperature; std::vector<SimPeriodDesc> schedule; };
 struct SimFaultDesc {
   std::string fault, model, pressure = "mean";
   Param friction, cohesion, dilation_angle, tensile, normal_stiffness, shear_stiffness, permeability, thickness, permeability_along;
@@ -511,7 +512,9 @@ struct SimulateDesc {
   bool present = false;
   SimMeshDesc mesh;
   std::string stress_method, stress_from;       ///< balance | gravity_and_strain; stress
-  Param viscosity, compressibility, density, injected_density, contact_depth;
+  Param viscosity, compressibility, density, injected_density, contact_depth, fluid_heat_capacity;
+  bool temperature = false, temperature_from_heat = false;
+  Param surface_temperature, temperature_gradient;
   std::vector<std::pair<std::string, std::string>> properties;  ///< rock property, grid property
   std::vector<SimRockDesc> units;
   std::vector<std::string> sides;               ///< open and closed (both always run)

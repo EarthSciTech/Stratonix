@@ -110,6 +110,8 @@ std::optional<UnitDef> find_unit(std::string_view name) {
       {"1/Pa", Dimension::Compressibility, 1.0}, {"1/bar", Dimension::Compressibility, 1.0e-5},
       {"1/K", Dimension::ThermalExpansion, 1.0},
       {"GPa/m", Dimension::FaultStiffness, 1.0e9},
+      {"MJ/m3/K", Dimension::HeatCapacity, 1.0e6}, {"J/m3/K", Dimension::HeatCapacity, 1.0},
+      {"K/km", Dimension::TemperatureGradient, 1.0e-3}, {"K/m", Dimension::TemperatureGradient, 1.0},
   };
   for (auto& u : table)
     if (u.name == name) return u;
@@ -146,6 +148,8 @@ const char* dimension_name(Dimension d) {
     case Dimension::VolumeRate: return "volume rate";
     case Dimension::Compressibility: return "compressibility";
     case Dimension::ThermalExpansion: return "thermal expansion";
+    case Dimension::HeatCapacity: return "heat capacity per volume";
+    case Dimension::TemperatureGradient: return "temperature gradient";
     case Dimension::FaultStiffness: return "fault stiffness";
     default: return "any";
   }

@@ -258,6 +258,55 @@ Equation equation(const Input& in) {
   return assemble(in);
 }
 
+namespace {
+/// The cells of the layers a well is open to. In hexahedra and prisms they are followed from cell to cell over the
+/// edges from bottom to top, so that sloping layers stay whole; other meshes: the cells with their middle in the
+/// well's height, and those with an edge on the well. `beside`: only the cells at the well.
+std::vector<char> open_layers(const VolumeMesh& m, const std::set<int>& on, double top, double base, bool beside) {
+  std::vector<char> in(m.cells(), 0);
+  auto half = [&](size_t c) { return m.type[c] == CellType::Hexahedron ? 4 : m.type[c] == CellType::Prism ? 3 : 0; };
+  auto on_well = [&](size_t c) {
+    int k = 0;
+    for (size_t q = m.start[c]; q < m.start[c + 1]; ++q) k += static_cast<int>(on.count(m.cell_nodes[q]));
+    return k;
+  };
+  bool layered = true;
+  std::vector<size_t> found;
+  for (size_t c = 0; c < m.cells(); ++c) {
+    if (on_well(c) < 2) continue;
+    in[c] = 1;
+    found.push_back(c);
+    bool edge = false;
+    for (int k = 0; k < half(c); ++k) edge = edge || (on.count(m.cell_nodes[m.start[c] + S(k)]) && on.count(m.cell_nodes[m.start[c] + S(k + half(c))]));
+    layered = layered && edge;
+  }
+  if (layered && !found.empty()) {
+    if (beside) return in;
+    std::map<std::pair<int, int>, std::vector<size_t>> at;  // cells of every edge from bottom to top
+    auto edges = [&](size_t c, auto f) {
+      for (int k = 0; k < half(c); ++k) f(std::minmax({m.cell_nodes[m.start[c] + S(k)], m.cell_nodes[m.start[c] + S(k + half(c))]}));
+    };
+    for (size_t c = 0; c < m.cells(); ++c) edges(c, [&](std::pair<int, int> e) { if (e.first != e.second) at[e].push_back(c); });
+    while (!found.empty()) {
+      const size_t c = found.back();
+      found.pop_back();
+      edges(c, [&](std::pair<int, int> e) {
+        if (const auto it = at.find(e); it != at.end())
+          for (size_t d : it->second)
+            if (!in[d]) { in[d] = 1; found.push_back(d); }
+      });
+    }
+    return in;
+  }
+  for (size_t c = 0; c < m.cells(); ++c) {
+    double z = 0;
+    for (size_t q = m.start[c]; q < m.start[c + 1]; ++q) z += m.nodes[S(m.cell_nodes[q])].z / static_cast<double>(m.start[c + 1] - m.start[c]);
+    if (z <= top && z >= base && (!beside || on_well(c) > 0)) in[c] = 1;
+  }
+  return in;
+}
+}  // namespace
+
 double equivalent_radius(const Input& in, size_t well) {
   // A block of cells around the well with unit mobility: a line source gives p_w at the well, and the logarithmic
   // field around it is held at the outside. The radius at which that field has the value p_w is the answer.
@@ -301,6 +350,7 @@ double equivalent_radius(const Input& in, size_t well) {
       if (k >= 0 && m.nodes[S(k)].z <= top + size && m.nodes[S(k)].z >= base - size) reach = std::min(reach, off(m.nodes[S(k)]));
   if (!(reach > 1.5 * size)) throw Error(ErrorCode::InvalidArgument, "well " + w.name + " is too close to a fault or a side for its cells; use smaller cells at wells");
   const double eps = 1e-6 * size;
+  const auto open = open_layers(m, on, top, base, false);
   VolumeMesh b;
   std::map<int, int> id;
   std::set<int> outside;
@@ -308,7 +358,7 @@ double equivalent_radius(const Input& in, size_t well) {
     Vec3 mid;
     const double n = static_cast<double>(m.start[c + 1] - m.start[c]);
     for (size_t q = m.start[c]; q < m.start[c + 1]; ++q) mid += m.nodes[S(m.cell_nodes[q])] / n;
-    if (mid.z > top || mid.z < base) continue;
+    if (!open[c]) continue;
     const bool in_block = off(mid) < reach;
     for (size_t q = m.start[c]; q < m.start[c + 1]; ++q) {
       if (!in_block) { outside.insert(m.cell_nodes[q]); continue; }
@@ -382,14 +432,9 @@ Result run(const Input& in) {
     for (size_t i = 0; i < W.nodes.size(); ++i) at[W.nodes[i]] = i;
     double top = -1e300, base = 1e300;
     for (int i : W.nodes) { top = std::max(top, m.nodes[S(i)].z); base = std::min(base, m.nodes[S(i)].z); }
+    const auto beside = open_layers(m, {W.nodes.begin(), W.nodes.end()}, top, base, true);
     for (size_t c = 0; c < m.cells(); ++c) {
-      double z = 0;
-      bool touch = false;
-      for (size_t q = m.start[c]; q < m.start[c + 1]; ++q) {
-        z += m.nodes[S(m.cell_nodes[q])].z / static_cast<double>(m.start[c + 1] - m.start[c]);
-        touch = touch || at.count(m.cell_nodes[q]);
-      }
-      if (!touch || z > top || z < base) continue;
+      if (!beside[c]) continue;
       const double vol = cell_volume(m, c), kh = std::sqrt(in.permeability[c][0] * in.permeability[c][1]);
       for (size_t q = m.start[c]; q < m.start[c + 1]; ++q)
         if (const auto i = at.find(m.cell_nodes[q]); i != at.end()) { k[i->second] += vol * kh; v[i->second] += vol; }
@@ -686,6 +731,86 @@ Result run(const Input& in) {
       if (s.fixed[S(k)]) throw Error(ErrorCode::InvalidArgument, "well " + w.name + " lies on nodes with a fixed pressure");
 
   std::vector<double> rate(in.wells.size(), 0.0), hole(in.wells.size(), 0.0), now = x;
+
+  // Heat: linear elements for conduction, capacity on the diagonal, and what the flow carries taken from where it comes
+  // from (upwind), node by node with the flows of the pressure equation. No temperature can then leave the range of
+  // those around it.
+  std::vector<double> warmer;
+  Equation conduction;
+  if (in.heat) {
+    const Heat& h = *in.heat;
+    if (h.capacity.size() != m.cells() || h.conductivity.size() != m.cells() || h.initial.size() != n || h.injected.size() != in.wells.size() || !(h.fluid_capacity > 0))
+      throw Error(ErrorCode::InvalidArgument, "heat: capacity and conductivity are needed for every cell, the temperature for every node and every well");
+    Input q;
+    q.mesh = in.mesh;
+    q.overlaps = in.overlaps;
+    q.viscosity = 1;
+    q.storage = h.capacity;
+    double mean = 0;
+    for (double k : h.conductivity) { q.permeability.push_back({k, k, k}); mean += k / static_cast<double>(m.cells()); }
+    q.faults = in.faults;
+    for (auto& f : q.faults) f = {mean, f.thickness, 0};
+    if (in.fault_rock) q.fault_rock = [&, mean](int f, const Vec3& p) { return FaultRock{mean, in.fault_rock(f, p).thickness, 0}; };
+    for (size_t i = 0; i < n; ++i)
+      if (s.fixed[i]) q.fixed.push_back({static_cast<int>(i), 0.0});
+    validate(q);
+    conduction = assemble(q);
+    warmer.assign(n, 0.0);
+  }
+  auto carry_heat = [&](const std::vector<double>& p, double t, double dt) {
+    const Heat& h = *in.heat;
+    Triplets inflow;                     // m3/s into the row's node from the column's
+    std::vector<double> enters(n, 0.0);  // all of it, without wells
+    auto flow = [&](size_t i, size_t j, double v) {
+      const double q = -v * (p[j] - p[i]);  // from j to i
+      if (i == j || !(q > 0)) return;
+      inflow.add(static_cast<int>(i), static_cast<int>(j), q);
+      enters[i] += q;
+    };
+    for (size_t i = 0; i < n; ++i) {
+      for (size_t k = s.H.start[i]; k < s.H.start[i + 1]; ++k)
+        if (!s.fixed[i]) flow(i, S(s.H.col[k]), s.H.val[k]);
+      for (auto& [j, v] : s.row[i])  // from a fixed node: outside water, as warm as the rock there was
+        if (!s.fixed[S(j)]) flow(S(j), i, v);
+    }
+    std::vector<double> source(n, 0.0), well(n, 0.0);
+    for (size_t w = 0; w < in.wells.size(); ++w)
+      for (size_t i = 0; i < in.wells[w].nodes.size(); ++i) {
+        const size_t k = S(in.wells[w].nodes[i]);
+        const double q = bore[w].on_limit ? bore[w].index[i] * (period(w, t).max_pressure - p[k]) : rate[w] * in.wells[w].share[i];
+        if (q > 0) { well[k] += q; source[k] += q * (h.injected[w] - h.initial[k]); }
+      }
+    double fastest = 0;
+    for (size_t i = 0; i < n; ++i) fastest = std::max(fastest, h.fluid_capacity * (enters[i] + well[i]) * dt / conduction.storage[i]);
+    const int parts = std::clamp(static_cast<int>(std::ceil(0.5 * fastest)), 1, 20);
+    const double step = dt / parts;
+    const CsrMatrix I = csr_from_triplets(n, n, inflow);
+    Triplets e;
+    std::vector<double> still(n, 0.0);  // what the flow does to the temperature before injection
+    for (size_t i = 0; i < n; ++i) {
+      if (s.fixed[i]) { e.add(static_cast<int>(i), static_cast<int>(i), 1.0); continue; }
+      e.add(static_cast<int>(i), static_cast<int>(i), conduction.storage[i] / step + h.fluid_capacity * (enters[i] + well[i]));
+      for (size_t k = conduction.H.start[i]; k < conduction.H.start[i + 1]; ++k) e.add(static_cast<int>(i), conduction.H.col[k], conduction.H.val[k]);
+      for (size_t k = I.start[i]; k < I.start[i + 1]; ++k) {
+        const size_t j = S(I.col[k]);
+        if (!s.fixed[j]) e.add(static_cast<int>(i), static_cast<int>(j), -h.fluid_capacity * I.val[k]);
+        still[i] += h.fluid_capacity * I.val[k] * (h.initial[j] - h.initial[i]);
+      }
+    }
+    const CsrMatrix B = csr_from_triplets(n, n, e);
+    const auto D = diagonal_preconditioner(B);
+    LinearOptions o;
+    o.tolerance = 1e-10;
+    for (int k = 0; k < parts; ++k) {
+      std::vector<double> b(n, 0.0);
+      for (size_t i = 0; i < n; ++i)
+        if (!s.fixed[i]) b[i] = conduction.storage[i] / step * warmer[i] + still[i] + h.fluid_capacity * source[i];
+      if (dot(b, b) == 0) { std::fill(warmer.begin(), warmer.end(), 0.0); continue; }
+      if (!solve_bicgstab(B, b, warmer, o, D.get()).converged) return false;
+    }
+    for (double v : warmer) { r.coldest = std::min(r.coldest, v); r.warmest = std::max(r.warmest, v); }
+    return true;
+  };
   auto record = [&](double t) {
     for (size_t w = 0; w < in.wells.size(); ++w) {
       r.wells[w].time.push_back(t);
@@ -721,6 +846,7 @@ Result run(const Input& in) {
     if (stop - t - d < 1e-3 * d) d = stop - t;  // no sliver of a step before a stop
     const bool lands = d == stop - t;
     if (!solve_step(x, t, d, now, rate, hole)) { r.converged = false; break; }  // an unconverged step is not used
+    if (in.heat && !carry_heat(now, t, d)) { r.converged = false; break; }
     book(x, now, d, rate);
     extremes(now);
     ++r.steps;
@@ -738,10 +864,11 @@ Result run(const Input& in) {
     }
     x = now;
     t = lands ? stop : t + d;
-    if (in.exchange && in.exchange->accept) in.exchange->accept(t);
+    if (in.exchange && in.exchange->accept) in.exchange->accept(t, warmer);
     record(t);
     while (written < times.size() && times[written] <= t * (1 + 1e-12)) {
       r.at_times.push_back(x);
+      if (in.heat) r.warmer.push_back(warmer);
       ++written;
     }
     dt *= in.growth;

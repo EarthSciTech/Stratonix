@@ -35,19 +35,19 @@ struct Cell {
   std::array<double, 576> K;
   std::array<double, 24> f;
 };
+/// Change of pressure of a cell (Pa).
+double cell_pressure(const Input& in, size_t c, const fem::CellShape& s) {
+  if (!in.cell_pressure_change.empty()) return in.cell_pressure_change[c];
+  if (in.pressure_change.empty()) return 0;
+  double mean = 0;
+  for (size_t q = 0; q < s.points; ++q)
+    for (size_t i = 0; i < s.n; ++i) mean += s.point[q].weight * s.point[q].n[i] * in.pressure_change[S(in.mesh->cell_nodes[in.mesh->start[c] + i])];
+  return mean / s.volume;
+}
 /// Pressure and temperature push on a cell like this isotropic stress (Pa).
 double push(const Input& in, size_t c, const fem::CellShape& s) {
   double p = 0;
-  if (!in.biot.empty()) {
-    if (!in.cell_pressure_change.empty()) {
-      p = in.biot[c] * in.cell_pressure_change[c];
-    } else if (!in.pressure_change.empty()) {
-      double mean = 0;
-      for (size_t q = 0; q < s.points; ++q)
-        for (size_t i = 0; i < s.n; ++i) mean += s.point[q].weight * s.point[q].n[i] * in.pressure_change[S(in.mesh->cell_nodes[in.mesh->start[c] + i])];
-      p = in.biot[c] * mean / s.volume;
-    }
-  }
+  if (!in.biot.empty()) p = in.biot[c] * cell_pressure(in, c, s);
   if (!in.expansion.empty()) p += 3 * moduli(in.rock[c]).bulk * in.expansion[c] * in.temperature_change[c];
   return p;
 }
@@ -600,7 +600,7 @@ std::shared_ptr<System> build(const Input& in) {
   for (size_t d = 0; d < dofs; ++d)
     if (links.gone[d]) add_entry(A, static_cast<int>(d), static_cast<int>(d), 1);
   for (auto& c : contacts) y.friction = y.friction || !c.law.bonded;
-  if (y.friction) y.rock = A;
+  if (y.friction || in.plastic) y.rock = A;
   for (size_t k = 0; k < contacts.size(); ++k) add_contact(A, jumps[k], [&](size_t a, size_t b) { return contacts[k].stiffness(a, b); });
   for (auto& f : in.fixed) y.held.push_back(3 * f.node + f.direction);
   std::sort(y.held.begin(), y.held.end());
@@ -747,6 +747,42 @@ class Sliding final : public Preconditioner {
   std::vector<Turn> turn_;
   mutable std::vector<double> work_;
 };
+/// Strain at an integration point, with the change of volume averaged over the cell; the last three engineering shear.
+fem::Stress6 strain_at(const VolumeMesh& m, size_t c, const fem::CellShape& s, const fem::CellPoint& q, const std::vector<double>& u) {
+  double d[3][3] = {}, mean = 0;
+  for (size_t i = 0; i < s.n; ++i)
+    for (size_t a = 0; a < 3; ++a) {
+      const double v = u[3 * S(m.cell_nodes[m.start[c] + i]) + a];
+      mean += v * at(s.mean[i], a);
+      for (size_t b = 0; b < 3; ++b) d[a][b] += v * at(q.g[i], b);
+    }
+  const double shift = (mean - d[0][0] - d[1][1] - d[2][2]) / 3;
+  return {d[0][0] + shift, d[1][1] + shift, d[2][2] + shift, d[0][1] + d[1][0], d[0][2] + d[2][0], d[1][2] + d[2][1]};
+}
+/// Row d (movement of node i) of the matrix that gives those strains.
+std::array<std::array<double, 24>, 6> strain_rows(const fem::CellShape& s, const fem::CellPoint& q) {
+  std::array<std::array<double, 24>, 6> B{};
+  for (size_t i = 0; i < s.n; ++i)
+    for (size_t a = 0; a < 3; ++a) {
+      const size_t j = 3 * i + a;
+      const double shift = (at(s.mean[i], a) - at(q.g[i], a)) / 3;
+      for (size_t k = 0; k < 3; ++k) B[k][j] = shift + (k == a ? at(q.g[i], a) : 0);
+      if (a != 2) B[3][j] = at(q.g[i], 1 - a);
+      if (a != 1) B[4][j] = at(q.g[i], 2 - a);
+      if (a != 0) B[5][j] = at(q.g[i], 3 - a);
+    }
+  return B;
+}
+/// What yielding takes from the elastic forces of the cells, and from their stiffness.
+struct Yielding {
+  std::vector<size_t> cells;                 // that can yield
+  std::vector<fem::Stress6> stress;          // start plus what the skeleton carries, 8 per cell, as State
+  std::vector<fem::Stress6> start;           // before the change
+  std::vector<double> plastic;
+  std::vector<char> yields;                  // per cell
+  std::vector<std::array<double, 24>> force; // per entry of `cells`: plastic less elastic
+  std::vector<std::array<double, 576>> stiffness;
+};
 double size_of(const std::vector<double>& v) { return std::sqrt(dot(v, v)); }
 }  // namespace
 
@@ -760,7 +796,7 @@ Result solve(const Input& in, State* state) {
     for (auto& f : in.fixed) held.push_back(3 * f.node + f.direction);
     std::sort(held.begin(), held.end());
     if (system->A.rows != dofs) refuse("the state belongs to another mesh");
-    if (held != system->held) system = nullptr;
+    if (held != system->held || (in.plastic && system->rock.rows == 0)) system = nullptr;
   }
   if (!system) system = build(in);
   if (state) state->system = system;
@@ -860,7 +896,122 @@ Result solve(const Input& in, State* state) {
              "): slip starts in a patch of " + fmt_fixed(patch, 1) + " m, which must span three cells, and the cells there measure " + fmt_fixed(size, 1) + " m");
   }
   auto failed = [&](const std::string& why) { throw Error(ErrorCode::Build, "mechanics: " + why); };
-  if (!system->friction) {
+  // plastic rock: where each step starts from
+  Yielding y;
+  std::vector<double> u_before;
+  if (in.plastic) {
+    if (in.plastic->strength.size() != m.cells() || !in.plastic->before) refuse("plastic rock needs its strength for every cell and the stress before the change");
+    for (size_t c = 0; c < m.cells(); ++c)
+      if (in.plastic->strength[c].ucs > 0 || in.plastic->strength[c].friction_angle > 0) y.cells.push_back(c);
+    y.force.resize(y.cells.size());
+    y.stiffness.resize(y.cells.size());
+    y.yields.assign(m.cells(), 0);
+    y.start.resize(8 * m.cells());
+    parallel_for(y.cells.size(), 256, [&](size_t a, size_t b) {
+      for (size_t k = a; k < b; ++k) {
+        const size_t c = y.cells[k];
+        const fem::CellShape s = fem::cell_shape(m, c);
+        for (size_t q = 0; q < s.points; ++q) {
+          Vec3 p;
+          for (size_t i = 0; i < s.n; ++i) p += m.nodes[S(m.cell_nodes[m.start[c] + i])] * s.point[q].n[i];
+          y.start[8 * c + q] = in.plastic->before(c, p);
+        }
+      }
+    });
+    if (state && !state->stress.empty()) {
+      y.stress = state->stress;
+      y.plastic = state->plastic_strain;
+      u_before = state->displacement;
+    } else {
+      y.stress = y.start;
+      y.plastic.assign(8 * m.cells(), 0.0);
+      u_before.assign(dofs, 0.0);
+    }
+  }
+  const std::vector<fem::Stress6> stress_before = y.stress;
+  const std::vector<double> plastic_before = y.plastic;
+  auto movement = [&] {
+    std::vector<double> u(dofs);
+    for (size_t d = 0; d < dofs; ++d) {
+      u[d] = constant[d];
+      links.each(d, [&](int k, double w) { u[d] += w * x[S(k)]; });
+    }
+    return u;
+  };
+  // Stress at the end of the step for the movement u. The deficit against the elastic stress is summed up from the first
+  // step on: internal force less that of the elastic rock = integral of B^T (stress - start - C strain).
+  auto yielding = [&](bool stiffness) {
+    const std::vector<double> u = movement();
+    std::vector<double> step(dofs);
+    for (size_t d = 0; d < dofs; ++d) step[d] = u[d] - u_before[d];
+    parallel_for(y.cells.size(), 64, [&](size_t a, size_t b) {
+      for (size_t k = a; k < b; ++k) {
+        const size_t c = y.cells[k];
+        const fem::CellShape s = fem::cell_shape(m, c);
+        fem::MohrCoulomb rock = in.plastic->strength[c];
+        rock.young = in.rock[c].young;
+        rock.poisson = in.rock[c].poisson;
+        const auto [bulk, shear] = moduli(in.rock[c]);
+        const double lame = bulk - 2 * shear / 3;
+        auto& F = y.force[k];
+        auto& K = y.stiffness[k];
+        F.fill(0);
+        bool any = false;
+        const size_t w = 3 * s.n;
+        // the skeleton carries C strain; what counts for strength is total stress plus pressure
+        const double shift = cell_pressure(in, c, s) - push(in, c, s);
+        auto shifted = [](fem::Stress6 v, double by) { v[0] += by; v[1] += by; v[2] += by; return v; };
+        for (size_t q = 0; q < s.points; ++q) {
+          const size_t at_point = 8 * c + q;
+          const auto e = strain_at(m, c, s, s.point[q], step), all = strain_at(m, c, s, s.point[q], u);
+          fem::Matrix6 C;
+          bool plastic = false;
+          y.stress[at_point] = shifted(fem::mohr_coulomb_step(rock, shifted(stress_before[at_point], shift), e, stiffness ? &C : nullptr, &plastic), -shift);
+          const fem::Stress6& start = y.start[at_point];
+          const double volume = all[0] + all[1] + all[2], volume_step = e[0] + e[1] + e[2];
+          fem::Stress6 less, flow;
+          double largest = 0;
+          for (size_t i = 0; i < 6; ++i) {
+            const double elastic = i < 3 ? lame * volume + 2 * shear * all[i] : shear * all[i], elastic_step = i < 3 ? lame * volume_step + 2 * shear * e[i] : shear * e[i];
+            less[i] = y.stress[at_point][i] - start[i] - elastic;
+            flow[i] = stress_before[at_point][i] + elastic_step - y.stress[at_point][i];  // C times the plastic strain of the step
+            largest = std::max(largest, std::fabs(less[i]));
+          }
+          // equivalent plastic shear strain: sqrt(2/3 e : e) of its deviator
+          const double p = (flow[0] + flow[1] + flow[2]) / 3;
+          double sum = 0;
+          for (size_t i = 0; i < 6; ++i) { const double d = (flow[i] - (i < 3 ? p : 0)) / (2 * shear); sum += (i < 3 ? 1 : 2) * d * d; }
+          y.plastic[at_point] = plastic_before[at_point] + (plastic ? std::sqrt(2.0 / 3 * sum) : 0);
+          if (plastic) {
+            if (!any && stiffness) K.fill(0);
+            any = true;
+          }
+          if (largest == 0 && !plastic) continue;
+          const auto B = strain_rows(s, s.point[q]);
+          for (size_t j = 0; j < w; ++j)
+            for (size_t i = 0; i < 6; ++i) F[j] += s.point[q].weight * B[i][j] * less[i];
+          if (!plastic || !stiffness) continue;
+          for (size_t i = 0; i < 6; ++i)
+            for (size_t l = 0; l < 6; ++l) C[i][l] -= i < 3 && l < 3 ? lame + (i == l ? 2 * shear : 0) : i == l ? shear : 0;
+          double CB[6][24];
+          for (size_t i = 0; i < 6; ++i)
+            for (size_t j = 0; j < w; ++j) {
+              double v = 0;
+              for (size_t l = 0; l < 6; ++l) v += C[i][l] * B[l][j];
+              CB[i][j] = v * s.point[q].weight;
+            }
+          for (size_t i = 0; i < w; ++i)
+            for (size_t j = 0; j < w; ++j) {
+              double v = 0;
+              for (size_t l = 0; l < 6; ++l) v += B[l][i] * CB[l][j];
+              K[i * w + j] += v;
+            }
+        }
+        y.yields[c] = any;
+      }
+    });
+  };
+  if (!system->friction && !in.plastic) {
     look();  // of the movements that are given
     fault_forces(right, -1);
     for (size_t d = 0; d < dofs; ++d)
@@ -886,20 +1037,32 @@ Result solve(const Input& in, State* state) {
     CsrMatrix A;
     std::unique_ptr<Preconditioner> M;
     std::vector<double> rest, step, forces(dofs);
-    double last = 1e300;
+    double last = 1e300, damped = 1;
     std::vector<FaultStatus> status;
+    std::ptrdiff_t yielding_before = -1;
     for (int it = 0; it < in.newton_iterations; ++it) {
       look();
       multiply(system->rock, x, rest);
       std::fill(forces.begin(), forces.end(), 0.0);
       fault_forces(forces, 1);
+      if (in.plastic) {
+        yielding(true);
+        for (size_t k = 0; k < y.cells.size(); ++k) {
+          const size_t c = y.cells[k];
+          for (size_t i = m.start[c]; i < m.start[c + 1]; ++i)
+            for (size_t a = 0; a < 3; ++a) links.each(3 * S(m.cell_nodes[i]) + a, [&](int d, double w) { forces[S(d)] += w * y.force[k][3 * (i - m.start[c]) + a]; });
+        }
+      }
       const double scale = size_of(right) + size_of(rest) + size_of(forces);
       for (size_t d = 0; d < dofs; ++d) rest[d] = links.gone[d] ? 0 : right[d] - rest[d] - forces[d];
       const double left = size_of(rest);
       r.residual = scale > 0 ? left / scale : 0;
       if (left <= in.newton_tolerance * scale) { r.converged = true; break; }
       ++r.newton_iterations;
-      bool plain = true, settled = status.size() == contacts.size();
+      bool plain = true, settled = !status.empty() || (contacts.empty() && it > 0);
+      const auto weak = in.plastic ? std::count(y.yields.begin(), y.yields.end(), 1) : 0;
+      settled = settled && status.size() == contacts.size() && weak == yielding_before;
+      yielding_before = weak;
       for (size_t k = 0; k < contacts.size(); ++k) {
         plain = plain && now[k].status == FaultStatus::Stick;
         settled = settled && now[k].status == status[k];
@@ -911,8 +1074,27 @@ Result solve(const Input& in, State* state) {
       inner.tolerance = settled ? std::max(in.linear.tolerance, 0.1 * in.newton_tolerance * scale / left) : 1e-3;
       step.assign(dofs, 0.0);
       LinearReport report;
-      if (plain) {
+      auto soften = [&](CsrMatrix& to) {
+        for (size_t k = 0; k < y.cells.size(); ++k) {
+          const size_t c = y.cells[k], w = 3 * (m.start[c + 1] - m.start[c]);
+          if (!y.yields[c]) continue;
+          const int* id = &m.cell_nodes[m.start[c]];
+          if (group_of_cell[c] < 0) {
+            for (size_t i = 0; i < w / 3; ++i)
+              for (size_t j = 0; j < w / 3; ++j) add_block(to, id[i], id[j], &y.stiffness[k][3 * i * w + 3 * j], w);
+            continue;
+          }
+          Condensed t;
+          for (size_t p = 0; p < w; ++p) t.add_row(links, 3 * S(id[p / 3]) + p % 3);
+          t.apply(to, [&](size_t p, size_t q) { return y.stiffness[k][p * w + q]; });
+        }
+      };
+      if (plain && weak == 0) {
         report = solve_cg(system->A, rest, step, inner, system->M.get());
+      } else if (plain) {  // the multigrid of the elastic rock still serves
+        A = system->A;
+        soften(A);
+        report = solve_bicgstab(A, rest, step, inner, system->M.get());
       } else {
         A = system->rock;
         for (size_t k = 0; k < contacts.size(); ++k) add_contact(A, jumps[k], [&](size_t a, size_t b) { return contacts[k].jump.area * now[k].smooth[a][b]; });
@@ -922,13 +1104,18 @@ Result solve(const Input& in, State* state) {
         M = std::make_unique<Sliding>(preconditioner(in, A, links, contacts, true), std::move(turn));
         A = system->rock;
         for (size_t k = 0; k < contacts.size(); ++k) add_contact(A, jumps[k], [&](size_t a, size_t b) { return contacts[k].jump.area * now[k].tangent[a][b]; });
+        soften(A);
         report = solve_bicgstab(A, rest, step, inner, M.get());
       }
       r.linear_iterations += report.iterations;
       if (!report.converged && !(report.residual < 1e-2)) break;
-      const double f = it > 12 && left > 0.5 * last ? 0.5 : 1.0;  // two states in turn: go half the way
+      damped = left > 2 * last ? std::max(0.125, 0.5 * damped) : it > 12 && left > 0.5 * last ? 0.5 : std::min(1.0, 2 * damped);  // two states in turn, or too far: go part of the way
       last = left;
-      for (size_t d = 0; d < dofs; ++d) x[d] += f * step[d];
+      for (size_t d = 0; d < dofs; ++d) x[d] += damped * step[d];
+    }
+    if (state && r.converged && in.plastic) {
+      state->stress = y.stress;
+      state->plastic_strain = y.plastic;
     }
     if (state && r.converged) {
       state->unknown = x;
@@ -967,6 +1154,24 @@ Result solve(const Input& in, State* state) {
   parallel_for(r.stress.size(), 1024, [&](size_t a, size_t b) {
     for (size_t c = a; c < b; ++c) std::tie(r.strain[c], r.stress[c]) = cell_response(in, c, u);
   });
+  if (in.plastic && !in.brief) {  // where rock yields, the stress is not the elastic one
+    r.plastic_strain.assign(m.cells(), 0.0);
+    r.yields = y.yields;
+    parallel_for(y.cells.size(), 256, [&](size_t a, size_t b) {
+      for (size_t k = a; k < b; ++k) {
+        const size_t c = y.cells[k];
+        const fem::CellShape s = fem::cell_shape(m, c);
+        const double p = push(in, c, s);
+        r.stress[c] = {-p, -p, -p, 0, 0, 0};
+        for (size_t q = 0; q < s.points; ++q) {
+          const fem::Stress6& start = y.start[8 * c + q];
+          const double w = s.point[q].weight / s.volume;
+          for (size_t i = 0; i < 6; ++i) r.stress[c][i] += w * (y.stress[8 * c + q][i] - start[i]);
+          r.plastic_strain[c] += w * y.plastic[8 * c + q];
+        }
+      }
+    });
+  }
   // what the supports carry: the forces of the rock on its nodes less all other loads
   r.reaction.assign(dofs, 0.0);
   std::vector<double> inner(m.cells() ? 3 * m.cell_nodes.size() : 0, 0.0);
@@ -985,6 +1190,9 @@ Result solve(const Input& in, State* state) {
       }
     }
   });
+  if (!in.brief)
+    for (size_t k = 0; k < y.cells.size(); ++k)
+      for (size_t p = 0; p < 3 * (m.start[y.cells[k] + 1] - m.start[y.cells[k]]); ++p) inner[3 * m.start[y.cells[k]] + p] += y.force[k][p];
   for (size_t q = 0; q < m.cell_nodes.size(); ++q)
     for (size_t a = 0; a < 3; ++a) {
       const size_t d = 3 * S(m.cell_nodes[q]) + a;
@@ -1019,7 +1227,7 @@ Result solve(const Input& in, State* state) {
     f.status = q.status;
     r.faults.push_back(f);
   }
-  if (state) state->displacement = u;
+  if (state && (r.converged || !in.plastic)) state->displacement = u;
   r.displacement = std::move(u);
   return r;
 }
