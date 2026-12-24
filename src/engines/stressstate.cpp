@@ -9,6 +9,7 @@
 
 #include "stratonix/core/error.hpp"
 #include "stratonix/core/util.hpp"
+#include "stratonix/engines/walls.hpp"
 
 namespace stratonix::geomech {
 namespace {
@@ -37,6 +38,38 @@ std::vector<double> outside(const StartInput& in, const std::vector<fem::OuterFa
     const auto s = in.field(S(f.cell), x);
     return upright(f) ? fem::traction(s, f.normal) : f.normal * s[2];
   });
+}
+/// Traction of the field through the faults, averaged at the nodes of wall 0 as the jumps are; mean of the two sides.
+std::vector<Start::Traction> field_on_faults(const StartInput& in) {
+  struct Sum { double area = 0; Vec3 force, normal; };
+  std::map<std::pair<int, int>, Sum> at;
+  const VolumeMesh& m = *in.mesh;
+  for (auto& p : fem::wall_points(m, *in.overlaps)) {
+    auto side = [&](int face) { return fem::traction(in.field(S(m.walls[S(face)].cell), p.position), p.normal); };
+    const Vec3 t = (side(p.face0) + side(p.face1)) * 0.5;
+    for (size_t a = 0; a < 4; ++a) {
+      if (p.node0[a] < 0) continue;
+      Sum& s = at[{p.fault, p.node0[a]}];
+      const double w = p.weight * p.n0[a];
+      s.area += w;
+      s.force += t * w;
+      s.normal += p.normal * w;
+    }
+  }
+  std::vector<Start::Traction> r;
+  for (auto& [key, s] : at) {
+    if (!(s.area > 0)) continue;  // as in fem::facing_nodes
+    const Vec3 t = s.force / s.area, n = normalized(s.normal);
+    r.push_back({-dot(t, n), t - n * dot(t, n)});
+  }
+  return r;
+}
+void add_springs(std::vector<Start::Traction>& t, const Result& s, double f = 1) {
+  t.resize(s.faults.size());
+  for (size_t k = 0; k < t.size(); ++k) {
+    t[k].normal += f * s.faults[k].normal;
+    t[k].shear += s.faults[k].traction * f;
+  }
 }
 Input base_input(const StartInput& in) {
   if (!in.mesh || !in.field) refuse("the start needs a mesh and a stress field");
@@ -100,6 +133,11 @@ Start balance(const StartInput& in, const std::vector<FixedDof>& fixed, State* s
   r.iterations = s.linear_iterations;
   r.converged = s.converged;
   for (double u : s.displacement) r.moved = std::max(r.moved, std::fabs(u));
+  if (in.overlaps && !in.overlaps->empty()) {
+    r.faults = field_on_faults(in);
+    if (r.faults.size() != s.faults.size()) refuse("the fault nodes of the start do not fit");
+    add_springs(r.faults, s);
+  }
   return r;
 }
 
@@ -123,6 +161,7 @@ Start gravity_and_strain(const StartInput& in) {
   r.iterations = s.linear_iterations;
   r.converged = s.converged;
   for (double u : s.displacement) r.moved = std::max(r.moved, std::fabs(u));
+  add_springs(r.faults, s);
   // the answer to a unit strain in each direction: the sides follow it, the base slides, the top is free
   q.force.clear();
   q.biot.clear();
@@ -138,6 +177,7 @@ Start gravity_and_strain(const StartInput& in) {
   for (auto& f : q.fixed)
     if (f.direction == 2) keep.push_back(f);
   std::array<std::vector<fem::Stress6>, 3> answer;
+  std::array<Result, 3> part;
   for (size_t k = 0; k < 3; ++k) {
     q.fixed = keep;
     for (int n : side) {
@@ -148,6 +188,7 @@ Start gravity_and_strain(const StartInput& in) {
     }
     s = solve(q);
     answer[k] = s.stress;
+    part[k].faults = s.faults;
     r.iterations += s.linear_iterations;
     r.converged = r.converged && s.converged;
     r.after = std::max(r.after, s.residual);
@@ -173,9 +214,50 @@ Start gravity_and_strain(const StartInput& in) {
     e[i] /= A[i][i];
     r.strain[i] = e[i] * 1e-3;
   }
+  for (size_t k = 0; k < 3; ++k) add_springs(r.faults, part[k], e[k]);
   for (size_t c = 0; c < m.cells(); ++c)
     for (size_t k = 0; k < 6; ++k) r.change[c][k] += e[0] * answer[0][c][k] + e[1] * answer[1][c][k] + e[2] * answer[2][c][k] - want[c][k];
   return r;
+}
+
+void weaken_cells(const VolumeMesh& m, const std::vector<Overlap>& overlaps, int fault, double normal_stiffness, double shear_stiffness, std::vector<Elastic>& rock) {
+  if (!(normal_stiffness > 0) || !(shear_stiffness > 0)) refuse("weak cells need normal and shear stiffnesses above 0");
+  // per wall face: the volume behind it over its area, and the mean of the same on the other wall
+  std::vector<double> depth(m.walls.size(), 0), other(m.walls.size(), 0), area(m.walls.size(), 0);
+  std::map<int, double> on;  // per cell: its area on the fault
+  for (auto& o : overlaps) {
+    if (o.fault != fault) continue;
+    double a = 0;
+    for (size_t k = 1; k + 1 < o.polygon.size(); ++k)
+      a += 0.5 * ((o.polygon[k][0] - o.polygon[0][0]) * (o.polygon[k + 1][1] - o.polygon[0][1]) - (o.polygon[k][1] - o.polygon[0][1]) * (o.polygon[k + 1][0] - o.polygon[0][0]));
+    a *= o.area_factor;
+    for (int f : {o.face0, o.face1}) {
+      area[S(f)] += a;
+      on[m.walls[S(f)].cell] += a;
+    }
+  }
+  for (size_t f = 0; f < m.walls.size(); ++f)
+    if (area[f] > 0) depth[f] = cell_volume(m, S(m.walls[f].cell)) / on[m.walls[f].cell];
+  for (auto& o : overlaps) {
+    if (o.fault != fault) continue;
+    double a = 0;
+    for (size_t k = 1; k + 1 < o.polygon.size(); ++k)
+      a += 0.5 * ((o.polygon[k][0] - o.polygon[0][0]) * (o.polygon[k + 1][1] - o.polygon[0][1]) - (o.polygon[k][1] - o.polygon[0][1]) * (o.polygon[k + 1][0] - o.polygon[0][0]));
+    a *= o.area_factor;
+    other[S(o.face0)] += a / area[S(o.face0)] * depth[S(o.face1)];
+    other[S(o.face1)] += a / area[S(o.face1)] * depth[S(o.face0)];
+  }
+  std::map<int, double> band;  // per cell: thickness of the band there, both sides
+  for (size_t f = 0; f < m.walls.size(); ++f)
+    if (area[f] > 0) band[m.walls[f].cell] += (depth[f] + other[f]) * area[f] / on[m.walls[f].cell];
+  for (auto& [c, h] : band) {
+    Elastic& e = rock[S(c)];
+    const double shear = e.young / (2 * (1 + e.poisson)), press = e.young * (1 - e.poisson) / ((1 + e.poisson) * (1 - 2 * e.poisson));
+    const double g = 1 / (1 / shear + 1 / (shear_stiffness * h)), p = 1 / (1 / press + 1 / (normal_stiffness * h));
+    if (!(p > 1.34 * g)) refuse("weak cells: the normal stiffness is too low against the shear stiffness for an elastic band");
+    e.poisson = (p - 2 * g) / (2 * (p - g));
+    e.young = 2 * g * (1 + e.poisson);
+  }
 }
 
 VolumeMesh move_sides_outward(const VolumeMesh& m, const std::vector<fem::OuterFace>& faces, double factor, int rings) {

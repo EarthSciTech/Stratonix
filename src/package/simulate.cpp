@@ -80,9 +80,13 @@ class Run {
   geomech::Input mech_;                    // rock, supports and faults; the loads change
   geomech::Start start_;
   geomech::State state_;                   // keeps the equations between the output times
-  struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; };  // stress and strain: the change, compression positive
+  struct Moved { std::vector<double> u; std::vector<fem::Stress6> stress, strain; std::vector<geomech::FaultNodeResult> faults; std::vector<double> higher; };  // stress and strain: the change, compression positive; higher: of the walls' pressures over the one used, per fault node
   std::map<std::string, std::vector<Moved>> moved_;  // by the kind of side
   struct Drained { fem::Stress6 stress{}; double pressure = 0; };
+  std::vector<fem::WallJump> fault_node_;  // the fault nodes, in the order of the results
+  std::vector<geomech::FaultPoint> law_;   // per fault node, before injection
+  std::map<std::pair<int, int>, size_t> node_at_;  // fault, node of wall 0: its fault node
+  std::vector<char> frictional_;           // per fault of the mesh
 
   void say(const std::string& s) { text_ += s + "\n"; }
   void check(const std::string& id, const std::string& name, const std::string& subject, double value, double tolerance, const std::string& unit, bool passed, const std::string& detail, bool info = false) {
@@ -107,7 +111,28 @@ class Run {
   Drained given(size_t cell, const Vec3& x) const;
   Drained before(size_t cell, const Vec3& x) const;
   geomech::FaultPoint fault_law(int fault) const;
+  const desc::SimFaultDesc* fault_desc(int fault) const;
+  void start_faults();
+  /// Sets the pressures of a load, over the nodes; returns what the higher wall adds to the pressure used, per fault node.
+  std::vector<double> set_pressure(geomech::Input& in, const std::vector<double>& change) const;
+  bool advance(geomech::Input& in, geomech::State& state, const std::vector<double>& from, const std::vector<double>& to, geomech::Result& r, int parts, int& steps) const;
+  void slipped();
   std::pair<double, double> strength(int fault) const;  // friction coefficient, cohesion
+  /// A value of the fault nodes on every wall face: the mean over its corners, and on wall 1 of the faces it meets.
+  template <class F> std::vector<double> on_faces(const std::vector<geomech::FaultNodeResult>& r, F value) const {
+    std::vector<double> v(m_.walls.size(), 0.0);
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (m_.walls[i].wall != 0) continue;
+      double n = 0;
+      for (int k : m_.walls[i].node)
+        if (const auto it = node_at_.find({m_.walls[i].fault, k}); it != node_at_.end()) { v[i] += value(r[it->second]); ++n; }
+      if (n > 0) v[i] /= n;
+    }
+    const auto other = face_partner(v);
+    for (size_t i = 0; i < v.size(); ++i)
+      if (m_.walls[i].wall != 0) v[i] = other[i];
+    return v;
+  }
   std::vector<double> face_partner(const std::vector<double>& on_faces) const;
   std::vector<std::pair<std::array<double, 2>, fem::WallPoint>> fixed_points() const;
   void write();
@@ -760,14 +785,25 @@ Run::Drained Run::before(size_t cell, const Vec3& x) const {
   for (size_t k = 0; k < 6; ++k) r.stress[k] -= start_.change[cell][k];
   return r;
 }
+const desc::SimFaultDesc* Run::fault_desc(int fault) const {
+  for (auto& f : M_.faults)
+    if (f.fault == m_.fault_names[Z(fault)]) return &f;
+  return nullptr;
+}
 geomech::FaultPoint Run::fault_law(int fault) const {
   geomech::FaultPoint p;
   p.normal_stiffness = p.shear_stiffness = kBonded;
-  for (auto& f : M_.faults)
-    if (f.fault == m_.fault_names[Z(fault)]) {
-      if (f.normal_stiffness.present) p.normal_stiffness = f.normal_stiffness.si();
-      if (f.shear_stiffness.present) p.shear_stiffness = f.shear_stiffness.si();
-    }
+  const auto* f = fault_desc(fault);
+  if (!f || f->model == "weak_cells") return p;  // there the cells give instead
+  if (f->normal_stiffness.present) p.normal_stiffness = f->normal_stiffness.si();
+  if (f->shear_stiffness.present) p.shear_stiffness = f->shear_stiffness.si();
+  if (f->model != "friction") return p;
+  p.bonded = false;
+  p.friction = f->friction.si();
+  p.cohesion = f->cohesion.si();
+  if (f->tensile.present) p.tensile = f->tensile.si();
+  if (f->dilation_angle.present) p.dilation = f->dilation_angle.si();
+  if (f->weakening_slip.present) { p.friction_after = f->friction_after.si(); p.weakening_slip = f->weakening_slip.si(); }
   return p;
 }
 std::pair<double, double> Run::strength(int fault) const {
@@ -810,7 +846,11 @@ void Run::initial_stress() {
   in.gravity = kGravity;
   in.linear.tolerance = 1e-10;
   in.field = [this](size_t cell, const Vec3& x) { return fem::flip_sign(given(cell, x).stress); };
-  in.fault = [this](int f, const Vec3&) { return fault_law(f); };
+  in.fault = [this](int f, const Vec3&) {  // while the balance is found, no fault slides
+    auto p = fault_law(f);
+    p.bonded = true;
+    return p;
+  };
   const auto faces = fem::outer_faces(m_);
   double top = 0;
   for (auto& f : faces) {
@@ -826,9 +866,16 @@ void Run::initial_stress() {
   mech_.linear.tolerance = 1e-10;
   mech_.mesh = &m_;
   mech_.overlaps = &overlaps_;
-  mech_.rock = in.rock;
   mech_.biot = rock_.biot;
-  mech_.fault = in.fault;
+  mech_.fault = [this](int f, const Vec3&) { return fault_law(f); };
+  bool friction = false;
+  for (size_t f = 0; f < m_.fault_names.size(); ++f) {
+    const auto* q = fault_desc(static_cast<int>(f));
+    frictional_.push_back(q && q->model == "friction");
+    friction = friction || frictional_.back();
+    if (q && q->model == "weak_cells") geomech::weaken_cells(m_, overlaps_, static_cast<int>(f), q->normal_stiffness.si(), q->shear_stiffness.si(), in.rock);
+  }
+  mech_.rock = in.rock;
   mech_.fixed = geomech::supports(m_, faces);
 
   // the wells: what the stress block gives in the cells they pass, down to the end of an earth model's profile
@@ -850,7 +897,7 @@ void Run::initial_stress() {
   const bool balance = M_.stress_method != "gravity_and_strain";
   if (!salt.empty()) in.equal_stress = salt_;
   if (balance) {
-    start_ = geomech::balance(in, mech_.fixed, salt.empty() ? &keep : nullptr);
+    start_ = geomech::balance(in, mech_.fixed, salt.empty() && !friction ? &keep : nullptr);
     say("  method: the stress block's stress in every cell, brought into balance elastically (equation 13)");
     say("  largest force without balance before: " + num(100 * start_.before) + " % of the largest weight at a node; largest elastic movement to remove it " + num(start_.moved) + " m, not kept");
   } else {
@@ -913,18 +960,90 @@ void Run::initial_stress() {
 
   // C53: no pressure change, no movement
   mech_.pressure_change.assign(m_.nodes.size(), 0.0);
+  start_faults();
   const auto zero = geomech::solve(mech_, &keep);
-  double u = 0, slip = 0;
+  double u = 0, slip = 0, beyond = 0, area = 0;
+  Vec3 where;
   for (double v : zero.displacement) u = std::max(u, std::fabs(v));
-  for (auto& f : zero.faults) slip = std::max(slip, norm(f.slip));
-  check("C53", "no pressure change, no movement", "mesh", std::max(u, slip), 1e-9, "m", u <= 1e-9 && slip <= 1e-9, "largest movement " + num(u) + " m, largest slip " + num(slip) + " m");
-  state_ = std::move(keep);
+  for (auto& f : zero.faults) {
+    if (f.status != geomech::FaultStatus::Stick) beyond += f.area;
+    area += f.area;
+    if (const double s = norm(f.slip); s > slip) { slip = s; where = f.x; }
+  }
+  check("C53", "no pressure change, no movement", "mesh", std::max(u, slip), 1e-9, "m", zero.converged && u <= 1e-9 && slip <= 1e-9,
+        "largest movement " + num(u) + " m, largest slip " + num(slip) + " m" +
+            (beyond > 0 ? ": the stress before injection is beyond the friction of " + fmt_fixed(100 * beyond / area, 1) + " % of the faults, by area, most near " + spot(where) + "; compare stress and friction" : std::string()));
+  state_.system = keep.system;
+}
+
+/// The strength and the start of every fault node (section 8): traction of the balanced stress, pressure before injection.
+void Run::start_faults() {
+  if (overlaps_.empty()) return;
+  const auto points = fem::wall_points(m_, overlaps_);
+  fault_node_ = fem::facing_nodes(points);
+  if (fault_node_.size() != start_.faults.size()) throw Error(ErrorCode::Internal, "simulate: the fault nodes do not fit the balanced stress");
+  // the pressure before injection, averaged at the nodes as the tractions are
+  std::map<std::pair<int, int>, std::array<double, 2>> mean;
+  for (auto& p : points) {
+    const double here = given(Z(m_.walls[Z(p.face0)].cell), p.position).pressure;
+    for (size_t a = 0; a < 4; ++a)
+      if (p.node0[a] >= 0) {
+        auto& s = mean[{p.fault, p.node0[a]}];
+        s[0] += p.weight * p.n0[a];
+        s[1] += p.weight * p.n0[a] * here;
+      }
+  }
+  for (size_t k = 0; k < fault_node_.size(); ++k) {
+    const auto& j = fault_node_[k];
+    auto p = fault_law(j.fault);
+    const auto& s = mean.at({j.fault, j.node});
+    p.pressure0 = p.pressure = s[1] / s[0];
+    p.normal0 = start_.faults[k].normal - p.pressure0;
+    p.shear0 = start_.faults[k].shear;
+    law_.push_back(p);
+    node_at_[{j.fault, j.node}] = k;
+  }
+  mech_.fault_nodes = law_;
+}
+std::vector<double> Run::set_pressure(geomech::Input& in, const std::vector<double>& change) const {
+  std::copy(change.begin(), change.end(), in.pressure_change.begin());
+  std::vector<double> extra;
+  for (size_t k = 0; k < fault_node_.size(); ++k) {
+    const auto& j = fault_node_[k];
+    double here = 0, there = 0;
+    for (auto& [n, w] : j.weight) (n == j.node ? here : there) += (n == j.node ? 1.0 : w) * change[Z(n)];
+    const auto* q = fault_desc(j.fault);
+    const double high = std::max(here, there), used = q && q->pressure == "higher" ? high : 0.5 * (here + there);
+    in.fault_nodes[k].pressure = law_[k].pressure0 + used;
+    extra.push_back(high - used);
+  }
+  return extra;
+}
+/// One load step; halved, up to 32 parts, where the faults do not settle.
+bool Run::advance(geomech::Input& in, geomech::State& state, const std::vector<double>& from, const std::vector<double>& to, geomech::Result& r, int parts, int& steps) const {
+  set_pressure(in, to);
+  r = geomech::solve(in, &state);
+  ++steps;
+  if (r.converged || parts >= 32) return r.converged;
+  std::vector<double> half(to.size());
+  for (size_t k = 0; k < half.size(); ++k) half[k] = 0.5 * (from[k] + to[k]);
+  return advance(in, state, from, half, r, 2 * parts, steps) && advance(in, state, half, to, r, 2 * parts, steps);
 }
 
 /// Section 7.2: movement, strain and stress from the pressure change at every output time.
 void Run::respond() {
   say("\nMechanics");
-  say("  the pressure change of every output time is the load (equation 14); no movement across the sides, base fixed" + std::string(m_.walls.empty() ? "" : ", bonded faults"));
+  const bool friction = std::any_of(frictional_.begin(), frictional_.end(), [](char f) { return f; });
+  say("  the pressure change of every output time is the load (equation 14); no movement across the sides, base fixed" + std::string(m_.walls.empty() || friction ? "" : ", bonded faults"));
+  for (size_t f = 0; f < m_.fault_names.size(); ++f) {
+    const auto* q = fault_desc(static_cast<int>(f));
+    if (!q || q->model.empty() || q->model == "bonded") continue;
+    if (q->model == "weak_cells") say("  fault " + q->fault + ": a band of weak cells for " + num(q->normal_stiffness.si() / 1e9) + " and " + num(q->shear_stiffness.si() / 1e9) + " GPa/m (normal, shear); it shows no slip");
+    else
+      say("  fault " + q->fault + ": friction " + num(q->friction.si()) + (q->weakening_slip.present ? " falling to " + num(q->friction_after.si()) + " over " + num(q->weakening_slip.si()) + " m of slip" : "") + ", cohesion " + mpa(q->cohesion.si()) + " MPa, stiffness " +
+          num(q->normal_stiffness.si() / 1e9) + " and " + num(q->shear_stiffness.si() / 1e9) + " GPa/m (normal, shear)" + (q->dilation_angle.present ? ", dilation " + num(q->dilation_angle.si() * 180 / 3.14159265358979323846) + " deg" : "") +
+          (q->tensile.present ? ", tensile strength " + mpa(q->tensile.si()) + " MPa" : "") + "; pressure in the fault: " + (q->pressure == "higher" ? "the higher of its walls" : "the mean of its walls"));
+  }
   say("  sides   time (yr)  highest uplift of the top (mm)  largest movement (mm)  largest change of total stress: east-west, north-south, vertical (MPa)");
   std::set<int> top;
   for (auto& f : fem::outer_faces(m_))
@@ -932,12 +1051,30 @@ void Run::respond() {
       for (int n : f.node)
         if (n >= 0) top.insert(n);
   auto pad = [](std::string s, size_t n) { while (s.size() < n) s = " " + s; return s; };
-  for (auto& c : cases_)
+  for (auto& c : cases_) {
+    geomech::State state;
+    state.system = state_.system;
+    std::vector<double> last(m_.nodes.size(), 0.0);
+    double excess = -1e300;
+    std::string where;
     for (size_t t = 0; t < c.flow.at_times.size(); ++t) {
-      mech_.pressure_change = c.flow.at_times[t];
-      auto r = geomech::solve(mech_, &state_);
-      check("C55", "mechanics solved", c.name + " sides, " + num(M_.times.si(t) / kYearS) + " yr", r.residual, 1e-8, "share", r.converged && r.residual <= 1e-8, std::to_string(r.linear_iterations) + " iterations; forces left without balance over the forces applied");
       Moved v;
+      geomech::Result r;
+      int steps = 0;
+      const bool done = advance(mech_, state, last, c.flow.at_times[t], r, 1, steps);
+      last = c.flow.at_times[t];
+      if (!fault_node_.empty()) v.higher = set_pressure(mech_, last);
+      check("C55", "mechanics solved", c.name + " sides, " + num(M_.times.si(t) / kYearS) + " yr", r.residual, 1e-8, "share", done && r.residual <= 1e-8,
+            (friction ? std::to_string(steps) + " load steps; the last with " + std::to_string(r.newton_iterations) + " Newton steps and " : "") + std::to_string(r.linear_iterations) + " iterations; forces left without balance over the forces " + (friction ? "acting" : "applied") +
+                (done ? "" : "; the run stopped and the unconverged step is not written"));
+      if (!done) { r_.converged = false; break; }
+      for (auto& f : r.faults) {
+        if (!frictional_[Z(f.fault)] || f.status == geomech::FaultStatus::Open) continue;
+        const auto* q = fault_desc(f.fault);
+        const double over = std::max(f.shear - f.strength, -f.normal - (q->tensile.present ? q->tensile.si() : 0.0));
+        if (over > excess) { excess = over; where = "fault " + q->fault + " near " + spot(f.x) + " after " + num(M_.times.si(t) / kYearS) + " yr"; }
+      }
+      v.faults = std::move(r.faults);
       v.u = std::move(r.displacement);
       double up = -1e300, move = 0, most[3] = {0, 0, 0};
       for (int n : top) up = std::max(up, v.u[3 * Z(n) + 2]);
@@ -951,6 +1088,37 @@ void Run::respond() {
       say("  " + c.name + std::string(8 - std::min<size_t>(8, c.name.size()), ' ') + pad(num(M_.times.si(t) / kYearS), 9) + pad(fmt_fixed(1000 * up, 2), 26) + pad(fmt_fixed(1000 * move, 2), 24) + "        " + mpa(most[0]) + ", " + mpa(most[1]) + ", " + mpa(most[2]));
       moved_[c.name].push_back(std::move(v));
     }
+    if (friction && excess > -1e300)
+      check("C54", "friction limit, and no tension on closed faults", c.name + " sides", std::max(excess, 0.0) / kMPa, 1e-6, "MPa", excess <= 1.0, "largest shear stress over the strength, or tension over the tensile strength; closest at " + where);
+  }
+  if (friction) slipped();
+}
+
+/// Sliding and open area, slip and opening of the frictional faults.
+void Run::slipped() {
+  say("\nSlip on frictional faults");
+  say("  sides   fault            time (yr)  sliding (% of area)  open (%)  largest slip (mm)  largest opening (mm)  where the slip is largest");
+  auto pad = [](std::string s, size_t n, bool right = true) { while (s.size() < n) s = right ? " " + s : s + " "; return s; };
+  for (auto& c : cases_)
+    for (size_t t = 0; t < moved_[c.name].size(); ++t)
+      for (size_t f = 0; f < m_.fault_names.size(); ++f) {
+        if (!frictional_[f]) continue;
+        FaultSlip s;
+        s.sides = c.name;
+        s.fault = m_.fault_names[f];
+        s.time = M_.times.si(t);
+        for (auto& q : moved_[c.name][t].faults) {
+          if (Z(q.fault) != f) continue;
+          s.area += q.area;
+          if (q.status == geomech::FaultStatus::Slip) s.sliding += q.area;
+          if (q.status == geomech::FaultStatus::Open) s.open += q.area;
+          s.opening = std::max(s.opening, q.opening);
+          if (const double d = norm(q.slip); d > s.slip) { s.slip = d; s.where = q.x; }
+        }
+        say("  " + pad(s.sides, 8, false) + pad(s.fault, 16, false) + pad(num(s.time / kYearS), 10) + pad(fmt_fixed(100 * s.sliding / s.area, 2), 21) + pad(fmt_fixed(100 * s.open / s.area, 2), 10) + pad(fmt_fixed(1000 * s.slip, 3), 19) + pad(fmt_fixed(1000 * s.opening, 3), 22) + "  " +
+            (s.slip > 0 ? spot(s.where) : "-"));
+        r_.slips.push_back(s);
+      }
 }
 
 /// The value on the other wall for every wall face, by the area they share.
@@ -1006,7 +1174,7 @@ void Run::stability() {
     for (auto& s : M_.faults)
       if (s.fault == m_.fault_names[f]) higher[f] = s.pressure == "higher";
   // `change` per cell (compression positive), pressure change per wall face
-  auto look = [&](const std::string& sides, double time, const std::vector<fem::Stress6>* change, const std::vector<double>* dp) {
+  auto look = [&](const std::string& sides, double time, const std::vector<fem::Stress6>* change, const std::vector<double>* dp, const std::vector<geomech::FaultNodeResult>* nodes, const std::vector<double>* higher_by) {
     std::vector<FaultStress> r(nf);
     const std::vector<double> other = dp ? face_partner(*dp) : std::vector<double>();
     for (size_t f = 0; f < nf; ++f) { r[f].sides = sides; r[f].fault = m_.fault_names[f]; r[f].time = time; }
@@ -1024,14 +1192,29 @@ void Run::stability() {
       o.margin_higher = std::fmin(o.margin_higher, m2);
       if (std::isfinite(q.margin) && !(q.margin >= o.margin)) { o.margin = q.margin; o.normal = q.normal; o.shear = q.shear; o.where = face[i].mid; }
     }
+    // frictional faults: what the fault itself carries
+    for (size_t f = 0; f < nf; ++f)
+      if (frictional_[f]) { r[f].margin = r[f].margin_higher = r[f].normal = r[f].shear = r[f].tendency = kNaN; }
+    for (size_t k = 0; k < law_.size(); ++k) {
+      const size_t f = Z(fault_node_[k].fault);
+      if (!frictional_[f]) continue;
+      geomech::FaultNodeResult q;
+      if (nodes) q = (*nodes)[k];
+      else { q.normal = law_[k].normal0; q.shear = norm(law_[k].shear0); q.strength = law_[k].cohesion + law_[k].friction * q.normal; q.x = m_.nodes[Z(fault_node_[k].node)]; }
+      FaultStress& o = r[f];
+      const double left = std::min(q.normal, (q.strength - q.shear) / law_[k].friction);
+      if (q.normal > 0) o.tendency = std::fmax(o.tendency, q.shear / q.normal);
+      o.margin_higher = std::fmin(o.margin_higher, left - (higher_by ? (*higher_by)[k] : 0));
+      if (!(left >= o.margin)) { o.margin = left; o.normal = q.normal; o.shear = q.shear; o.where = q.x; }
+    }
     return r;
   };
-  for (auto& q : look("before", 0, nullptr, nullptr)) r_.stresses.push_back(q);
+  for (auto& q : look("before", 0, nullptr, nullptr, nullptr, nullptr)) r_.stresses.push_back(q);
   for (auto& c : cases_)
     for (size_t t = 0; t < moved_[c.name].size(); ++t)
-      for (auto& q : look(c.name, M_.times.si(t), &moved_[c.name][t].stress, &c.face[t])) r_.stresses.push_back(q);
+      for (auto& q : look(c.name, M_.times.si(t), &moved_[c.name][t].stress, &c.face[t], &moved_[c.name][t].faults, &moved_[c.name][t].higher)) r_.stresses.push_back(q);
   say("\nFaults with the calculated stress");
-  say("  each wall face with the stress of the rock behind it; pressure in the fault: the mean of the two walls (or the higher one where simulate.faults says so), and the higher one. The margin is the pressure change "
+  say("  bonded faults: each wall face with the stress of the rock behind it; frictional faults: what the fault carries. Pressure in the fault: the mean of the two walls (or the higher one where simulate.faults says so), and the higher one. The margin is the pressure change "
       "left to slip or opening with total stress held; below zero it is exceeded. Peaks at the corners of a reservoir that a fault cuts grow with finer cells: compare meshes at the points of fault_points_stress.csv");
   auto pad = [](std::string s, size_t n, bool right = true) { while (s.size() < n) s = right ? " " + s : s + " "; return s; };
   say("  sides   fault            time (yr)  margin (MPa)  with the higher pressure  normal stress  shear stress  highest slip tendency  where");
@@ -1058,18 +1241,37 @@ void Run::stability() {
     in.biot.push_back(0);
   }
   in.fixed = geomech::supports(wide, fem::outer_faces(wide));
-  geomech::State state;
+  in.pressure_change.assign(wide.nodes.size(), 0.0);
+  const bool friction = std::any_of(frictional_.begin(), frictional_.end(), [](char f) { return f; });
+  std::shared_ptr<const geomech::System> system;
   for (auto& c : cases_) {
-    in.pressure_change = c.flow.at_times.back();
-    in.pressure_change.resize(wide.nodes.size(), 0.0);
-    const auto r = geomech::solve(in, &state);
+    if (moved_[c.name].size() != c.face.size()) continue;
+    geomech::State state;
+    state.system = system;
+    geomech::Result r;
+    std::vector<double> last(m_.nodes.size(), 0.0), higher_by;
+    bool done = true;
+    for (size_t t = friction ? 0 : c.face.size() - 1; t < c.face.size() && done; ++t) {  // slip depends on what came before
+      int steps = 0;
+      done = advance(in, state, last, c.flow.at_times[t], r, 1, steps);
+      last = c.flow.at_times[t];
+      higher_by = set_pressure(in, last);
+    }
+    system = state.system;
+    if (!done) { say("  sides at twice the distance, " + c.name + ": not solved"); continue; }
     std::vector<fem::Stress6> change;
     for (size_t k = 0; k < m_.cells(); ++k) change.push_back(fem::flip_sign(r.stress[k]));
-    const auto far = look(c.name, M_.times.si(c.face.size() - 1), &change, &c.face.back());
+    const auto far = look(c.name, M_.times.si(c.face.size() - 1), &change, &c.face.back(), &r.faults, &higher_by);
     for (auto& q : far)
       for (auto& p : r_.stresses)
         if (p.sides == q.sides && p.fault == q.fault && p.time == q.time)
           say("  sides at twice the distance, " + q.sides + ", fault " + q.fault + ", " + num(q.time / kYearS) + " yr: margin " + mpa(q.margin) + " MPa (" + (q.margin >= p.margin ? "+" : "") + mpa(q.margin - p.margin) + ")");
+    if (friction) {
+      double here = 0, there = 0;
+      for (auto& f : moved_[c.name].back().faults) here = std::max(here, frictional_[Z(f.fault)] ? norm(f.slip) : 0);
+      for (auto& f : r.faults) there = std::max(there, frictional_[Z(f.fault)] ? norm(f.slip) : 0);
+      say("  sides at twice the distance, " + c.name + ": largest slip " + fmt_fixed(1000 * there, 3) + " mm (" + fmt_fixed(1000 * here, 3) + " mm)");
+    }
   }
 }
 
@@ -1081,10 +1283,29 @@ void Run::write_stress(const fs::path& dir) {
            cell_text(q.tendency, 1.0, 4) + "," + (std::isfinite(q.margin) ? fmt_fixed(q.where.x, 1) + "," + fmt_fixed(q.where.y, 1) + "," + fmt_fixed(-q.where.z, 1) : ",,") + "\n";
     write_file(dir / "fault_stress.csv", t);
   }
+  if (!r_.slips.empty()) {
+    std::string t = "sides,fault,time_yr,area_m2,sliding_m2,open_m2,largest_slip_mm,largest_opening_mm,x_m,y_m,depth_m\n";
+    for (auto& s : r_.slips)
+      t += s.sides + "," + s.fault + "," + fmt_fixed(s.time / kYearS, 6) + "," + fmt_fixed(s.area, 0) + "," + fmt_fixed(s.sliding, 0) + "," + fmt_fixed(s.open, 0) + "," + fmt_fixed(1000 * s.slip, 4) + "," + fmt_fixed(1000 * s.opening, 4) + "," +
+           (s.slip > 0 ? fmt_fixed(s.where.x, 1) + "," + fmt_fixed(s.where.y, 1) + "," + fmt_fixed(-s.where.z, 1) : ",,") + "\n";
+    write_file(dir / "fault_slip.csv", t);
+    t = "sides,fault,time_yr,x_m,y_m,depth_m,area_m2,state,slip_mm,slip_x_mm,slip_y_mm,slip_up_mm,opening_mm,effective_normal_stress_mpa,shear_stress_mpa,strength_mpa,margin_mpa\n";
+    for (auto& c : cases_)
+      for (size_t q = 0; q < moved_[c.name].size(); ++q)
+        for (size_t k = 0; k < law_.size(); ++k) {
+          const auto& f = moved_[c.name][q].faults[k];
+          if (!frictional_[Z(f.fault)]) continue;
+          t += c.name + "," + m_.fault_names[Z(f.fault)] + "," + fmt_fixed(M_.times.si(q) / kYearS, 6) + "," + fmt_fixed(f.x.x, 1) + "," + fmt_fixed(f.x.y, 1) + "," + fmt_fixed(-f.x.z, 1) + "," + fmt_fixed(f.area, 0) + "," +
+               (f.status == geomech::FaultStatus::Stick ? "stick" : f.status == geomech::FaultStatus::Slip ? "slip" : "open") + "," + fmt_fixed(1000 * norm(f.slip), 4) + "," + fmt_fixed(1000 * f.slip.x, 4) + "," + fmt_fixed(1000 * f.slip.y, 4) + "," +
+               fmt_fixed(1000 * f.slip.z, 4) + "," + fmt_fixed(1000 * f.opening, 4) + "," + cell_text(f.normal, kMPa, 4) + "," + cell_text(f.shear, kMPa, 4) + "," + cell_text(f.strength, kMPa, 4) + "," +
+               cell_text(std::min(f.normal, (f.strength - f.shear) / law_[k].friction), kMPa, 4) + "\n";
+        }
+    write_file(dir / "fault_nodes.csv", t);
+  }
   if (M_.fault_points.present && !overlaps_.empty()) {
-    std::string t = "sides,fault,along_m,down_dip_m,x_m,y_m,depth_m,time_yr,footwall_normal_mpa,footwall_shear_mpa,footwall_margin_mpa,hanging_wall_normal_mpa,hanging_wall_shear_mpa,hanging_wall_margin_mpa\n";
+    std::string t = "sides,fault,along_m,down_dip_m,x_m,y_m,depth_m,time_yr,footwall_normal_mpa,footwall_shear_mpa,footwall_margin_mpa,hanging_wall_normal_mpa,hanging_wall_shear_mpa,hanging_wall_margin_mpa,fault_normal_mpa,fault_shear_mpa,slip_mm,opening_mm\n";
     const auto points = fixed_points();
-    auto rows = [&](const std::string& sides, double time, const std::vector<fem::Stress6>* change, const std::vector<double>* dp) {
+    auto rows = [&](const std::string& sides, double time, const std::vector<fem::Stress6>* change, const std::vector<double>* dp, const std::vector<geomech::FaultNodeResult>* nodes) {
       for (auto& [uv, p] : points) {
         t += sides + "," + m_.fault_names[Z(p.fault)] + "," + fmt_fixed(uv[0], 0) + "," + fmt_fixed(uv[1], 0) + "," + fmt_fixed(p.position.x, 1) + "," + fmt_fixed(p.position.y, 1) + "," + fmt_fixed(-p.position.z, 1) + "," + fmt_fixed(time / kYearS, 6);
         double q[2] = {0, 0};
@@ -1105,12 +1326,26 @@ void Run::write_stress(const fs::path& dir) {
           const OnFault r = on_fault(s.stress, s.pressure + (higher ? std::max(q[0], q[1]) : 0.5 * (q[0] + q[1])), p.normal, mu, cohesion);
           t += "," + cell_text(r.normal, kMPa, 4) + "," + cell_text(r.shear, kMPa, 4) + "," + cell_text(r.margin, kMPa, 4);
         }
+        // what the fault itself carries, between the fault nodes
+        double sum = 0, normal = 0, open = 0;
+        Vec3 shear, slip;
+        for (size_t i = 0; i < 4; ++i) {
+          const auto it = p.node0[i] < 0 ? node_at_.end() : node_at_.find({p.fault, p.node0[i]});
+          if (it == node_at_.end()) continue;
+          const size_t k = it->second;
+          sum += p.n0[i];
+          normal += p.n0[i] * (nodes ? (*nodes)[k].normal : law_[k].normal0);
+          shear += (nodes ? (*nodes)[k].traction : law_[k].shear0) * p.n0[i];
+          if (nodes) { slip += (*nodes)[k].slip * p.n0[i]; open += p.n0[i] * (*nodes)[k].opening; }
+        }
+        if (sum > 0) t += "," + cell_text(normal / sum, kMPa, 4) + "," + cell_text(norm(shear) / sum, kMPa, 4) + "," + fmt_fixed(1000 * norm(slip) / sum, 4) + "," + fmt_fixed(1000 * open / sum, 4);
+        else t += ",,,,";
         t += "\n";
       }
     };
-    rows("before", 0, nullptr, nullptr);
+    rows("before", 0, nullptr, nullptr, nullptr);
     for (auto& c : cases_)
-      for (size_t q = 0; q < moved_[c.name].size(); ++q) rows(c.name, M_.times.si(q), &moved_[c.name][q].stress, &c.flow.at_times[q]);
+      for (size_t q = 0; q < moved_[c.name].size(); ++q) rows(c.name, M_.times.si(q), &moved_[c.name][q].stress, &c.flow.at_times[q], &moved_[c.name][q].faults);
     write_file(dir / "fault_points_stress.csv", t);
   }
   // the start: balanced stress, and what the balance changed
@@ -1199,7 +1434,7 @@ void Run::write() {
       for (auto& k : rock_.k) kh.push_back(k[0] / 9.869233e-16);
       std::vector<io::MeshValues> at_nodes{{"pressure_change_Pa", &c.flow.at_times[q], 0}}, in_cells{{"permeability_mD", &kh, 9}, {"porosity", &rock_.phi, 4}};
       std::vector<double> stress, strain;
-      if (const auto it = moved_.find(c.name); it != moved_.end()) {
+      if (const auto it = moved_.find(c.name); it != moved_.end() && q < it->second.size()) {
         const Moved& v = it->second[q];
         const auto field = fem::cell_means(m_, [&](size_t cell, const Vec3& x) { return before(cell, x).stress; });
         for (size_t cell = 0; cell < m_.cells(); ++cell)
@@ -1213,7 +1448,20 @@ void Run::write() {
       }
       io::write_vtu_cells(m_, dir / cells, at_nodes, in_cells);
       pc += "<DataSet timestep=\"" + yr + "\" part=\"0\" file=\"" + cells + "\"/>\n";
-      if (!m_.walls.empty()) io::write_vtu_walls(m_, dir / walls, {{"pressure_change_Pa", &c.face[q], 0}});
+      std::vector<io::MeshValues> on_walls{{"pressure_change_Pa", &c.face[q], 0}};
+      std::vector<std::vector<double>> v;
+      if (const auto it = moved_.find(c.name); it != moved_.end() && q < it->second.size()) {
+        using N = geomech::FaultNodeResult;
+        const auto& f = it->second[q].faults;
+        v = {on_faces(f, [](const N& a) { return a.normal; }), on_faces(f, [](const N& a) { return a.shear; }), on_faces(f, [](const N& a) { return norm(a.slip); }), on_faces(f, [](const N& a) { return a.opening; }),
+             on_faces(f, [](const N& a) { return a.status == geomech::FaultStatus::Stick ? 0.0 : 1.0; })};
+        on_walls.push_back({"effective_normal_stress_Pa", &v[0], 0});
+        on_walls.push_back({"shear_stress_Pa", &v[1], 0});
+        on_walls.push_back({"slip_m", &v[2], 7});
+        on_walls.push_back({"opening_m", &v[3], 7});
+        on_walls.push_back({"share_sliding_or_open", &v[4], 3});
+      }
+      if (!m_.walls.empty()) io::write_vtu_walls(m_, dir / walls, on_walls);
       pw += "<DataSet timestep=\"" + yr + "\" part=\"0\" file=\"" + walls + "\"/>\n";
     }
     const std::string end = "</Collection>\n</VTKFile>\n";
@@ -1225,8 +1473,6 @@ void Run::write() {
 SimulateResult Run::run() {
   if (!M_.present) throw Error(ErrorCode::InvalidArgument, "the description has no simulate block");
   if (M_.coupling == "two_way") throw Error(ErrorCode::NotImplemented, "simulate: two-way coupling is not implemented until part GM-8 (STX-TN-19)");
-  for (auto& f : M_.faults)
-    if (M_.coupling != "none" && f.model != "bonded" && !f.model.empty()) throw Error(ErrorCode::NotImplemented, "simulate: fault '" + f.fault + "': the model " + f.model + " is not implemented until part GM-7 (STX-TN-19)");
   if (!o_.restart.empty()) throw Error(ErrorCode::NotImplemented, "simulate: a restart is not implemented yet (STX-TN-19 section 14.1)");
   ensure_new_output_dir(out_);
   say("Stratonix simulation (STX-TN-19)");
@@ -1314,8 +1560,19 @@ void Run::figures() {
     }
     std::vector<fig::TimePanel> panels{{"Highest pressure change (MPa)", high}};
     if (!margin.empty()) panels.push_back({r_.stresses.empty() ? "Smallest margin (MPa)" : "Smallest margin, calculated stress (MPa)", margin});
-    put(fig::time_series_figure(c, "fault " + m_.fault_names[f], "Highest pressure change on the fault and what is left to slip or opening, at the output times", panels), "simulate_fault", m_.fault_names[f],
-        "fault " + m_.fault_names[f], "Highest pressure change and smallest margin against time.");
+    const bool slides = !frictional_.empty() && frictional_[f];
+    if (slides) {
+      std::vector<fig::TimeSeries> slip;
+      for (auto& k : cases_) {
+        fig::TimeSeries q{k.name + " sides", {0}, {0}};
+        for (auto& p : r_.slips)
+          if (p.sides == k.name && p.fault == m_.fault_names[f]) { q.time.push_back(p.time / kYearS); q.value.push_back(1000 * p.slip); }
+        slip.push_back(std::move(q));
+      }
+      panels.push_back({"Largest slip (mm)", slip});
+    }
+    put(fig::time_series_figure(c, "fault " + m_.fault_names[f], std::string("Highest pressure change on the fault, what is left to slip or opening") + (slides ? ", and slip" : "") + ", at the output times", panels), "simulate_fault", m_.fault_names[f],
+        "fault " + m_.fault_names[f], std::string("Highest pressure change, smallest margin") + (slides ? " and largest slip" : "") + " against time.");
   }
 }
 }  // namespace

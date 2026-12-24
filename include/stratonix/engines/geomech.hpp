@@ -22,6 +22,9 @@ struct TiedDofs { std::vector<int> nodes; int direction = 2; double force = 0; }
 struct FaultPoint {
   double normal_stiffness = 0, shear_stiffness = 0;  ///< Pa/m
   double friction = 0, cohesion = 0;                 ///< Pa
+  double tensile = 0;                                ///< effective tension it bears before it opens (Pa), at most cohesion / friction; once open, both are gone
+  double dilation = 0;                               ///< rad: opens by its tangent times the slip
+  double friction_after = 0, weakening_slip = 0;     ///< friction falls evenly to this value over this slip (m; 0: it stays)
   bool bonded = true;
   double normal0 = 0;       ///< effective normal stress at the start (compression positive, Pa)
   Vec3 shear0;              ///< shear traction at the start, on the footwall by the hanging wall (Pa)
@@ -42,9 +45,11 @@ struct Input {
   std::vector<FixedDof> fixed;
   std::vector<TiedDofs> tied;
   std::function<FaultPoint(int fault, const Vec3& x)> fault;  ///< faults of the mesh (needed with overlaps)
+  std::vector<FaultPoint> fault_nodes;      ///< the same for every fault node, in the order of Result::faults; goes before `fault`, but for the stiffnesses
   /// Extra traction through the walls, on the footwall by the hanging wall (tension positive, Pa); may be empty.
   std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;
-  double newton_tolerance = 1e-9;
+  double newton_tolerance = 1e-9;           ///< forces left without balance over the forces acting
+  int newton_iterations = 40;
   LinearOptions linear;
 };
 enum class FaultStatus { Stick, Slip, Open };
@@ -53,14 +58,24 @@ struct FaultNodeResult {
   Vec3 x;
   double area = 0;                       ///< m2
   double normal = 0, shear = 0;          ///< effective normal stress and size of the shear traction (Pa)
+  double strength = kNaN;                ///< shear stress the fault can bear now (Pa; frictional faults)
   Vec3 slip;                             ///< of the hanging wall against the footwall (m)
   double opening = 0;                    ///< m
   FaultStatus status = FaultStatus::Stick;
+  Vec3 traction, plane;                  ///< shear traction on the footwall by the hanging wall (Pa); unit normal from footwall to hanging wall
 };
 struct System;
-/// Carried from one load step to the next. While `system` is kept, only the loads may change between the calls: the
-/// mesh, the stiffnesses and the supports stay as they were in the first one.
-struct State { std::vector<double> displacement; std::vector<Vec3> slip; std::shared_ptr<const System> system; };
+/// Carried from one load step to the next. While `system` is kept, only loads, pressures and the distances of given
+/// movements may change between the calls: the mesh and the stiffnesses stay as they were in the first one.
+/// Per fault node: the slip so far, the opening it caused, and whether the fault has opened there.
+struct State {
+  std::vector<double> displacement;
+  std::vector<Vec3> slip;
+  std::vector<double> dilated;
+  std::vector<char> opened;
+  std::vector<double> unknown;           ///< where the next step starts from
+  std::shared_ptr<const System> system;
+};
 struct Result {
   std::vector<double> displacement;      ///< 3 per node (m)
   std::vector<fem::Stress6> stress;      ///< change of total stress, cell averages (tension positive, Pa)

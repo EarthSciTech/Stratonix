@@ -287,10 +287,10 @@ Pressure (part GM-5):
   works. Vertical flow is integrated at the corners of prisms, which avoids false undershoots in flat
   cells. Where a pressure still leaves the range of its neighbours, `run` takes the positive
   couplings of that node out and solves the step again (`Result::limited` counts these steps).
-- `package/simulate.hpp`: `run_simulate` joins the parts and writes the reports. Its checks (C46 to C53,
+- `package/simulate.hpp`: `run_simulate` joins the parts and writes the reports. Its checks (C46 to
   C55) are not `Check` plug-ins, because they need the run.
 
-Mechanics (part GM-6):
+Mechanics (parts GM-6 and GM-7):
 
 - `engines/fem.hpp`: cells ready for integration, with the change of volume averaged over the cell (B-bar), and
   nodal forces of stresses, faces and fault walls. Inside, tension is positive; `flip_sign` is the only
@@ -301,12 +301,18 @@ Mechanics (part GM-6):
   version, needed hundreds of iterations. Where faults cross, a node has several jumps: the first takes the
   node's place, the others that of a node they face. With a `State`, the matrix and its multigrid are kept
   while only loads change.
+- Frictional faults (`FaultPoint::bonded = false`): Newton steps on which nodes stick, slide or are open, with the
+  exact tangent. A sliding node makes the matrix unsymmetric, because its shear follows from its normal
+  stress. The preconditioner (`Sliding`) first adds friction times the normal row to the row along the fault, which
+  takes that dependence out; the symmetric multigrid then serves for BiCGStab. While nodes still change state, a
+  rough step is enough. `State` carries slip, dilation and lost strength from one load step to the next.
+  `Input::fault_nodes` gives strength and pressures by fault node; `Input::fault` still gives the stiffnesses.
 - The multigrid gets the six rigid movements and ties of stiffness over squared distance. Thin columns of
   cells make groups of three nodes with six unknowns each, so the next level would hardly be smaller;
   `MultigridOptions::shrink` joins such groups.
 - `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration
   points, not once per cell: a stress that grows evenly with depth is then in balance on any mesh. The
-  result is the field plus one correction per cell. `move_sides_outward` adds rings of cells behind the
+  result is the field plus one correction per cell, and the traction at every fault node. `move_sides_outward` adds rings of cells behind the
   outer sides.
 
 The compilers are told not to fuse multiplications and additions (`cmake/StratonixOptions.cmake`).

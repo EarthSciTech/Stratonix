@@ -1102,7 +1102,7 @@ starts the rock column at its first 10-ft sample below the air gap).
 calculates how pressure spreads from wells through a mesh with clean faults, and how much of the
 pressure change to fault slip is left. With `mechanics: {coupling: one_way}` it also calculates the
 movement of the rock and the change of its stress. `stratonix build` only checks the block. Example:
-`injection_near_fault` (about one minute). Faults that slide and two-way coupling are not built yet.
+`injection_near_fault` (about one minute). Two-way coupling is not built yet.
 
 - **Mesh** (`simulate.mesh`). `source: generate` makes it from the model: give the cell size at faults,
   at wells and far away, the thickest layer (`layers.default`, and thinner ones by unit), and the rock
@@ -1125,8 +1125,18 @@ movement of the rock and the change of its stress. `stratonix build` only checks
 - **Sides.** Every run is made twice, with the outer sides held at the initial pressure (open) and closed.
 - **Mechanics** (`mechanics: {coupling: one_way}`). Every unit then needs `young`, `poisson`, `biot` and
   `density`. The pressure change is the load. No rock moves across the outer sides, the base is fixed,
-  the top is free, and faults are bonded: their walls are held together by springs, 1000 GPa/m unless
-  `normal_stiffness` and `shear_stiffness` are given.
+  the top is free, and faults are bonded unless `simulate.faults` says otherwise: their walls are held
+  together by springs, 1000 GPa/m unless `normal_stiffness` and `shear_stiffness` are given.
+- **Faults that slide** (`model: friction` in `simulate.faults`). Give `friction`, `cohesion` and both stiffnesses.
+  A point sticks until its shear stress reaches cohesion plus friction times the effective normal stress; then
+  it slides, and the rock around it takes over the rest. The pressure in the fault is the mean of its two walls
+  (`pressure: mean`) or the higher one (`pressure: higher`). Optional: `tensile` (effective tension before it
+  opens; once open, tensile strength and cohesion are gone), `dilation_angle` (it opens as it slides), and
+  `friction_after` with `weakening_slip` (friction falls evenly over that slip). Weakening needs cells at the
+  fault several times smaller than the patch in which slip starts; if they are too large the run is refused,
+  with the size it needs. This is slow slip in balance at every output time, not an earthquake.
+- **Weak cells** (`model: weak_cells`). The cells beside the fault become softer by as much as the two
+  stiffnesses give. Meant for comparison and coarse models. They show no slip.
 - **Stress before injection** (`initial_stress`). `method: balance` starts from the `stress` block (also
   `from_mem`) and removes, elastically, what is not in balance with the weight of the rock, the folds and
   the faults. `method: gravity_and_strain` takes the weight of the rock and one sideways strain for the
@@ -1159,7 +1169,14 @@ assumption and is given in a column of its own.
 With mechanics, prefer the margin from the calculated stress. It is taken on every wall face with the
 stress of the rock behind it. The pressure in the fault is the mean of its two walls, or the higher one with
 `pressure: higher`; the margin with the higher one is always given too. Where a fault cuts a reservoir,
-stress peaks at the corners and grows with finer cells. Compare meshes at the fixed points.
+stress peaks at the corners and grows with finer cells. Compare meshes at the fixed points. A frictional
+fault gives its own stresses instead, and its margin is zero where it slides.
+
+**Slip.** For frictional faults the report and `fault_slip.csv` give the sliding and open area, the largest slip
+and the opening at every output time; `fault_nodes.csv` gives state, slip with its direction, stresses and margin at
+every fault node, and the fault walls for ParaView carry the same. If the stress before injection is already
+beyond the friction, C53 fails and says where: change neither to make it pass without a reason, because one of the
+two is wrong.
 
 **Cell size.** Pressure moves only metres into caprock in years. Cells at the fault that are much
 thicker than that smear it, so compare a run with smaller cells before using margins in caprock.
@@ -1239,6 +1256,7 @@ exports and figures.
 | C51 open against closed sides | `simulate` only: reports the largest difference at each fault |
 | C52 initial stress | `simulate` with mechanics: the stress before injection is not in balance, or differs from the stress block along a well by more than `checks.tolerances.initial_stress` (0.5 MPa) |
 | C53 no pressure change, no movement | `simulate` with mechanics: the rock moves or a fault slips without a pressure change |
+| C54 friction limit | `simulate` with frictional faults: a closed fault carries more shear stress than its friction allows, or more tension than its tensile strength |
 | C55 every step converged | `simulate` only: a time step of the pressure did not converge (it is not written), or the mechanics did not |
 
 Targets are reported, never used to tune the model.

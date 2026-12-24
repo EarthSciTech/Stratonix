@@ -146,10 +146,10 @@ void validate(const Input& in) {
   if (in.overlaps && !in.overlaps->empty() && !in.fault) refuse("a mesh with open faults needs their properties");
 }
 
-/// How the movements of the nodes follow from the unknowns: u = sum of factor * unknown + constant. Most follow
-/// directly (u = x); the others are listed.
+/// How the movements of the nodes follow from the unknowns: u = sum of factor * unknown, plus a constant from the
+/// movements that are given. Most follow directly (u = x); the others are listed.
 struct Links {
-  struct Row { std::vector<std::pair<int, double>> x; double constant = 0; };
+  struct Row { std::vector<std::pair<int, double>> x, given; };
   std::vector<int> special;               // per degree of freedom: its row, or -1
   std::vector<Row> row;
   std::vector<char> gone;                 // degrees of freedom that are no unknown
@@ -157,15 +157,27 @@ struct Links {
   std::vector<int> jump_at;               // per node: the contact whose jump takes its place, or -1
   std::vector<int> moves_with;            // per node: the node on the other wall that a closed fault ties it to most, or itself
   bool plain(int node) const { return special[3 * S(node)] < 0 && special[3 * S(node) + 1] < 0 && special[3 * S(node) + 2] < 0; }
-  double constant(size_t d) const { return special[d] < 0 ? 0.0 : row[S(special[d])].constant; }
+  /// The constants, by degree of freedom, for the movements given now.
+  std::vector<double> constants(const Input& in) const {
+    std::vector<double> value(special.size(), 0.0), r(special.size(), 0.0);
+    for (auto& f : in.fixed) value[3 * S(f.node) + S(f.direction)] = f.value;
+    for (size_t d = 0; d < r.size(); ++d)
+      if (special[d] >= 0)
+        for (auto& [h, w] : row[S(special[d])].given) r[d] += w * value[S(h)];
+    return r;
+  }
+  template <class F> void each_given(size_t d, F f) const {
+    if (special[d] >= 0)
+      for (auto& [h, w] : row[S(special[d])].given) f(h, w);
+  }
   template <class F> void each(size_t d, F f) const {
     if (special[d] < 0) f(static_cast<int>(d), 1.0);
     else
       for (auto& [c, w] : row[S(special[d])].x) f(c, w);
   }
 };
-/// One jump across a fault as unknowns.
-struct JumpRow { std::vector<std::pair<int, double>> x; double constant = 0; };
+/// One jump across a fault in terms of the unknowns.
+struct JumpRow { std::vector<std::pair<int, double>> x; };
 
 /// Compressed-row pattern with 3 x 3 entries for every pair of nodes that share a group. Every node has its diagonal.
 CsrMatrix pattern(size_t n, const std::vector<std::vector<int>>& extra, const VolumeMesh& m, const std::vector<int>& group_of_cell) {
@@ -272,6 +284,11 @@ struct Condensed {
     }
   }
 };
+template <class F> void add_contact(CsrMatrix& A, const std::array<JumpRow, 3>& jump, F stiffness) {
+  Condensed t;
+  for (auto& j : jump) t.row.push_back(j.x);
+  t.apply(A, stiffness);
+}
 /// The six movements of a rigid body, by row; zero in the rows that are held.
 std::vector<double> rigid_modes(const VolumeMesh& m, const std::vector<char>& held) {
   Vec3 mid;
@@ -293,7 +310,6 @@ JumpRow jump_row(const Links& l, const Contact& c, size_t direction) {
   const size_t own = 3 * S(c.jump.node) + direction;
   for (auto& [b, w] : c.jump.weight) {
     const size_t d = 3 * S(b) + direction;
-    r.constant += w * l.constant(d);
     l.each(d, [&, f = w](int x, double v) { sum[x] += f * v; });
   }
   double most = 0;
@@ -317,7 +333,7 @@ Links make_links(const Input& in, const std::vector<Contact>& contacts) {
   };
   for (auto& f : in.fixed) {
     const size_t d = 3 * S(f.node) + S(f.direction);
-    add(d, {{}, f.value});
+    add(d, {{}, {{static_cast<int>(d), 1.0}}});
     l.gone[d] = l.held[d] = 1;
   }
   std::vector<char> tied(dofs, 0);
@@ -327,7 +343,7 @@ Links make_links(const Input& in, const std::vector<Contact>& contacts) {
       if (l.held[d]) refuse("a node is both held and tied to others");
       tied[d] = 1;
       if (v == g.nodes[0]) continue;
-      add(d, {{{3 * g.nodes[0] + g.direction, 1.0}}, 0});
+      add(d, {{{3 * g.nodes[0] + g.direction, 1.0}}, {}});
       l.gone[d] = 1;
     }
   // the jumps: each takes the place of the movement of its node on wall 0. Where faults cross, that node can lie on wall 1
@@ -364,14 +380,15 @@ Links make_links(const Input& in, const std::vector<Contact>& contacts) {
       for (size_t a = 0; a < 3; ++a) {
         const size_t d = 3 * S(v) + a;
         if (l.held[d] || tied[d]) continue;
-        std::map<int, double> sum;
+        std::map<int, double> sum, given;
         Links::Row r;
         for (auto& [b, wb] : w) {
           if (b == v) continue;
           const size_t e = 3 * S(b) + a;
-          r.constant += wb / -own * l.constant(e);
           l.each(e, [&, f = wb / -own](int x, double c) { sum[x] += f * c; });
+          l.each_given(e, [&, f = wb / -own](int h, double c) { given[h] += f * c; });
         }
+        r.given.assign(given.begin(), given.end());
         sum[static_cast<int>(d)] += 1 / own;
         for (auto& [x, c] : sum)
           if (c != 0) r.x.push_back({x, c});
@@ -409,7 +426,9 @@ Links make_links(const Input& in, const std::vector<Contact>& contacts) {
         if (x == d) own = c;
       if (std::fabs(own) < 0.1) continue;
       Links::Row r;  // the node by the jump, which gets its number
-      r.constant = -j.constant / own;
+      std::map<int, double> fixed;
+      for (auto& [b, wb] : contacts[k].jump.weight) l.each_given(3 * S(b) + a, [&, f = -wb / own](int h, double c) { fixed[h] += f * c; });
+      r.given.assign(fixed.begin(), fixed.end());
       for (auto& [x, c] : j.x) r.x.push_back({x, x == d ? 1 / own : -c / own});
       for (int q : used[d]) {
         Links::Row& other = l.row[S(q)];
@@ -417,7 +436,9 @@ Links make_links(const Input& in, const std::vector<Contact>& contacts) {
         std::map<int, double> sum;
         for (auto& [x, c] : other.x) (x == d ? f : sum[x]) += c;
         if (f == 0) continue;
-        other.constant += f * r.constant;
+        std::map<int, double> given(other.given.begin(), other.given.end());
+        for (auto& [h, c] : r.given) given[h] += f * c;
+        other.given.assign(given.begin(), given.end());
         for (auto& [x, c] : r.x) {
           if (!sum.contains(x) && x != d) used[x].push_back(q);
           sum[x] += f * c;
@@ -436,7 +457,7 @@ Links make_links(const Input& in, const std::vector<Contact>& contacts) {
   }
   return l;
 }
-std::unique_ptr<Preconditioner> preconditioner(const Input& in, const CsrMatrix& A, const Links& l) {
+std::unique_ptr<Preconditioner> preconditioner(const Input& in, const CsrMatrix& A, const Links& l, const std::vector<Contact>& contacts, bool sliding = false) {
   const VolumeMesh& m = *in.mesh;
   const size_t n = m.nodes.size();
   // which nodes move together, by stiffness over squared distance. Cells far wider than thick do not show it in the
@@ -456,7 +477,12 @@ std::unique_ptr<Preconditioner> preconditioner(const Input& in, const CsrMatrix&
     for (size_t i = m.start[c]; i < m.start[c + 1]; ++i)
       for (size_t j = m.start[c]; j < m.start[c + 1]; ++j) {
         const int a = m.cell_nodes[i], b = m.cell_nodes[j];
-        if (i == j || as[S(a)] == as[S(b)]) continue;
+        if (i == j) continue;
+        if (sliding && l.jump_at[S(a)] >= 0 && l.jump_at[S(b)] >= 0 && contacts[S(l.jump_at[S(a)])].jump.fault == contacts[S(l.jump_at[S(b)])].jump.fault) {
+          const Vec3 d = m.nodes[S(a)] - m.nodes[S(b)];  // slip varies as evenly along a fault as movement does in the rock
+          e.add(a, b, v / dot(d, d));
+        }
+        if (as[S(a)] == as[S(b)]) continue;
         const Vec3 d = m.nodes[S(a)] - m.nodes[S(b)];
         e.add(as[S(a)], as[S(b)], v / dot(d, d));
       }
@@ -466,7 +492,12 @@ std::unique_ptr<Preconditioner> preconditioner(const Input& in, const CsrMatrix&
   mg.block = 3;
   mg.ties = &ties;
   mg.smoothing = 3;
-  return multigrid_preconditioner(A, mg, rigid_modes(m, hold));
+  auto modes = rigid_modes(m, hold);
+  if (sliding)
+    for (size_t i = 0; i < n; ++i)
+      for (size_t a = 0; a < 3; ++a)
+        if (l.jump_at[i] >= 0 && !l.gone[3 * i + a]) modes[6 * (3 * i + a) + a] = 1;
+  return multigrid_preconditioner(A, mg, modes);
 }
 }  // namespace
 
@@ -476,9 +507,12 @@ struct System {
   std::vector<Contact> contacts;
   Links links;
   std::vector<std::array<JumpRow, 3>> jumps;
+  std::vector<std::pair<int, int>> beside;  // per contact: a face on each wall there
   std::vector<int> group_of_cell;  // -1 where all movements of a cell's nodes are unknowns
-  CsrMatrix A;
+  std::vector<int> held;           // the movements that are given: which, not how far
+  CsrMatrix rock, A;               // without and with the springs of the faults; `rock` only with friction
   std::unique_ptr<Preconditioner> M;
+  bool friction = false;
 };
 
 namespace {
@@ -493,7 +527,6 @@ std::shared_ptr<System> build(const Input& in) {
       Contact c;
       c.x = m.nodes[S(j.node)];
       c.law = in.fault(j.fault, c.x);
-      if (!c.law.bonded) todo("friction on faults", "GM-7");
       if (!(c.law.normal_stiffness > 0) || !(c.law.shear_stiffness > 0)) refuse("a fault needs normal and shear stiffnesses above 0");
       c.jump = std::move(j);
       y.contacts.push_back(std::move(c));
@@ -501,6 +534,11 @@ std::shared_ptr<System> build(const Input& in) {
   }
 
   y.links = make_links(in, y.contacts);
+  std::map<std::pair<int, int>, std::pair<int, int>> beside;
+  for (auto& p : y.points)
+    for (int v : p.node0)
+      if (v >= 0) beside.try_emplace({p.fault, v}, std::pair{p.face0, p.face1});
+  for (auto& c : y.contacts) y.beside.push_back(beside.at({c.jump.fault, c.jump.node}));
   y.jumps.resize(y.contacts.size());
   const Links& links = y.links;
   const auto& contacts = y.contacts;
@@ -559,26 +597,175 @@ std::shared_ptr<System> build(const Input& in) {
       t.apply(A, [&](size_t p, size_t q) { return c.K[p * w + q]; });
     }
   }
-  for (size_t k = 0; k < contacts.size(); ++k) {
-    Condensed t;
-    for (size_t a = 0; a < 3; ++a) t.row.push_back(jumps[k][a].x);
-    t.apply(A, [&](size_t a, size_t b) { return contacts[k].stiffness(a, b); });
-  }
   for (size_t d = 0; d < dofs; ++d)
     if (links.gone[d]) add_entry(A, static_cast<int>(d), static_cast<int>(d), 1);
-  y.M = preconditioner(in, A, links);
+  for (auto& c : contacts) y.friction = y.friction || !c.law.bonded;
+  if (y.friction) y.rock = A;
+  for (size_t k = 0; k < contacts.size(); ++k) add_contact(A, jumps[k], [&](size_t a, size_t b) { return contacts[k].stiffness(a, b); });
+  for (auto& f : in.fixed) y.held.push_back(3 * f.node + f.direction);
+  std::sort(y.held.begin(), y.held.end());
+  y.M = preconditioner(in, A, links, contacts);
   return system;
 }
+}  // namespace
+
+namespace {
+/// What a fault carries at one node: the change of the traction through it (on the footwall by the hanging wall, tension
+/// positive), its change with the jump, and what it did.
+struct Carried {
+  Vec3 change;
+  double tangent[3][3] = {}, smooth[3][3] = {};  // exact; and a symmetric part for the preconditioner
+  Vec3 along;                                    // direction of sliding, scaled by the slope of the strength (friction)
+  double normal = 0, dilated = 0;                // effective normal stress; opening by dilation
+  Vec3 shear, slip;
+  double strength = kNaN;                        // shear stress it can bear now
+  FaultStatus status = FaultStatus::Stick;
+};
+struct Before { Vec3 slip; double dilated = 0; bool opened = false; };
+
+/// Equations 15 and 16, with dilation, a tensile limit, and friction that weakens with slip.
+Carried carried(const FaultPoint& f, const Before& old, const Vec3& jump, const Vec3& n) {
+  Carried r;
+  const double kn = f.normal_stiffness, ks = f.shear_stiffness, open = dot(jump, n);
+  const Vec3 along = jump - n * open;
+  auto normal_part = [&](double k) {
+    for (size_t a = 0; a < 3; ++a)
+      for (size_t b = 0; b < 3; ++b) r.tangent[a][b] += k * at(n, a) * at(n, b);
+  };
+  auto shear_part = [&](double k) {
+    for (size_t a = 0; a < 3; ++a)
+      for (size_t b = 0; b < 3; ++b) r.tangent[a][b] += k * ((a == b ? 1 : 0) - at(n, a) * at(n, b));
+  };
+  auto same = [&] { std::copy(&r.tangent[0][0], &r.tangent[0][0] + 9, &r.smooth[0][0]); };
+  if (f.bonded) {
+    normal_part(kn);
+    shear_part(ks);
+    same();
+    r.change = n * (kn * open) + along * ks;
+    r.normal = f.normal0 - kn * open - (f.pressure - f.pressure0);
+    r.shear = f.shear0 + along * ks;
+    r.slip = along;
+    return r;
+  }
+  // a fault that has been open bears neither tension nor cohesion; and no tension beyond the tip of the friction line
+  const double cohesion = old.opened ? 0 : f.cohesion, limit = old.opened ? 0 : f.friction > 0 ? std::min(f.tensile, f.cohesion / f.friction) : f.tensile;
+  const double trial_n = f.normal0 - kn * (open - old.dilated);
+  const Vec3 trial = f.shear0 + (along - old.slip) * ks;
+  const double size = norm(trial);
+  r.slip = old.slip;
+  r.dilated = old.dilated;
+  if (trial_n < -limit || (trial_n <= 0 && !(cohesion > 0) && limit == 0)) {  // open: carries nothing but the pressure in it
+    r.status = FaultStatus::Open;
+    r.slip = along + f.shear0 / ks;  // free to follow the walls
+    r.normal = 0;
+    r.strength = 0;
+    normal_part(1e-9 * kn);
+    shear_part(1e-9 * ks);
+    same();
+  } else {
+    r.normal = trial_n;
+    r.shear = trial;
+    const double before = norm(old.slip), drop = f.weakening_slip > 0 ? f.friction - f.friction_after : 0;
+    auto friction = [&](double slip) { return f.weakening_slip > 0 ? std::max(f.friction_after, f.friction - drop * slip / f.weakening_slip) : f.friction; };
+    double mu = friction(before);
+    if (size > cohesion + mu * trial_n) {  // slides: how far, with the strength at the end of the step
+      r.status = FaultStatus::Slip;
+      const double psi = std::tan(f.dilation);
+      double weaker = f.weakening_slip > 0 && before < f.weakening_slip ? drop / f.weakening_slip : 0;  // loss of friction per metre
+      double more = 0;
+      for (int k = 0; k < 40; ++k) {  // linear but for the weakening
+        const double sn = trial_n + kn * psi * more, g = size - ks * more - cohesion - friction(before + more) * sn;
+        if (weaker > 0 && before + more >= f.weakening_slip) weaker = 0;
+        const double slope = ks + friction(before + more) * kn * psi - weaker * sn, next = std::max(0.0, more + g / slope);
+        if (std::fabs(next - more) <= 1e-15 * std::max(1e-3, next)) { more = next; break; }
+        more = next;
+      }
+      const Vec3 m = trial / size;
+      mu = friction(before + more);
+      r.dilated = old.dilated + psi * more;
+      r.normal = trial_n + kn * psi * more;
+      r.slip = old.slip + m * more;
+      r.shear = m * (size - ks * more);
+      const double slope = ks + mu * kn * psi - weaker * r.normal;  // d more = (ks m . dg + mu kn n . dg) / slope
+      const double keep = std::max(0.0, norm(r.shear)) / size;
+      double full[3][3], even[3][3];
+      for (size_t a = 0; a < 3; ++a)
+        for (size_t b = 0; b < 3; ++b) {
+          const double ma = at(m, a), mb = at(m, b), na = at(n, a), nb = at(n, b), side = (a == b ? 1 : 0) - na * nb - ma * mb;
+          const double dmore = (ks * mb + mu * kn * nb) / slope;
+          full[a][b] = kn * na * nb - kn * psi * na * dmore + ks * ma * mb - ks * ma * dmore + ks * keep * side;
+          even[a][b] = kn * na * nb + std::max(0.0, ks - ks * ks / slope) * ma * mb + ks * keep * side;
+        }
+      std::copy(&full[0][0], &full[0][0] + 9, &r.tangent[0][0]);
+      std::copy(&even[0][0], &even[0][0] + 9, &r.smooth[0][0]);
+      r.along = m * mu;
+    } else {
+      normal_part(kn);
+      shear_part(ks);
+      same();
+    }
+    r.strength = cohesion + mu * r.normal;
+  }
+  // the walls carry the effective stress and the pressure between them
+  r.change = n * -((r.normal - f.normal0) + (f.pressure - f.pressure0)) + (r.shear - f.shear0);
+  return r;
+}
+/// Where faults slide, the force along them follows from the normal one. Adding friction times the normal row to the
+/// row along the fault takes that dependence out, and what is left suits the symmetric multigrid.
+class Sliding final : public Preconditioner {
+ public:
+  struct Turn { size_t node; Vec3 along, normal; };
+  Sliding(std::unique_ptr<Preconditioner> inner, std::vector<Turn> t) : inner_(std::move(inner)), turn_(std::move(t)) {}
+  void apply(const std::vector<double>& r, std::vector<double>& z) const override {
+    work_ = r;
+    for (auto& t : turn_) {
+      double* w = &work_[3 * t.node];
+      const double f = w[0] * t.normal.x + w[1] * t.normal.y + w[2] * t.normal.z;
+      w[0] += f * t.along.x;
+      w[1] += f * t.along.y;
+      w[2] += f * t.along.z;
+    }
+    inner_->apply(work_, z);
+  }
+  std::string describe() const override { return inner_->describe(); }
+
+ private:
+  std::unique_ptr<Preconditioner> inner_;
+  std::vector<Turn> turn_;
+  mutable std::vector<double> work_;
+};
+double size_of(const std::vector<double>& v) { return std::sqrt(dot(v, v)); }
 }  // namespace
 
 Result solve(const Input& in, State* state) {
   validate(in);
   const VolumeMesh& m = *in.mesh;
   const size_t n = m.nodes.size(), dofs = 3 * n;
-  const std::shared_ptr<const System> system = state && state->system ? state->system : build(in);
+  std::shared_ptr<const System> system = state ? state->system : nullptr;
+  if (system) {  // still the one for these supports?
+    std::vector<int> held;
+    for (auto& f : in.fixed) held.push_back(3 * f.node + f.direction);
+    std::sort(held.begin(), held.end());
+    if (system->A.rows != dofs) refuse("the state belongs to another mesh");
+    if (held != system->held) system = nullptr;
+  }
+  if (!system) system = build(in);
   if (state) state->system = system;
-  if (system->A.rows != dofs) refuse("the state belongs to another mesh");
-  const auto& [points, contacts, links, jumps, group_of_cell, A, M] = *system;
+  const auto& points = system->points;
+  const auto& contacts = system->contacts;
+  const auto& links = system->links;
+  const auto& jumps = system->jumps;
+  const auto& group_of_cell = system->group_of_cell;
+  const std::vector<double> constant = links.constants(in);
+  std::vector<Vec3> jump0(contacts.size());  // from the movements that are given
+  std::vector<FaultPoint> law;
+  std::vector<Before> old(contacts.size());
+  for (size_t k = 0; k < contacts.size(); ++k) {
+    for (auto& [i, w] : contacts[k].jump.weight) jump0[k] += Vec3{constant[3 * S(i)], constant[3 * S(i) + 1], constant[3 * S(i) + 2]} * w;
+    law.push_back(in.fault_nodes.empty() ? in.fault(contacts[k].jump.fault, contacts[k].x) : in.fault_nodes.at(k));
+    if (law[k].bonded != contacts[k].law.bonded) refuse("a fault changes between bonded and frictional during a run");
+    if (state && !state->slip.empty()) old[k] = {state->slip.at(k), state->dilated.at(k), state->opened.at(k) != 0};
+  }
 
   // loads
   std::vector<double> right(dofs, 0.0), part(3 * m.cell_nodes.size());
@@ -588,12 +775,12 @@ Result solve(const Input& in, State* state) {
       const int* id = &m.cell_nodes[m.start[c]];
       const size_t w = 3 * (m.start[c + 1] - m.start[c]);
       if (group_of_cell[c] >= 0)
-        for (size_t p = 0; p < w; ++p) moved = moved || links.constant(3 * S(id[p / 3]) + p % 3) != 0;
+        for (size_t p = 0; p < w; ++p) moved = moved || constant[3 * S(id[p / 3]) + p % 3] != 0;
       const Cell e = moved ? cell_matrix(in, c) : cell_load(in, c);
       for (size_t p = 0; p < w; ++p) {
         double f = e.f[p];
         if (moved)
-          for (size_t q = 0; q < w; ++q) f -= e.K[p * w + q] * links.constant(3 * S(id[q / 3]) + q % 3);
+          for (size_t q = 0; q < w; ++q) f -= e.K[p * w + q] * constant[3 * S(id[q / 3]) + q % 3];
         part[3 * m.start[c] + p] = f;
       }
     }
@@ -614,27 +801,119 @@ Result solve(const Input& in, State* state) {
   for (size_t d = 0; d < dofs; ++d)
     if (outside[d] != 0) links.each(d, [&](int x, double w) { right[S(x)] += w * outside[d]; });
   for (auto& g : in.tied) links.each(3 * S(g.nodes[0]) + S(g.direction), [&](int x, double w) { right[S(x)] += w * g.force; });
-  for (size_t k = 0; k < contacts.size(); ++k) {
-    const Contact& c = contacts[k];
-    for (size_t a = 0; a < 3; ++a)
-      for (size_t b = 0; b < 3; ++b)
-        if (jumps[k][b].constant != 0)
-          for (auto& [r, wr] : jumps[k][a].x) right[S(r)] -= wr * c.stiffness(a, b) * jumps[k][b].constant;
-  }
-  for (size_t d = 0; d < dofs; ++d)
-    if (links.gone[d]) right[d] = 0;
 
   Result r;
   std::vector<double> x(dofs, 0.0);
-  const LinearReport report = solve_cg(A, right, x, in.linear, M.get());
-  r.converged = report.converged;
-  r.newton_iterations = 1;
-  r.linear_iterations = report.iterations;
-  r.residual = report.residual;
-  if (!r.converged) throw Error(ErrorCode::Build, "mechanics: the equations did not converge in " + std::to_string(report.iterations) + " iterations (residual " + fmt_shortest(report.residual) + ")");
+  std::vector<Carried> now(contacts.size());
+  auto jump = [&](size_t k) {
+    double v[3] = {0, 0, 0};
+    for (size_t a = 0; a < 3; ++a)
+      for (auto& [i, w] : jumps[k][a].x) v[a] += w * x[S(i)];
+    return jump0[k] + Vec3{v[0], v[1], v[2]};
+  };
+  auto fault_forces = [&](std::vector<double>& to, double f) {
+    for (size_t k = 0; k < contacts.size(); ++k)
+      for (size_t a = 0; a < 3; ++a)
+        for (auto& [i, w] : jumps[k][a].x) to[S(i)] += f * w * contacts[k].jump.area * at(now[k].change, a);
+  };
+  auto look = [&] {
+    for (size_t k = 0; k < contacts.size(); ++k) now[k] = carried(law[k], old[k], jump(k), contacts[k].jump.normal);
+  };
+  // friction that weakens with slip: slip starts in a patch, which must span several cells (Uenishi and Rice 2003:
+  // 1.158 G / (1 - nu) over the loss of strength per metre of slip)
+  for (size_t k = 0; k < contacts.size(); ++k) {
+    const FaultPoint& f = law[k];
+    if (f.bonded || !(f.weakening_slip > 0) || !(f.friction > f.friction_after)) continue;
+    double soft = 1e300;
+    for (int face : {system->beside[k].first, system->beside[k].second}) {
+      const Elastic& e = in.rock[S(m.walls[S(face)].cell)];
+      soft = std::min(soft, e.young / (2 * (1 + e.poisson)) / (1 - e.poisson));
+    }
+    const double normal = std::max(f.normal0, f.normal0 - (f.pressure - f.pressure0)), patch = normal > 0 ? 1.158 * soft * f.weakening_slip / ((f.friction - f.friction_after) * normal) : 1e300;
+    if (const double size = std::sqrt(contacts[k].jump.area); patch < 3 * size)
+      refuse("friction that weakens with slip needs finer cells on fault " + std::to_string(contacts[k].jump.fault) + " near (" + fmt_fixed(contacts[k].x.x, 0) + ", " + fmt_fixed(contacts[k].x.y, 0) + ", " + fmt_fixed(contacts[k].x.z, 0) +
+             "): slip starts in a patch of " + fmt_fixed(patch, 1) + " m, which must span three cells, and the cells there measure " + fmt_fixed(size, 1) + " m");
+  }
+  auto failed = [&](const std::string& why) { throw Error(ErrorCode::Build, "mechanics: " + why); };
+  if (!system->friction) {
+    look();  // of the movements that are given
+    fault_forces(right, -1);
+    for (size_t d = 0; d < dofs; ++d)
+      if (links.gone[d]) right[d] = 0;
+    const LinearReport report = solve_cg(system->A, right, x, in.linear, system->M.get());
+    r.converged = report.converged;
+    r.newton_iterations = 1;
+    r.linear_iterations = report.iterations;
+    r.residual = report.residual;
+    if (!r.converged) failed("the equations did not converge in " + std::to_string(report.iterations) + " iterations (residual " + fmt_shortest(report.residual) + ")");
+    look();
+  } else {
+    // Newton: the rock is linear, the faults stick, slide or open. Starts from the last movement.
+    for (size_t d = 0; d < dofs; ++d)
+      if (links.gone[d]) right[d] = 0;
+    if (state && state->unknown.size() == dofs) x = state->unknown;
+    CsrMatrix A;
+    std::unique_ptr<Preconditioner> M;
+    std::vector<double> rest, step, forces(dofs);
+    double last = 1e300;
+    std::vector<FaultStatus> status;
+    for (int it = 0; it < in.newton_iterations; ++it) {
+      look();
+      multiply(system->rock, x, rest);
+      std::fill(forces.begin(), forces.end(), 0.0);
+      fault_forces(forces, 1);
+      const double scale = size_of(right) + size_of(rest) + size_of(forces);
+      for (size_t d = 0; d < dofs; ++d) rest[d] = links.gone[d] ? 0 : right[d] - rest[d] - forces[d];
+      const double left = size_of(rest);
+      r.residual = scale > 0 ? left / scale : 0;
+      if (left <= in.newton_tolerance * scale) { r.converged = true; break; }
+      ++r.newton_iterations;
+      bool plain = true, settled = status.size() == contacts.size();
+      for (size_t k = 0; k < contacts.size(); ++k) {
+        plain = plain && now[k].status == FaultStatus::Stick;
+        settled = settled && now[k].status == status[k];
+      }
+      status.clear();
+      for (auto& c : now) status.push_back(c.status);
+      // while nodes still change between sticking, sliding and open, a rough step is enough
+      LinearOptions inner = in.linear;
+      inner.tolerance = settled ? std::max(in.linear.tolerance, 0.1 * in.newton_tolerance * scale / left) : 1e-3;
+      step.assign(dofs, 0.0);
+      LinearReport report;
+      if (plain) {
+        report = solve_cg(system->A, rest, step, inner, system->M.get());
+      } else {
+        A = system->rock;
+        for (size_t k = 0; k < contacts.size(); ++k) add_contact(A, jumps[k], [&](size_t a, size_t b) { return contacts[k].jump.area * now[k].smooth[a][b]; });
+        std::vector<Sliding::Turn> turn;
+        for (size_t k = 0; k < contacts.size(); ++k)
+          if (now[k].status == FaultStatus::Slip && links.jump_at[S(contacts[k].jump.node)] == static_cast<int>(k)) turn.push_back({S(contacts[k].jump.node), now[k].along, contacts[k].jump.normal});
+        M = std::make_unique<Sliding>(preconditioner(in, A, links, contacts, true), std::move(turn));
+        A = system->rock;
+        for (size_t k = 0; k < contacts.size(); ++k) add_contact(A, jumps[k], [&](size_t a, size_t b) { return contacts[k].jump.area * now[k].tangent[a][b]; });
+        report = solve_bicgstab(A, rest, step, inner, M.get());
+      }
+      r.linear_iterations += report.iterations;
+      if (!report.converged && !(report.residual < 1e-2)) break;
+      const double f = it > 12 && left > 0.5 * last ? 0.5 : 1.0;  // two states in turn: go half the way
+      last = left;
+      for (size_t d = 0; d < dofs; ++d) x[d] += f * step[d];
+    }
+    if (state && r.converged) {
+      state->unknown = x;
+      state->slip.resize(contacts.size());
+      state->dilated.resize(contacts.size());
+      state->opened.resize(contacts.size());
+      for (size_t k = 0; k < contacts.size(); ++k) {
+        state->slip[k] = now[k].slip;
+        state->dilated[k] = now[k].dilated;
+        state->opened[k] = old[k].opened || now[k].status == FaultStatus::Open;
+      }
+    }
+  }
   std::vector<double> u(dofs, 0.0);
   for (size_t d = 0; d < dofs; ++d) {
-    u[d] = links.constant(d);
+    u[d] = constant[d];
     links.each(d, [&](int k, double w) { u[d] += w * x[S(k)]; });
   }
 
@@ -671,28 +950,28 @@ Result solve(const Input& in, State* state) {
 
   for (size_t k = 0; k < contacts.size(); ++k) {
     const Contact& c = contacts[k];
-    const FaultPoint law = in.fault(c.jump.fault, c.x);
-    double v[3];
-    for (size_t a = 0; a < 3; ++a) {
-      v[a] = jumps[k][a].constant;
-      for (auto& [i, w] : jumps[k][a].x) v[a] += w * x[S(i)];
-    }
-    const Vec3 jump{v[0], v[1], v[2]};
-    const double open = dot(jump, c.jump.normal);
-    const Vec3 along = jump - c.jump.normal * open, spring = c.jump.normal * (c.law.normal_stiffness * open) + along * c.law.shear_stiffness;
+    const Carried& q = now[k];
     for (auto& [i, w] : c.jump.weight)
       for (size_t a = 0; a < 3; ++a)
-        if (links.held[3 * S(i) + a]) r.reaction[3 * S(i) + a] += w * c.jump.area * at(spring, a);
-    Vec3 t = spring;
-    if (in.wall_traction) t += in.wall_traction(c.jump.fault, c.x, c.jump.normal);
+        if (links.held[3 * S(i) + a]) r.reaction[3 * S(i) + a] += w * c.jump.area * at(q.change, a);
     FaultNodeResult f;
     f.fault = c.jump.fault;
     f.x = c.x;
     f.area = c.jump.area;
-    f.normal = law.normal0 - dot(t, c.jump.normal) - (law.pressure - law.pressure0);
-    f.shear = norm(law.shear0 + t - c.jump.normal * dot(t, c.jump.normal));
-    f.slip = along;
-    f.opening = open;
+    f.normal = q.normal;
+    Vec3 shear = q.shear;
+    if (in.wall_traction) {
+      const Vec3 t = in.wall_traction(c.jump.fault, c.x, c.jump.normal);
+      f.normal -= dot(t, c.jump.normal);
+      shear += t - c.jump.normal * dot(t, c.jump.normal);
+    }
+    f.shear = norm(shear);
+    f.traction = shear;
+    f.plane = c.jump.normal;
+    f.slip = q.slip;
+    f.opening = dot(jump(k), c.jump.normal);
+    f.strength = q.strength;
+    f.status = q.status;
     r.faults.push_back(f);
   }
   if (state) state->displacement = u;

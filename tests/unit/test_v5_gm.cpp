@@ -684,7 +684,7 @@ TEST_CASE("T3.4 reservoir offset by a fault: shear on the fault (Jansen et al. 2
   CHECK(relative("shear at mid-reservoir", mid_ref, mid, "Pa") <= 0.02);
 }
 
-// ------------------------------------------------------------------ T4 frictional faults (GM-7)
+// ------------------------------------------------------------------ T4 frictional faults (GM-7); T4.4 to T4.7 are Stratonix's own
 static void frictional_patch(double lower_dx) {
   Patch c(lower_dx);
   auto r = c.run(0);
@@ -716,7 +716,7 @@ static void frictional_patch(double lower_dx) {
 TEST_CASE("T4.1 T4.2 frictional patch, matching walls") { frictional_patch(2.0); }
 TEST_CASE("T4.1n T4.2n frictional patch, walls that do not match") { frictional_patch(2.5); }
 
-static void sliding_block(int lower_cells) {
+static void sliding_block(int lower_cells, double stiffness = 1e13) {
   const double dip = rad(60), mu = .6, C = 1e6, s3 = 10e6, pf = 4e6;
   auto plane = [&](double x) { return 1.0 + x * std::tan(dip); };
   VolumeMesh m;
@@ -745,7 +745,7 @@ static void sliding_block(int lower_cells) {
     }
   in.fault = [=](int, const Vec3&) {
     geomech::FaultPoint f;
-    f.normal_stiffness = f.shear_stiffness = 1e13;
+    f.normal_stiffness = f.shear_stiffness = stiffness;
     f.bonded = false;
     f.friction = mu;
     f.cohesion = C;
@@ -766,7 +766,7 @@ static void sliding_block(int lower_cells) {
   std::vector<double> axial;
   for (int k = 0; k < 24; ++k) {
     in.fixed = supports;
-    for (int n : top) in.fixed.push_back({n, 2, -(0.0005 + (0.02 - 0.0005) * k / 23)});
+    for (int n : top) in.fixed.push_back({n, 2, -(0.0005 + (0.02 - 0.0005) * k / 23) * std::max(1.0, 4e10 / stiffness)});  // soft faults close first
     const auto r = geomech::solve(in, &state);
     CHECK(r.converged);
     double f = 0;
@@ -782,6 +782,128 @@ static void sliding_block(int lower_cells) {
 }
 TEST_CASE("T4.3 block sliding on a 60 degree plane, matching walls") { sliding_block(4); }
 TEST_CASE("T4.3n block sliding on a 60 degree plane, walls that do not match") { sliding_block(3); }
+
+/// Two cubes of 1 m, one on the other, with a horizontal fault between them; every node is moved: the lower ones not at
+/// all, the upper ones by `move`. The fault then has the same jump everywhere, and the springs take all of it.
+struct ShearBox {
+  VolumeMesh m;
+  std::vector<Overlap> ov;
+  geomech::Input in;
+  geomech::State state;
+  geomech::FaultPoint law;
+  ShearBox() {
+    m.fault_names = {"F1"};
+    auto on = [](const Vec3& p) { return std::fabs(p.z) < 1e-9; };
+    add_box(m, linspace(0, 1, 3), linspace(0, 1, 3), {-1, 0});
+    tag_wall(m, 0, 0, on);
+    const std::size_t c0 = m.cells();
+    add_box(m, linspace(0, 1, 4), linspace(0, 1, 4), {0, 1});
+    tag_wall(m, 1, c0, on);
+    ov = plane_overlaps(m);
+    in.mesh = &m;
+    in.overlaps = &ov;
+    in.rock.assign(m.cells(), {E * 1e5, NU});  // the rock hardly gives
+    law.bonded = false;
+    law.normal_stiffness = law.shear_stiffness = 1e10;
+    law.friction = 0.6;
+    law.normal0 = 10e6;
+    in.fault = [this](int, const Vec3&) { return law; };
+  }
+  geomech::FaultNodeResult move(const Vec3& u) {
+    in.fixed.clear();
+    for (std::size_t i = 0; i < m.nodes.size(); ++i) {
+      const bool up = m.nodes[i].z > 1 - 1e-9;
+      if (!up && m.nodes[i].z > -1 + 1e-9) continue;
+      for (int d = 0; d < 3; ++d) in.fixed.push_back({static_cast<int>(i), d, up ? (d == 0 ? u.x : d == 1 ? u.y : u.z) : 0.0});
+    }
+    const auto r = geomech::solve(in, &state);
+    CHECK(r.converged);
+    geomech::FaultNodeResult mean = r.faults.front();  // over the fault
+    mean.normal = mean.shear = mean.opening = 0;
+    mean.slip = {};
+    double area = 0;
+    for (auto& f : r.faults) {
+      CHECK(f.status == mean.status);
+      CHECK(f.shear <= f.strength * (1 + 1e-9) + 1e-3);
+      area += f.area;
+      mean.normal += f.normal * f.area; mean.shear += f.shear * f.area; mean.opening += f.opening * f.area; mean.slip += f.slip * f.area;
+    }
+    CHECK_NEAR(area, 1, 1e-9);
+    return mean;
+  }
+};
+TEST_CASE("T4.3s block sliding on a 60 degree plane, stiffnesses from 0.1 to 500 GPa/m") {
+  for (double k : {1e8, 1e9, 1e10, 1e11, 5e11}) sliding_block(3, k);
+}
+TEST_CASE("T4.4 a fault that opens: tension up to its limit, none after, and it closes again with its slip kept") {
+  ShearBox b;
+  b.law.tensile = 1e6;
+  b.law.cohesion = 1e6;
+  auto r = b.move({0, 0, 1.05e-3});  // 10.5 MPa less than at the start
+  CHECK(r.status == geomech::FaultStatus::Stick);
+  CHECK_NEAR(r.normal, -0.5e6, 0.001e6);
+  r = b.move({3e-3, 0, 1.2e-3});
+  CHECK(r.status == geomech::FaultStatus::Open);
+  CHECK(r.normal == 0);
+  CHECK(r.shear == 0);
+  CHECK_NEAR(r.opening, 1.2e-3, 1e-6);
+  r = b.move({3e-3, 0, 1.05e-3});  // it has lost its tensile strength
+  CHECK(r.status == geomech::FaultStatus::Open);
+  r = b.move({3e-3, 0, 0});
+  CHECK(r.status == geomech::FaultStatus::Stick);
+  CHECK_NEAR(r.normal, 10e6, 0.02e6);
+  CHECK_NEAR(r.slip.x, 3e-3, 1e-6);
+}
+TEST_CASE("T4.5 dilation: the walls part by the tangent of its angle times the slip") {
+  ShearBox b;
+  b.law.dilation = rad(5);
+  // held at the same height: the normal stress grows until friction balances. Known answer from equation 16 with the
+  // opening tan(psi) times the slip: ks (u - s) = mu (sn0 + kn tan(psi) s)
+  const double u = 4e-3, kn = 1e10, t = std::tan(rad(5)), s = (kn * u - 0.6 * 10e6) / (kn + 0.6 * kn * t);
+  auto r = b.move({0.5 * u, 0, 0});
+  r = b.move({u, 0, 0});
+  CHECK(r.status == geomech::FaultStatus::Slip);
+  CHECK(relative("slip", s * 1e3, norm(r.slip) * 1e3, "mm") <= 1e-4);
+  CHECK(relative("normal stress", 10e6 + kn * t * s, r.normal, "Pa") <= 1e-4);
+  // raised by what the slip opens: the normal stress stays
+  b.state = {};
+  const double free = u - 0.6 * 10e6 / kn;
+  r = b.move({u, 0, free * t});
+  CHECK(relative("normal stress when free to rise", 10e6, r.normal, "Pa") <= 1e-4);
+}
+TEST_CASE("T4.6 friction that weakens with slip, and the cells it needs") {
+  ShearBox b;
+  b.law.friction_after = 0.4;
+  b.law.weakening_slip = 5e-3;
+  for (double u : {1e-3, 2e-3, 4e-3, 6e-3, 9e-3}) {
+    const auto r = b.move({0, u, 0});
+    const double s = norm(r.slip), mu = std::max(0.4, 0.6 - 0.2 * s / 5e-3);
+    CHECK(r.status == geomech::FaultStatus::Slip);
+    CHECK(relative("shear / normal stress", mu, r.shear / r.normal, "") <= 1e-6);
+    CHECK_NEAR(s, u - mu * 10e6 / 1e10, 1e-5);
+  }
+  b.state = {};
+  for (auto& e : b.in.rock) e.young = 1e8;  // the patch in which slip starts is now smaller than the cells
+  std::string why;
+  try { b.move({0, 1e-3, 0}); } catch (const std::exception& e) { why = e.what(); }
+  CHECK(why.find("needs finer cells") != std::string::npos);
+}
+TEST_CASE("T4.7 a fault patch with more pressure than the rock presses on it opens and loses its shear stress") {
+  Patch c(2.0);
+  const auto r = c.run(14e6);  // 22 MPa in the fault, 20 MPa on it
+  CHECK(r.converged);
+  const double G = shear_modulus();
+  auto shape = [&](double x) { return 2 * (1 - NU) / G * std::sqrt(std::max(Patch::a * Patch::a - x * x, 0.0)); };
+  double open = 0, slip = 0, ref = 0, area = 0;
+  for (auto& f : r.faults) {
+    if (std::fabs(f.x.x) > 3) continue;
+    CHECK(f.status == geomech::FaultStatus::Open);
+    open += f.opening * f.area; slip += std::fabs(f.slip.x) * f.area; ref += shape(f.x.x) * f.area; area += f.area;
+  }
+  REQUIRE(area > 0);
+  CHECK(relative("opening at the centre", 2e6 * ref / area * 1e3, open / area * 1e3, "mm") <= 0.03);
+  CHECK(relative("slip at the centre", Patch::tau0 * ref / area * 1e3, slip / area * 1e3, "mm") <= 0.03);
+}
 
 // ------------------------------------------------------------------ T5 full physics (GM-8, GM-9)
 TEST_CASE("T5.1 undrained pressure under a rigid load") {

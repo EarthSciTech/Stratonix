@@ -505,6 +505,7 @@ struct SimWellDesc { std::string well, completion; Param radius, skin; std::vect
 struct SimFaultDesc {
   std::string fault, model, pressure = "mean";
   Param friction, cohesion, dilation_angle, tensile, normal_stiffness, shear_stiffness, permeability, thickness, permeability_along;
+  Param friction_after, weakening_slip;         ///< friction that weakens with slip
 };
 struct SimulateDesc {
   bool present = false;

@@ -735,8 +735,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   A fault at one point. Bonded faults keep their two walls together with the stiffnesses.
 - `std::function<Vec3(int fault, const Vec3& x, const Vec3& normal)> wall_traction;`  
   Extra traction through the walls, on the footwall by the hanging wall (tension positive, Pa); may be empty.
-- `struct State { std::vector<double> displacement; std::vector<Vec3> slip; std::shared_ptr<const System> system; };`  
-  Carried from one load step to the next. While `system` is kept, only the loads may change between the calls: the mesh, the stiffnesses and the supports stay as they were in the first one.
+- `struct State`  
+  Carried from one load step to the next. While `system` is kept, only loads, pressures and the distances of given movements may change between the calls: the mesh and the stiffnesses stay as they were in the first one. Per fault node: the slip so far, the opening it caused, and whether the fault has opened there.
 - `struct CoupledInput`  
   Two-way coupling (section 9.1): one implicit step of pressure and mechanics together.
 
@@ -959,10 +959,14 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   for gravity_and_strain only
 - `struct Start`  
   The balanced stress of a cell at a point is the field there plus `change`, which is constant over the cell.
+- `struct Traction { double normal = 0; Vec3 shear; };`  
+  What every fault carries, by fault node (in the order of Result::faults): total normal stress (compression positive, Pa) and shear traction on the footwall by the hanging wall (Pa).
 - `Start balance(const StartInput& in, const std::vector<FixedDof>& fixed, State* state = nullptr);`  
   Equation 13. The top carries the field's vertical stress there (the sea, or rock left out), the sides its shear traction. `state` keeps the equations for later calls of `solve` with the same rock and supports (not with salt).
 - `Start gravity_and_strain(const StartInput& in);`  
   The other method: weight without sideways strain, plus a uniform sideways strain that fits the horizontal stresses of the field in the cells `fit`.
+- `void weaken_cells(const VolumeMesh& m, const std::vector<Overlap>& overlaps, int fault, double normal_stiffness, double shear_stiffness, std::vector<Elastic>& rock);`  
+  A fault as a band of weak cells: the cells that touch it on both sides get stiffnesses that give as much as a fault with these springs (Pa/m) would. They cannot show slip.
 - `VolumeMesh move_sides_outward(const VolumeMesh& m, const std::vector<fem::OuterFace>& faces, double factor, int rings = 3);`  
   The mesh with the upright sides moved outward from the middle by `factor`, by rings of new cells behind the old ones; the old cells keep their numbers. Empty when a fault reaches a side.
 - `struct CellSpan { int cell = -1; double top = 0, base = 0; };`  
@@ -1570,6 +1574,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   One fault at one output time with one kind of side; pressures and margins in Pa, NaN when not available.
 - `struct FaultStress`  
   One fault at one output time (0: before injection) with the stresses calculated in the rock on its two sides (STX-TN-19 section 7): pressures in Pa, NaN when not available.
+- `struct FaultSlip`  
+  What one frictional fault did by one output time.
 - `SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});`  
   Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 

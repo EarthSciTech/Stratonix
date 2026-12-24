@@ -225,7 +225,7 @@ std::vector<const Param*> Description::all_params() const {
     }
     for (auto& f : M.faults)
       for (auto* q : {&f.friction, &f.cohesion, &f.dilation_angle, &f.tensile, &f.normal_stiffness, &f.shear_stiffness, &f.permeability, &f.thickness,
-                      &f.permeability_along})
+                      &f.permeability_along, &f.friction_after, &f.weakening_slip})
         add(*q);
   }
   for (auto& u : pressure.units) { add(u.k0); add(u.b); add(u.phi0); }
@@ -590,6 +590,8 @@ struct Typer {
         f.permeability = P(&x, "permeability", fb, Dimension::Permeability, false, 1);
         f.thickness = P(&x, "thickness", fb, Dimension::Length, false, 1);
         f.permeability_along = P(&x, "permeability_along", fb, Dimension::Permeability, false, 1);
+        f.friction_after = P(&x, "friction_after", fb, Dimension::Dimensionless, false, 1);
+        f.weakening_slip = P(&x, "weakening_slip", fb, Dimension::Length, false, 1);
         M.faults.push_back(std::move(f));
       }
     if (const Node* x = n.get("output")) {
@@ -753,7 +755,19 @@ struct Typer {
         if (!f.friction.present || !f.cohesion.present || !f.normal_stiffness.present || !f.shear_stiffness.present)
           c.err(fb, "F57", "a frictional fault needs friction, cohesion, normal_stiffness and shear_stiffness");
         if (!mechanical) c.err(fb + ".model", "F57", "a frictional fault needs mechanics (coupling one_way or two_way)");
+      } else {
+        for (auto [p, nm] : {std::pair{&f.dilation_angle, ".dilation_angle"}, {&f.tensile, ".tensile"}, {&f.friction_after, ".friction_after"}, {&f.weakening_slip, ".weakening_slip"}})
+          if (p->present) c.err(fb + nm, "F57", "belongs to a frictional fault (model: friction)");
       }
+      if (f.model == "weak_cells") {
+        if (!f.normal_stiffness.present || !f.shear_stiffness.present) c.err(fb, "F57", "weak cells need normal_stiffness and shear_stiffness of the fault they stand for");
+        if (!mechanical) c.err(fb + ".model", "F57", "weak cells need mechanics (coupling one_way or two_way)");
+      }
+      if (f.dilation_angle.present && !(f.dilation_angle.si() >= 0 && f.dilation_angle.si() <= 0.5236)) c.err(fb + ".dilation_angle", "F57", "dilation angle from 0 to 30 degrees");
+      if (f.tensile.present && !(f.tensile.si() >= 0)) c.err(fb + ".tensile", "F57", "tensile strength must not be negative");
+      if (f.friction_after.present != f.weakening_slip.present) c.err(fb, "F57", "friction_after and weakening_slip go together");
+      if (f.friction_after.present && f.friction.present && !(f.friction_after.si() > 0 && f.friction_after.si() < f.friction.si())) c.err(fb + ".friction_after", "F57", "must be above 0 and below friction");
+      positive(f.weakening_slip, fb + ".weakening_slip", "F57");
       if (f.friction.present && !(f.friction.si() >= 0.05 && f.friction.si() <= 1.5)) c.err(fb + ".friction", "F57", "friction coefficient from 0.05 to 1.5");
       if (f.cohesion.present && !(f.cohesion.si() >= 0)) c.err(fb + ".cohesion", "F57", "cohesion must not be negative");
       for (auto [p, nm] : {std::pair{&f.normal_stiffness, ".normal_stiffness"}, {&f.shear_stiffness, ".shear_stiffness"}, {&f.permeability, ".permeability"},

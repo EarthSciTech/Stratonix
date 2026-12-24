@@ -5213,6 +5213,14 @@
               },
               "permeability_along": {
                 "$ref": "#/$defs/param"
+              },
+              "friction_after": {
+                "$ref": "#/$defs/param",
+                "description": "Friction coefficient after `weakening_slip`; friction falls evenly with slip until then."
+              },
+              "weakening_slip": {
+                "$ref": "#/$defs/param",
+                "description": "Slip over which friction falls to `friction_after`."
               }
             }
           }

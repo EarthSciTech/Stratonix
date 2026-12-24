@@ -49,6 +49,10 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   strain to it, and calculates displacement, strain and stress from the pressure change, with bonded faults.
   Fault stability uses the stress of the rock on both walls. Checks C52 and C53, tables along wells and on
   faults, ParaView files. The last output time is repeated with the sides at twice the distance.
+- Faults that slide (part GM-7): `model: friction` in `simulate.faults`, also where the cells on the two walls do
+  not match, with cohesion, tensile strength, dilation, and friction that weakens with slip; slip, opening,
+  stresses and margin per fault node; check C54. `model: weak_cells` stands for a fault by softer cells. New keys
+  `friction_after` and `weakening_slip`.
 
 ### Changed
 

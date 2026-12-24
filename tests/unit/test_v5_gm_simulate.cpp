@@ -606,9 +606,113 @@ TEST_CASE("S8 simulate: the other start, weight and sideways strain; what mechan
     if (c.id == "C52" && c.subject == "mesh") { ++n; CHECK(c.passed); }
   CHECK(n == 1);
   CHECK(refusal([&] { simulate(swap(text, "coupling: one_way", "coupling: two_way"), fresh("two_way")); }).find("part GM-8") != std::string::npos);
-  CHECK(refusal([&] {
-          simulate(swap(text, "{fault: F1, model: bonded,", "{fault: F1, model: friction, friction: \"0.6 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\", normal_stiffness: \"20 GPa/m | assumed | t\", shear_stiffness: \"8 GPa/m | assumed | t\","),
-                   fresh("friction"));
-        }).find("part GM-7") != std::string::npos);
+  auto says = [&](const std::string& fault, const char* what) { return v2fx::validate(swap(text, "{fault: F1, model: bonded,", "{fault: F1, " + fault + ","), nullptr).text().find(what) != std::string::npos; };
+  const std::string k = ", normal_stiffness: \"20 GPa/m | assumed | t\", shear_stiffness: \"8 GPa/m | assumed | t\"", f = "model: friction, friction: \"0.6 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\"";
+  CHECK(says(f, "a frictional fault needs"));
+  CHECK(says(f + k + ", friction_after: \"0.4 ratio | assumed | t\"", "friction_after and weakening_slip go together"));
+  CHECK(says(f + k + ", friction_after: \"0.7 ratio | assumed | t\", weakening_slip: \"0.1 m | assumed | t\"", "below friction"));
+  CHECK(says("model: bonded, tensile: \"1 MPa | assumed | t\"", "belongs to a frictional fault"));
+  CHECK(says("model: weak_cells", "weak cells need"));
+}
+/// Frictional or weak F1, and output after one and five years.
+std::string with_fault(const std::string& model) {
+  auto t = swap(coarse(mechanics_text()), "times: \"[0.1, 1, 5, 10] yr", "times: \"[1, 5] yr");
+  return swap(t, "{fault: F1, model: bonded,", "{fault: F1, " + model + ", normal_stiffness: \"20 GPa/m | assumed | t\", shear_stiffness: \"8 GPa/m | assumed | t\",");
+}
+TEST_CASE("S9 simulate: a frictional fault slides when injection takes its margin, down the dip, and never beyond its strength") {
+  const auto text = with_fault("model: friction, friction: \"0.345 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\"");
+  const auto a = fresh("slides_one"), b = fresh("slides_two");
+  const auto r = simulate(text, a, 1);
+  CHECK(r.converged);
+  CHECK(r.checks.passed());  // with C53: nothing slides before the injection
+  int limit = 0;
+  for (auto& c : r.checks.results) limit += c.id == "C54";
+  CHECK(limit == 2);
+  CHECK(r.slips.size() == 4);
+  for (auto& s : r.slips) {
+    std::printf("  %s sides, %g yr: %.1f %% of the fault slides, largest slip %.3f mm\n", s.sides.c_str(), s.time / kYear, 100 * s.sliding / s.area, 1e3 * s.slip);
+    CHECK(s.open == 0);
+    if (s.sides == "closed" && s.time > 2 * kYear) {
+      CHECK(s.sliding > 0.01 * s.area);
+      CHECK(s.slip > 1e-4);
+    }
+  }
+  int moved = 0;
+  for (auto& f : csv(a / "simulate" / "fault_nodes.csv")) {
+    if (f[0] == "sides") continue;
+    const double slip = std::stod(f[8]), x = std::stod(f[9]), y = std::stod(f[10]), up = std::stod(f[11]), normal = std::stod(f[13]), shear = std::stod(f[14]);
+    CHECK(normal > 0);
+    CHECK(shear <= 0.345 * normal + 2e-4);
+    if (f[7] == "slip") CHECK_NEAR(shear, 0.345 * normal, 2e-4);
+    if (slip < 0.05) continue;
+    ++moved;
+    CHECK(up < 0);                                               // the hanging wall of a normal fault goes down
+    CHECK_NEAR(-up / std::sqrt(x * x + y * y + up * up), std::sin(60 * kPiGm / 180), 0.12);  // nearly down the dip
+  }
+  CHECK(moved > 0);
+  for (auto& q : r.stresses) CHECK(q.margin >= -1e-3 * 1e6);
+  simulate(text, b, 3);
+  for (auto& e : fs::recursive_directory_iterator(a))
+    if (e.is_regular_file() && e.path().filename() != "manifest.json") CHECK(read_file(e.path()) == read_file(b / fs::relative(e.path(), a)));
+}
+TEST_CASE("S10 simulate: friction below the stress before injection fails C53, with its place; a stiff frictional fault that holds is a bonded one") {
+  auto r = simulate(with_fault("model: friction, friction: \"0.33 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\""), fresh("beyond"));
+  int failed = 0;
+  for (auto& c : r.checks.results)
+    if (!c.passed) { ++failed; CHECK(c.id == "C53"); CHECK(c.detail.find("beyond the friction of") != std::string::npos); }
+  CHECK(failed == 1);
+  const auto a = simulate(with_fault("model: friction, friction: \"1.2 ratio | assumed | t\", cohesion: \"0 MPa | assumed | t\""), fresh("holds")), b = simulate(with_fault("model: bonded"), fresh("bonded"));
+  for (auto& s : a.slips) CHECK(s.slip == 0);
+  // the pressure between the walls opens the frictional fault a little; nothing else differs
+  const auto p = csv(fs::path(stxtest::tmp_dir()) / "gm_simulate" / "holds" / "simulate" / "fault_points_stress.csv"), q = csv(fs::path(stxtest::tmp_dir()) / "gm_simulate" / "bonded" / "simulate" / "fault_points_stress.csv");
+  CHECK(p.size() == q.size());
+  double worst = 0;
+  for (std::size_t k = 1; k < p.size(); ++k)
+    for (std::size_t c : {8U, 9U, 11U, 12U}) worst = std::max(worst, std::fabs(std::stod(p[k][c]) - std::stod(q[k][c])));
+  std::printf("  largest difference of the stresses beside the fault %.4f MPa\n", worst);
+  CHECK(worst <= 0.03);
+}
+TEST_CASE("S11 weak cells give as much as a fault with the springs they stand for") {
+  // two layers of 100 m with a fault between them, pressed from above without sideways strain
+  VolumeMesh m;
+  m.fault_names = {"F1"};
+  add_box(m, linspace(0, 100, 3), linspace(0, 100, 3), {-100, -40, 0});
+  const std::size_t second = m.cells();
+  add_box(m, linspace(0, 100, 4), linspace(0, 100, 4), {0, 25, 100});
+  for (std::size_t c = 0; c < m.cells(); ++c) {
+    const int* n = &m.cell_nodes[m.start[c]];
+    const bool up = c >= second;
+    if (std::fabs(m.nodes[static_cast<std::size_t>(n[up ? 0 : 4])].z) > 1e-9) continue;
+    if (up) m.walls.push_back({0, 1, {n[0], n[1], n[2], n[3]}, static_cast<int>(c)});
+    else m.walls.push_back({0, 0, {n[4], n[5], n[6], n[7]}, static_cast<int>(c)});
+  }
+  const auto ov = plane_overlaps(m);
+  const double kn = 2e8, ks = 0.5e8, q = 5e6, M = E * (1 - NU) / ((1 + NU) * (1 - 2 * NU));
+  geomech::Input in;
+  in.mesh = &m;
+  in.overlaps = &ov;
+  in.fixed = geomech::supports(m, fem::outer_faces(m));
+  std::vector<fem::OuterFace> top;
+  for (auto& f : fem::outer_faces(m))
+    if (f.normal.z > 0.5) top.push_back(f);
+  in.force = fem::surface_force(m, top, [&](const fem::OuterFace&, const Vec3&) { return Vec3{0, 0, -q}; });
+  for (bool weak : {false, true}) {
+    in.rock.assign(m.cells(), {E, NU});
+    if (weak) geomech::weaken_cells(m, ov, 0, kn, ks, in.rock);
+    in.fault = [&](int, const Vec3&) {
+      geomech::FaultPoint f;
+      f.normal_stiffness = weak ? 1e14 : kn;
+      f.shear_stiffness = weak ? 1e14 : ks;
+      return f;
+    };
+    const auto r = geomech::solve(in);
+    double u = 0;
+    for (std::size_t i = 0; i < m.nodes.size(); ++i)
+      if (m.nodes[i].z > 99) u = std::min(u, r.displacement[3 * i + 2]);
+    CHECK(relative(weak ? "shortening with weak cells" : "shortening with springs", 1e3 * q * (200 / M + 1 / kn), -1e3 * u, "mm") <= 1e-6);
+    if (!weak) continue;
+    const auto& e = in.rock[second - 1];
+    CHECK(relative("shear stiffness of the band", 1 / (1 / shear_modulus() + 1 / (ks * 65)), e.young / (2 * (1 + e.poisson)), "Pa") <= 1e-9);
+  }
 }
 STX_TEST_MAIN()

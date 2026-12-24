@@ -37,6 +37,10 @@ struct Start {
   std::array<double, 3> strain{};           ///< gravity_and_strain: xx, yy, and the engineering shear xy (extension positive)
   int iterations = 0;
   bool converged = false;
+  /// What every fault carries, by fault node (in the order of Result::faults): total normal stress (compression
+  /// positive, Pa) and shear traction on the footwall by the hanging wall (Pa).
+  struct Traction { double normal = 0; Vec3 shear; };
+  std::vector<Traction> faults;
 };
 /// Equation 13. The top carries the field's vertical stress there (the sea, or rock left out), the sides its shear
 /// traction. `state` keeps the equations for later calls of `solve` with the same rock and supports (not with salt).
@@ -44,6 +48,10 @@ Start balance(const StartInput& in, const std::vector<FixedDof>& fixed, State* s
 /// The other method: weight without sideways strain, plus a uniform sideways strain that fits the horizontal
 /// stresses of the field in the cells `fit`.
 Start gravity_and_strain(const StartInput& in);
+
+/// A fault as a band of weak cells: the cells that touch it on both sides get stiffnesses that give as much as a fault
+/// with these springs (Pa/m) would. They cannot show slip.
+void weaken_cells(const VolumeMesh& m, const std::vector<Overlap>& overlaps, int fault, double normal_stiffness, double shear_stiffness, std::vector<Elastic>& rock);
 
 /// The mesh with the upright sides moved outward from the middle by `factor`, by rings of new cells behind the old
 /// ones; the old cells keep their numbers. Empty when a fault reaches a side.

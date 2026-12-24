@@ -35,12 +35,21 @@ struct FaultStress {
   double tendency = kNaN;                        ///< largest shear over effective normal stress anywhere on the fault
   Vec3 where;
 };
+/// What one frictional fault did by one output time.
+struct FaultSlip {
+  std::string sides, fault;
+  double time = 0;                               ///< s
+  double area = 0, sliding = 0, open = 0;        ///< m2: of the fault, of the parts sliding and open at this time
+  double slip = 0, opening = 0;                  ///< largest so far, and now (m)
+  Vec3 where;                                    ///< place of the largest slip
+};
 struct SimulateResult {
   bool converged = false;
   std::string report;                            ///< simulate_report.txt
-  CheckReport checks;                            ///< C46 to C53 and C55
+  CheckReport checks;                            ///< C46 to C55
   std::vector<FaultPressure> faults;
   std::vector<FaultStress> stresses;             ///< with mechanics only
+  std::vector<FaultSlip> slips;                  ///< with frictional faults only
 };
 /// Run the description's `simulate` block into a new or empty folder: with open and with closed sides.
 SimulateResult run_simulate(const desc::Description& d, const std::filesystem::path& out, const SimulateOptions& o = {});
