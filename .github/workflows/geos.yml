@@ -151,7 +151,7 @@ jobs:
           for c in pvt_co2 pvt_mix patch rock flow; do
             echo "== $c"; date
             timeout -k 60 5400 docker run --rm --name geos-$c -v $PWD/geos:/geos -v $PWD/work:/work -w /work -e LD_LIBRARY_PATH=/geos/lib -e OMP_NUM_THREADS=4 -e OMPI_ALLOW_RUN_AS_ROOT=1 -e OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
-              $GEOS_IMAGE bash -c "ldd /geos/bin/geosx | grep 'not found'; /geos/bin/geosx -i $c.xml" > $c.log 2>&1 && echo "finished" || { echo "FAILED $c"; grep -v "^  - Frame" $c.log | head -n 80; }
+              $GEOS_IMAGE bash -c "ldd /geos/bin/geosx | grep 'not found'; /geos/bin/geosx -i $c.xml" > $c.log 2>&1 && echo "finished" || { echo "FAILED $c"; grep -v "^  - Frame" $c.log | sed -n '/TIMESTEP/,$p' | head -n 150; }
             docker stop geos-$c 2>/dev/null || true
             tail -n 25 $c.log
           done

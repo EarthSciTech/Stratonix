@@ -305,7 +305,7 @@ def read(folder):
             for q in np.where(on & (c[:, 0] > -1))[0]:
                 rows.append([round(step / YEAR, 4), float(c[q, 0]), float(c[q, 2]), float(p[q] - first[q]), float(s[q, 0])])
         table("flow_section.csv", ["time_yr", "x_m", "z_m", "rise_pa", "gas_saturation"], rows)
-        lines = list(csv.reader(open(next(iter(glob.glob(str(folder / "**" / "Level0.csv"), recursive=True))))))
+        lines = list(csv.reader(open(next(iter(glob.glob(str(folder / "stats" / "*.csv")))))))
         table("flow_masses.csv", [h.strip() for h in lines[0]], [[v.strip() for v in l] for l in lines[1:]])
     except Exception as e:
         print("flow failed:", repr(e))
