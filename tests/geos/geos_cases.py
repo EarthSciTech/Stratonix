@@ -168,7 +168,7 @@ def write(folder):
     for k in range(len(layers) - 1):
         boxes += f"""    <Box name="well{k}" xMin="{{ {faces[c] - 0.1:g}, {faces[c] - 0.1:g}, {layers[k] - 0.1:g} }}" xMax="{{ {faces[c + 1] + 0.1:g}, {faces[c + 1] + 0.1:g}, {layers[k + 1] + 0.1:g} }}"/>
 """
-        sources += f"""    <SourceFlux name="source{k}" objectPath="ElementRegions" component="0" scale="{-RATE * (layers[k + 1] - layers[k]) / 50:.10g}" setNames="{{ well{k} }}" endTime="{2 * YEAR:.10g}"/>
+        sources += f"""    <SourceFlux name="source{k}" objectPath="ElementRegions" component="0" scale="{-RATE * (layers[k + 1] - layers[k]) / 50:.10g}" setNames="{{ well{k} }}" endTime="{2 * YEAR + 1:.12g}"/>
 """
     events = "".join(f"""    <SoloEvent name="stats{q}" targetTime="{t * YEAR:.10g}" targetExactTimestep="1" target="/Tasks/stats"/>
     <SoloEvent name="out{q}" targetTime="{t * YEAR:.10g}" targetExactTimestep="1" target="/Outputs/vtk"/>
@@ -309,7 +309,7 @@ def read(folder):
             lines = [{k.strip(): v for k, v in l.items()} for l in csv.DictReader(f)]
         held = lambda l, phase: float(l[f"Component mass (component 0 / phase {phase}) [kg]"])
         # GEOS writes the end of the step that follows as the time; the state is that of the time asked for
-        table("flow_masses.csv", ["time_yr", "free_kg", "dissolved_kg"], [[t, held(l, 0), held(l, 1)] for t, l in zip(TIMES, [l for l in lines if l["Set"].strip() == "all"], strict=True)])
+        table("flow_masses.csv", ["time_yr", "free_kg", "dissolved_kg"], [[t, held(l, 0), held(l, 1)] for t, l in zip(TIMES, [l for l in lines if l["Set"].strip() == "Selected sets"], strict=True)])
     except Exception as e:
         print("flow failed:", repr(e))
 
