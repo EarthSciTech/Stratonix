@@ -48,7 +48,7 @@ jobs:
           timeout -s INT 19500 docker run --rm --name geos -v $PWD/geos-src:/geos-src -v $PWD/sccache:/sccache -v $PWD/geos-out:/out \
             -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=4G -w /geos-src $GEOS_IMAGE bash -c '
               git config --global --add safe.directory "*"
-              scripts/ci_build_and_test_in_container.sh --build-exe-only --no-install-schema --cmake-build-type Release --geos-enable-bounds-check OFF --use-sccache --nproc 3 --repository /geos-src --exchange-dir /out
+              scripts/ci_build_and_test_in_container.sh --build-exe-only --no-install-schema --host-config /spack-generated.cmake --cmake-build-type Release --geos-enable-bounds-check OFF --use-sccache --nproc 3 --repository /geos-src --exchange-dir /out
               r=$?
               ls /tmp/geos-build/bin
               if [ -x /tmp/geos-build/bin/geosx ]; then
@@ -105,7 +105,7 @@ jobs:
           timeout -s INT 19500 docker run --rm --name geos -v $PWD/geos-src:/geos-src -v $PWD/sccache:/sccache -v $PWD/geos-out:/out \
             -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=4G -w /geos-src $GEOS_IMAGE bash -c '
               git config --global --add safe.directory "*"
-              scripts/ci_build_and_test_in_container.sh --build-exe-only --no-install-schema --cmake-build-type Release --geos-enable-bounds-check OFF --use-sccache --nproc 3 --repository /geos-src --exchange-dir /out
+              scripts/ci_build_and_test_in_container.sh --build-exe-only --no-install-schema --host-config /spack-generated.cmake --cmake-build-type Release --geos-enable-bounds-check OFF --use-sccache --nproc 3 --repository /geos-src --exchange-dir /out
               r=$?
               ls /tmp/geos-build/bin
               if [ -x /tmp/geos-build/bin/geosx ]; then
