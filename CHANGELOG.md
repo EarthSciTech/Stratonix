@@ -73,6 +73,9 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
 - Any of these gases in `stratonix simulate` (`simulate.gas`): single gases or mixtures, with another gas per well, that dissolve in
   the brine and diffuse through it; a balance for every gas; injection and production. Example `hydrogen_store`. Units
   `m2/s`, `kt/yr` and `t/d`.
+- `saturation_change` in `simulate.co2` and `simulate.gas` for smaller time steps.
+- Cross-check of CO2 and hydrogen in brine, with and without a fault, against OPM Flow, which reads ECLIPSE decks
+  (`tests/tools/flow_crosscheck.py`, run by continuous integration).
 
 ### Fixed
 

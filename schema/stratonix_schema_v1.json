@@ -5015,6 +5015,10 @@
               "$ref": "#/$defs/param",
               "description": "CO2 saturation that bounds the plume in the reports (0.01 when not given)."
             },
+            "saturation_change": {
+              "$ref": "#/$defs/param",
+              "description": "Time steps are chosen so that no saturation changes much more than this in one (0.2 when not given). Smaller is more exact and slower."
+            },
             "before": {
               "type": "array",
               "description": "CO2 that is there before injection, at rest above a free water level.",
@@ -5113,6 +5117,10 @@
             "outline": {
               "$ref": "#/$defs/param",
               "description": "Gas saturation that bounds the plume in the reports (0.01 when not given)."
+            },
+            "saturation_change": {
+              "$ref": "#/$defs/param",
+              "description": "Time steps are chosen so that no saturation changes much more than this in one (0.2 when not given). Smaller is more exact and slower."
             },
             "before": {
               "type": "array",

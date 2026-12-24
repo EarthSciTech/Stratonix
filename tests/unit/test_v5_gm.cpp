@@ -398,6 +398,8 @@ TEST_CASE("D2 simulate block: the note's form is accepted; missing rock properti
   CHECK(refused(mesh + gas(salt + start_gas) + rocks + wells + sealed + output, "F55", "what does this well put in"));
   CHECK(refused(mesh + gas(hydrogen + ", " + salt + start_gas + ", before: [{unit: U2, free_water_level: " + q("1100 m") + "}]") + rocks + wells + sealed + output, "F55", "needs its composition"));
   CHECK(refused(mesh + rocks + wells + sealed + output, "F55", "the brine needs its viscosity"));
+  CHECK(validate(text(mesh + gas(hydrogen + ", " + salt + start_gas + ", saturation_change: " + q("0.05 fraction")) + rocks + wells + sealed + output)).ok());
+  CHECK(refused(mesh + gas(hydrogen + ", " + salt + start_gas + ", saturation_change: " + q("0.9 fraction")) + rocks + wells + sealed + output, "F55", "0.001 to 0.5"));
   CHECK(refused(mesh + brine + co2 + two(sand + ", diffusion: " + q("2e-10 m2/s"), tight) + wells + sealed + output, "F55", "goes with simulate.gas"));
   CHECK(refused("  mesh: {source: file, path: a.msh, length_unit: m, units: {U1: 1, U9: 2}}\n" + fluid + units + wells + output, "F54", "unknown unit 'U9'"));
   CHECK(refused("  mesh: {source: generate}\n" + fluid + units + output, "F54"));

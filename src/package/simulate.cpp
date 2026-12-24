@@ -670,8 +670,10 @@ void Run::gas_mix() {
     for (auto& u : M_.units) by_unit[u.unit] = u.diffusion.present ? u.diffusion.si() : 0;
     for (size_t c = 0; c < m_.cells(); ++c) mix_.diffusion.push_back(by_unit[m_.unit_names[Z(m_.cell_unit[c])]]);
   }
-  mix_.initial = amounts(M_.gas.initial);
   for (auto& w : M_.wells) mix_.injected.push_back(amounts(w.gas.empty() ? M_.gas.injected : w.gas));
+  mix_.initial = amounts(M_.gas.initial);
+  const bool feeds = std::any_of(M_.wells.begin(), M_.wells.end(), [](auto& w) { return std::any_of(w.schedule.begin(), w.schedule.end(), [](auto& q) { return q.rate.si() > 0; }); });
+  if (M_.gas.initial.empty() && !feeds) mix_.initial = amounts(M_.gas.injected);  // wells that only take out: the solver asks for some gas
 }
 
 void Run::sides() {
@@ -969,6 +971,7 @@ void Run::two_fluids() {
     t.water.compressibility = M_.compressibility.si();
   }
   t.gravity = kGravity;
+  if (const auto& q = M_.gas.present ? M_.gas.saturation_change : M_.co2.saturation_change; q.present) t.change = q.si();
   t.porosity = rock_.phi;
   // the pressure before injection
   std::vector<int> cell(m_.nodes.size(), -1);
@@ -984,7 +987,7 @@ void Run::two_fluids() {
   double middle = 0;
   for (size_t i = 0; i < m_.nodes.size(); ++i) { t.initial.push_back(before(Z(cell[i]), m_.nodes[i].z)); middle += t.initial[i] / static_cast<double>(m_.nodes.size()); }
   if (!M_.gas.present) t.water.pressure = {middle};
-  say("  " + std::string(gas()) + " and brine as separate fluids: node-centred volumes, mobility of the node the fluid comes from, pressure and saturation solved together; steps follow the change of saturation");
+  say("  " + std::string(gas()) + " and brine as separate fluids: node-centred volumes, mobility of the node the fluid comes from, pressure and saturation solved together; steps follow the change of saturation, about " + num(t.change) + " at most");
   if (M_.gas.present) {
     fluidprops::Amounts any = amounts(M_.gas.initial.empty() ? M_.gas.injected : M_.gas.initial);
     if (std::all_of(any.begin(), any.end(), [](double v) { return v == 0; }))

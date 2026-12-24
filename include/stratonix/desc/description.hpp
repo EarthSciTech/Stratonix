@@ -494,13 +494,14 @@ struct SimContactDesc { std::string unit; Param depth; };  ///< CO2 before injec
 struct SimCo2Desc {
   bool present = false;
   Param pressure, density, viscosity, compressibility, heat_capacity, outline;
+  Param saturation_change;                      ///< at most this much in a time step, or little more
   std::vector<SimContactDesc> contacts;
 };
 /// Any gas or mixture with the properties of the library, and gas that dissolves (STX-TN-20 section 6).
 struct SimGasDesc {
   bool present = false;
   std::vector<std::pair<std::string, Param>> injected, initial;  ///< gas, mole fraction
-  Param salinity, surface_temperature, temperature_gradient, outline;
+  Param salinity, surface_temperature, temperature_gradient, outline, saturation_change;
   bool dissolves = true;
   std::vector<SimContactDesc> contacts;
 };

@@ -1145,6 +1145,7 @@ movement of the rock and the change of its stress. `stratonix build` only checks
   - `curves` as above; `residual_gas`, `gas_exponent`, `gas_end_point`, `gas_saturation` and `gas_permeability` are accepted too.
   - Results: `gas.csv` with every gas of the mixture (put in, can move, trapped, dissolved, lost, taken out), and for ParaView the
     saturation, mole fractions and dissolved gas.
+  - `saturation_change` (also in `co2`; 0.2 when not given) limits the time steps. Dissolution needs smaller ones, for example 0.05.
   - All the brine around a node counts as mixed with its gas, so large cells dissolve too much: compare two meshes. Rock near
     wells does not dry out. The equations hold from 0 to 150 degC and up to 70 MPa.
 - **Wells.** Each completion has a `schedule` of rates (mass, or volume at reservoir conditions; negative

@@ -1,0 +1,130 @@
+# Comparison with GEOS (STX-TN-20 section 9), an open-source simulator that is used here as an external test tool only: nothing of it
+# is linked into Stratonix or shipped with it. GEOS has no ready-made program to download, so it is built here once, in the image
+# its developers publish with its libraries, and kept in the cache. Compiling takes hours on these machines: what is done when the
+# time runs out goes into the cache too, and the next job goes on from there.
+name: geos
+on:
+  workflow_dispatch:
+  push:
+    branches: [stage/geomechanics]
+    paths: [.github/workflows/geos.yml, 'tests/geos/**']
+concurrency:
+  group: geos-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  GEOS_SHA: 07a2deff02d65fa4ea879ed6857d83bcf6190707
+  GEOS_IMAGE: geosx/ubuntu24.04-gcc13:370-1138
+jobs:
+  build-1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: program
+        with:
+          path: geos-program.tar.zst
+          key: geos-program-${{ env.GEOS_SHA }}
+      - uses: actions/cache/restore@v4
+        if: steps.program.outputs.cache-hit != 'true'
+        with:
+          path: sccache
+          key: geos-objects-${{ env.GEOS_SHA }}-1-${{ github.run_id }}
+          restore-keys: geos-objects-${{ env.GEOS_SHA }}-
+      - name: Build
+        if: steps.program.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          docker system prune -af
+          sudo fallocate -l 12G /swap2 && sudo chmod 600 /swap2 && sudo mkswap /swap2 && sudo swapon /swap2
+          df -h / ; free -g
+          docker pull -q $GEOS_IMAGE
+          git init -q geos-src && cd geos-src
+          git fetch -q --depth 1 https://github.com/GEOS-DEV/GEOS.git $GEOS_SHA && git checkout -q FETCH_HEAD
+          git remote add origin https://github.com/GEOS-DEV/GEOS.git
+          git submodule update -q --init --recursive --depth 1
+          cd ..
+          mkdir -p sccache geos-out
+          timeout -s INT 19500 docker run --rm --name geos -v $PWD/geos-src:/geos-src -v $PWD/sccache:/sccache -v $PWD/geos-out:/out \
+            -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=4G -w /geos-src $GEOS_IMAGE bash -c '
+              git config --global --add safe.directory "*"
+              scripts/ci_build_and_test_in_container.sh --build-exe-only --no-install-schema --cmake-build-type Release --geos-enable-bounds-check OFF --use-sccache --nproc 3 --repository /geos-src --exchange-dir /out
+              r=$?
+              ls /tmp/geos-build/bin
+              if [ -x /tmp/geos-build/bin/geosx ]; then
+                mkdir -p /out/geos && cp -r /tmp/geos-build/bin /out/geos/ && cp -r /tmp/geos-build/lib /out/geos/ 2>/dev/null
+                find /out/geos/lib -name "*.a" -delete
+                strip /out/geos/bin/geosx
+              fi
+              exit $r' || echo "not finished"
+          docker stop geos || true
+          sudo chown -R $USER sccache geos-out
+          du -sh sccache geos-out
+          if [ -x geos-out/geos/bin/geosx ]; then tar -C geos-out --zstd -cf geos-program.tar.zst geos; ls -la geos-program.tar.zst; fi
+      - uses: actions/cache/save@v4
+        if: always() && steps.program.outputs.cache-hit != 'true'
+        with:
+          path: sccache
+          key: geos-objects-${{ env.GEOS_SHA }}-1-${{ github.run_id }}
+      - uses: actions/cache/save@v4
+        if: steps.program.outputs.cache-hit != 'true' && hashFiles('geos-program.tar.zst') != ''
+        with:
+          path: geos-program.tar.zst
+          key: geos-program-${{ env.GEOS_SHA }}
+  build-2:
+    needs: build-1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: program
+        with:
+          path: geos-program.tar.zst
+          key: geos-program-${{ env.GEOS_SHA }}
+      - uses: actions/cache/restore@v4
+        if: steps.program.outputs.cache-hit != 'true'
+        with:
+          path: sccache
+          key: geos-objects-${{ env.GEOS_SHA }}-2-${{ github.run_id }}
+          restore-keys: geos-objects-${{ env.GEOS_SHA }}-
+      - name: Build
+        if: steps.program.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          docker system prune -af
+          sudo fallocate -l 12G /swap2 && sudo chmod 600 /swap2 && sudo mkswap /swap2 && sudo swapon /swap2
+          df -h / ; free -g
+          docker pull -q $GEOS_IMAGE
+          git init -q geos-src && cd geos-src
+          git fetch -q --depth 1 https://github.com/GEOS-DEV/GEOS.git $GEOS_SHA && git checkout -q FETCH_HEAD
+          git remote add origin https://github.com/GEOS-DEV/GEOS.git
+          git submodule update -q --init --recursive --depth 1
+          cd ..
+          mkdir -p sccache geos-out
+          timeout -s INT 19500 docker run --rm --name geos -v $PWD/geos-src:/geos-src -v $PWD/sccache:/sccache -v $PWD/geos-out:/out \
+            -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=4G -w /geos-src $GEOS_IMAGE bash -c '
+              git config --global --add safe.directory "*"
+              scripts/ci_build_and_test_in_container.sh --build-exe-only --no-install-schema --cmake-build-type Release --geos-enable-bounds-check OFF --use-sccache --nproc 3 --repository /geos-src --exchange-dir /out
+              r=$?
+              ls /tmp/geos-build/bin
+              if [ -x /tmp/geos-build/bin/geosx ]; then
+                mkdir -p /out/geos && cp -r /tmp/geos-build/bin /out/geos/ && cp -r /tmp/geos-build/lib /out/geos/ 2>/dev/null
+                find /out/geos/lib -name "*.a" -delete
+                strip /out/geos/bin/geosx
+              fi
+              exit $r' || echo "not finished"
+          docker stop geos || true
+          sudo chown -R $USER sccache geos-out
+          du -sh sccache geos-out
+          if [ -x geos-out/geos/bin/geosx ]; then tar -C geos-out --zstd -cf geos-program.tar.zst geos; ls -la geos-program.tar.zst; fi
+      - uses: actions/cache/save@v4
+        if: always() && steps.program.outputs.cache-hit != 'true'
+        with:
+          path: sccache
+          key: geos-objects-${{ env.GEOS_SHA }}-2-${{ github.run_id }}
+      - uses: actions/cache/save@v4
+        if: steps.program.outputs.cache-hit != 'true' && hashFiles('geos-program.tar.zst') != ''
+        with:
+          path: geos-program.tar.zst
+          key: geos-program-${{ env.GEOS_SHA }}

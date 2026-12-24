@@ -215,7 +215,7 @@ std::vector<const Param*> Description::all_params() const {
       add(*q);
     for (auto& l : M.mesh.layers) add(l.second);
     for (auto& k : M.co2.contacts) add(k.depth);
-    for (auto* q : {&M.gas.salinity, &M.gas.surface_temperature, &M.gas.temperature_gradient, &M.gas.outline}) add(*q);
+    for (auto* q : {&M.gas.salinity, &M.gas.surface_temperature, &M.gas.temperature_gradient, &M.gas.outline, &M.gas.saturation_change, &M.co2.saturation_change}) add(*q);
     for (auto* v : {&M.gas.injected, &M.gas.initial})
       for (auto& q : *v) add(q.second);
     for (auto& k : M.gas.contacts) add(k.depth);
@@ -578,6 +578,7 @@ struct Typer {
       M.co2.compressibility = P(x, "compressibility", cb, Dimension::Compressibility, false, 1);
       M.co2.heat_capacity = P(x, "heat_capacity", cb, Dimension::MassHeatCapacity, false, 1);
       M.co2.outline = P(x, "outline", cb, Dimension::Dimensionless, false, 1);
+      M.co2.saturation_change = P(x, "saturation_change", cb, Dimension::Dimensionless, false, 1);
       if (const Node* q = x->get("before"))
         for (std::size_t k = 0; k < q->seq.size(); ++k) M.co2.contacts.push_back({S(&q->seq[k], "unit"), P(&q->seq[k], "free_water_level", cb + ".before[" + std::to_string(k) + "]", Dimension::Length, true, 1)});
     }
@@ -594,6 +595,7 @@ struct Typer {
       M.gas.initial = read_gas(x->get("initial"), gb + ".initial");
       M.gas.salinity = P(x, "salinity", gb, Dimension::Dimensionless, true, 1);
       M.gas.outline = P(x, "outline", gb, Dimension::Dimensionless, false, 1);
+      M.gas.saturation_change = P(x, "saturation_change", gb, Dimension::Dimensionless, false, 1);
       if (const Node* q = x->get("dissolves")) M.gas.dissolves = q->boolean;
       if (const Node* q = x->get("temperature")) {
         M.gas.surface_temperature = P(q, "surface", gb + ".temperature", Dimension::Temperature, true, 1);
@@ -776,6 +778,8 @@ struct Typer {
       positive(*p, b + nm, "F55");
     if (M.contact_depth.present && (!M.density.present || !M.injected_density.present))
       c.err(b + ".fluid.contact_depth", "F55", "the buoyancy correction needs density and injected_density");
+    for (auto [q, nm] : {std::pair{&M.co2.saturation_change, ".co2"}, {&M.gas.saturation_change, ".gas"}})
+      if (q->present && !(q->si() >= 0.001 && q->si() <= 0.5)) c.err(b + nm + ".saturation_change", "F55", "from 0.001 to 0.5");
     if (M.gas.present) {  // any gas, with calculated properties (STX-TN-20 section 6)
       const std::string gb = b + ".gas";
       if (M.co2.present) c.err(gb, "F55", "gas or co2, not both");
