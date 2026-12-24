@@ -2,9 +2,10 @@
 """Problems for the comparison with GEOS (STX-TN-20 section 9), an open-source simulator that is an external test tool only.
   write <folder>    the input files of GEOS
   read <folder>     its results as small tables (needs the packages vtk and numpy), which the tests of Stratonix compare with
+  properties <deck>  the properties of a deck of tests/tools/flow_crosscheck.py as tables of GEOS, in tests/geos (they are kept there)
 Problems: pvt_co2, pvt_mix (properties and dissolution), rock (movement and stress around a pressurised reservoir), patch (a fault patch
-that slides), flow (CO2 put into brine for two years, and eight years of rest)."""
-import csv, glob, math, pathlib, re, sys
+that slides), flow (CO2 put into brine for two years, and eight years of rest), hm (the same with the rock that moves, solved together)."""
+import csv, glob, math, pathlib, re, shutil, sys
 
 # ---- properties: 50 degC, 1 mol of NaCl per kg of water
 PRESSURES = (2, 40, 38)  # MPa: from, to, steps
@@ -34,6 +35,13 @@ RATE = 0.2e9 / YEAR  # kg/s
 # The brine of GEOS (Phillips) gives way by 5.61e-10 1/Pa here, that of Stratonix by 3.92e-10 (water without salt: 4.3e-10). So that the solvers
 # can be compared, the pores of GEOS give way by as much less than the 4.0e-10 1/Pa of the case.
 PORES = 4.0e-10 - (5.61e-10 - 3.92e-10)
+
+# ---- hm: the case of flow with the rock from the surface to 3000 m, and the properties of the deck (OPM Flow and ECLIPSE have the same)
+# The rock gives way as much as the pores of the deck: without movement to the sides 0.9^2 / 11.7 GPa + (0.9 - 0.2) / 65 GPa = 0.2 x 4.0e-10 1/Pa
+HM_YOUNG, HM_POISSON, HM_BIOT, HM_DENSITY = 9.75e9, 0.25, 0.9, 2700
+HM_BELOW = [-3000, -2300, -1800, -1450, -1250, -1150, -1100, -1075]
+HM_ABOVE = [-975, -950, -900, -800, -650, -450, -200, 0]
+HERE = pathlib.Path(__file__).resolve().parent
 
 lst = lambda v: "{ " + ", ".join("%.10g" % x for x in v) + " }"
 ones = lambda n: "{ " + ", ".join(["1"] * n) + " }"
@@ -222,6 +230,96 @@ def write(folder):
     <VTK name="vtk" plotFileRoot="flow_out" plotLevel="2"/>
   </Outputs>
 """)
+    # hm: the cells of flow, with rock above and below; flow and rock are solved together
+    levels = HM_BELOW + layers + HM_ABOVE
+    blocks = ["below"] * len(HM_BELOW) + ["reservoir"] * (len(layers) - 1) + ["above"] * len(HM_ABOVE)
+    n = len(faces) - 1
+    for name in ("hm_oil.txt", "hm_gas.txt", "hm_water.txt"):
+        shutil.copy(HERE / name, folder / name)
+    density = {k: float(v) for k, v in re.findall(r"(\w+) density ([\d.e+-]+) kg/m3", (HERE / "hm_oil.txt").read_text())}
+    bulk, shear = HM_YOUNG / 3 / (1 - 2 * HM_POISSON), HM_YOUNG / 2 / (1 + HM_POISSON)
+    put("hm", f"""  <Solvers gravityVector="{{ 0.0, 0.0, -9.80665 }}">
+    <MultiphasePoromechanics name="both" solidSolverName="mechanics" flowSolverName="flow" logLevel="1" targetRegions="{{ reservoir }}" initialDt="3600">
+      <NonlinearSolverParameters newtonTol="1.0e-6" newtonMaxIter="25" maxTimeStepCuts="15" lineSearchAction="None"/>
+      <LinearSolverParameters solverType="fgmres" preconditionerType="mgr" krylovTol="1.0e-8" krylovMaxIter="300"/>
+    </MultiphasePoromechanics>
+    <SolidMechanicsLagrangianFEM name="mechanics" timeIntegrationOption="QuasiStatic" discretization="FE1" targetRegions="{{ reservoir, burden }}">
+      <NonlinearSolverParameters newtonTol="1.0e-8" newtonMaxIter="10"/>
+      <LinearSolverParameters solverType="fgmres" preconditionerType="mgr" krylovTol="1.0e-10" krylovMaxIter="500"/>
+    </SolidMechanicsLagrangianFEM>
+    <CompositionalMultiphaseFVM name="flow" targetRegions="{{ reservoir }}" discretization="TPFA" temperature="323.15" useMass="1" logLevel="1" initialDt="3600" targetPhaseVolFractionChangeInTimeStep="0.05" maxCompFractionChange="0.2"/>
+  </Solvers>
+  <Mesh>
+    <InternalMesh name="mesh" elementTypes="{{ C3D8 }}" xCoords="{lst(faces)}" yCoords="{lst(faces)}" zCoords="{lst(levels)}"
+      nx="{ones(n)}" ny="{ones(n)}" nz="{ones(len(levels) - 1)}" cellBlockNames="{{ {", ".join(b for b in blocks for q in range(n * n))} }}"/>
+  </Mesh>
+  <Geometry>
+{boxes}  </Geometry>
+{space}  <ElementRegions>
+    <CellElementRegion name="reservoir" cellBlocks="{{ reservoir }}" materialList="{{ fluid, rock, relperm, cappres }}"/>
+    <CellElementRegion name="burden" cellBlocks="{{ above, below }}" materialList="{{ around }}"/>
+  </ElementRegions>
+  <Constitutive>
+    <BlackOilFluid name="fluid" phaseNames="{{ oil, gas, water }}" componentNames="{{ oil, gas, water }}" surfaceDensities="{{ {density['brine']:.9g}, {density['gas']:.9g}, 1200 }}"
+      componentMolarWeight="{{ 18.01528e-3, 44.0095e-3, 18.01528e-3 }}" tableFiles="{{ hm_oil.txt, hm_gas.txt, hm_water.txt }}"/>
+    <PorousElasticIsotropic name="rock" solidModelName="skeleton" porosityModelName="porosity" permeabilityModelName="permeability"/>
+    <ElasticIsotropic name="skeleton" defaultDensity="{HM_DENSITY}" defaultBulkModulus="{bulk:.12g}" defaultShearModulus="{shear:.12g}"/>
+    <ElasticIsotropic name="around" defaultDensity="{HM_DENSITY}" defaultBulkModulus="{bulk:.12g}" defaultShearModulus="{shear:.12g}"/>
+    <BiotPorosity name="porosity" defaultGrainBulkModulus="{bulk / (1 - HM_BIOT):.12g}" defaultReferencePorosity="0.2"/>
+    <ConstantPermeability name="permeability" permeabilityComponents="{{ 1.9738466e-13, 1.9738466e-13, 1.9738466e-14 }}"/>
+    <BrooksCoreyRelativePermeability name="relperm" phaseNames="{{ oil, gas, water }}" phaseMinVolumeFraction="{{ 0.2, 0.0, 0.0 }}" phaseRelPermExponent="{{ 4.0, 2.0, 1.0 }}" phaseRelPermMaxValue="{{ 1.0, 0.5, 1.0 }}"/>
+    <BrooksCoreyCapillaryPressure name="cappres" phaseNames="{{ oil, gas, water }}" phaseMinVolumeFraction="{{ 0.2, 0.0, 0.0 }}" phaseCapPressureExponentInv="{{ 2.0, 2.0, 2.0 }}" phaseEntryPressure="{{ 0.0, 5.0e3, 0.0 }}" capPressureEpsilon="0.0004"/>
+  </Constitutive>
+  <FieldSpecifications>
+    <HydrostaticEquilibrium name="rest" objectPath="ElementRegions/reservoir" datumElevation="-1000" datumPressure="1.0e7" initialPhaseName="oil" componentNames="{{ oil, gas, water }}"
+      componentFractionVsElevationTableNames="{{ allOil, noGas, noWater }}" temperatureVsElevationTableName="warmth"/>
+{sources.replace('component="0"', 'component="1"')}{held("x", 0, "xneg, xpos")}{held("y", 1, "yneg, ypos")}{held("z", 2, "zneg")}  </FieldSpecifications>
+  <Functions>
+    <TableFunction name="allOil" coordinates="{{ -3000, 0 }}" values="{{ 1.0, 1.0 }}"/>
+    <TableFunction name="noGas" coordinates="{{ -3000, 0 }}" values="{{ 0.0, 0.0 }}"/>
+    <TableFunction name="noWater" coordinates="{{ -3000, 0 }}" values="{{ 0.0, 0.0 }}"/>
+    <TableFunction name="warmth" coordinates="{{ -3000, 0 }}" values="{{ 323.15, 323.15 }}"/>
+  </Functions>
+  <Tasks>
+    <CompositionalMultiphaseStatistics name="stats_hm" flowSolverName="flow" logLevel="1" writeCSV="1"/>
+    <MultiphasePoromechanicsInitialization name="weight" poromechanicsSolverName="both" logLevel="1"/>
+  </Tasks>
+  <Events minTime="-1e10" maxTime="{TIMES[-1] * YEAR + 86400:.10g}">
+    <SoloEvent name="weigh" targetTime="-1e10" beginTime="-1e10" target="/Tasks/weight"/>
+    <SoloEvent name="begin" targetTime="0" target="/Outputs/vtk"/>
+{events.replace("/Tasks/stats", "/Tasks/stats_hm")}    <PeriodicEvent name="solve" beginTime="0" maxEventDt="{0.05 * YEAR:.10g}" target="/Solvers/both"/>
+  </Events>
+  <Outputs>
+    <VTK name="vtk" plotFileRoot="hm_out" plotLevel="2"/>
+  </Outputs>
+""")
+
+
+def properties(deck):
+    """The properties of a deck in the units of GEOS. GEOS wants the thickness of brine to fall as gas dissolves, and that here hangs on the
+    pressure alone, by 0.05 % per MPa: it is taken at the pressure of the reservoir."""
+    text = deck.read_text()
+    block = lambda key: [[float(x) for x in l.replace("/", " ").split()] for l in re.search(rf"^{key}\n(.*?)\n(?=[A-Z]+\n)", text, re.S | re.M).group(1).split("\n") if l.replace("/", " ").split()]
+    brine, other, gas = block("DENSITY")[0]
+    oil, thick = [], None
+    for r in block("PVTO"):
+        if len(r) == 4:
+            oil.append((r[0], [r[1:]]))
+        else:
+            oil[-1][1].append(r)
+    pairs = sorted((p, mu) for rs, branch in oil[:1] for p, b, mu in branch)
+    thick = next(a[1] + (102.5 - a[0]) / (b[0] - a[0]) * (b[1] - a[1]) for a, b in zip(pairs, pairs[1:]) if a[0] <= 102.5 <= b[0]) * 1e-3
+    rows = [f"# brine density {brine:.9g} kg/m3 and gas density {gas:.9g} kg/m3 at 15.56 degC and 1 atm; from the deck of tests/tools/flow_crosscheck.py", "# Rs[sm3/sm3] Pbub[Pa] Bo[m3/sm3] Visc[Pa.s], and below it Bo at higher pressures"]
+    last = 0
+    for k, (rs, branch) in enumerate(oil):
+        if branch[0][1] <= last or branch[0][0] > 201:
+            continue
+        last = branch[0][1]
+        for q, (p, b, mu) in enumerate(branch):
+            rows.append((f"{rs:.9g} " if q == 0 else "  ") + f"{p * 1e5:.9g} {b:.9g} {thick * (1 - 1e-7 * k):.12g}")
+    (HERE / "hm_oil.txt").write_text("\n".join(rows) + "\n")
+    (HERE / "hm_gas.txt").write_text("\n".join(["# Pg[Pa] Bg[m3/sm3] Visc[Pa.s]"] + [f"{p * 1e5:.9g} {b:.9g} {mu * 1e-3:.9g}" for p, b, mu in block("PVDG")]) + "\n")
+    (HERE / "hm_water.txt").write_text("# Pref[Pa] Bw[m3/sm3] Cp[1/Pa] Visc[Pa.s]: not used, there is no third fluid\n1e7 1 4e-10 0.0005\n")
 
 
 def read(folder):
@@ -315,7 +413,46 @@ def read(folder):
         table("flow_masses.csv", ["time_yr", "free_kg", "dissolved_kg"], [[t, held(l, 0), held(l, 1)] for t, l in zip(TIMES, [l for l in lines if l["Set"].strip() == "Selected sets"], strict=True)])
     except Exception as e:
         print("flow failed:", repr(e))
+    try:
+        steps, burden = pieces("hm_out", "reservoir"), pieces("hm_out", "burden")
+        first, section, movement, change = None, [], [], []
+        for step in sorted(steps):
+            if step < 0 or step > (TIMES[-1] + 0.001) * YEAR:
+                continue
+            g, h = steps[step], burden[step]  # as many pieces as processes
+            if first is None:
+                print("hm:", names(g[0]), names(h[0]), len(g))
+            cells = lambda grids, name: np.concatenate([vtk_to_numpy(q.GetCellData().GetArray(name)) for q in grids])
+            c, p, s, d = np.concatenate([centres(q) for q in g]), cells(g, "pressure"), cells(g, "phaseVolumeFraction"), np.concatenate([centres(q) for q in h])
+            pull, around = cells(g, "averageStress"), cells(h, "averageStress")
+            if first is None:
+                first = p, pull, around
+                continue
+            t = round(step / YEAR, 4)
+            for q in np.where((np.abs(c[:, 1]) < 1) & (c[:, 0] > -1))[0]:
+                section.append([t, float(c[q, 0]), float(c[q, 2]), float(p[q] - first[0][q]), float(s[q, 1])])
+            seen = set()
+            for grid in (*g, *h):
+                x, u = vtk_to_numpy(grid.GetPoints().GetData()), vtk_to_numpy(grid.GetPointData().GetArray("totalDisplacement"))
+                for a, v in zip(x, u):
+                    key = (round(float(a[0]), 2), round(float(a[2]), 2))
+                    if a[0] > 0 and 0 < a[1] < 12 and key[1] in (0, -1000, -1050) and key not in seen:
+                        seen.add(key)
+                        movement.append([t, *key, float(v[0]), float(v[2])])
+            if t in (2.0, 10.0):
+                for m, now, before in ((c, pull, first[1]), (d, around, first[2])):
+                    for q in np.where((np.abs(m[:, 1]) < 1) & (m[:, 0] > -1))[0]:
+                        change.append([t, float(m[q, 0]), float(m[q, 2]), *map(float, (now[q] - before[q])[:3])])
+        table("hm_section.csv", ["time_yr", "x_m", "z_m", "rise_pa", "gas_saturation"], section)
+        table("hm_movement.csv", ["time_yr", "x_m", "z_m", "ux_m", "uz_m"], sorted(movement))
+        table("hm_stress.csv", ["time_yr", "x_m", "z_m", "effective_sxx_pa", "effective_syy_pa", "effective_szz_pa"], sorted(change))
+        with open(glob.glob(str(folder / "stats_hm" / "*.csv"))[0]) as f:
+            lines = [{k.strip(): v for k, v in l.items()} for l in csv.DictReader(f)]
+        held = lambda l, phase: float(l[f"Component mass (component 1 / phase {phase}) [kg]"])
+        table("hm_masses.csv", ["time_yr", "free_kg", "dissolved_kg"], [[t, held(l, 1), held(l, 0)] for t, l in zip(TIMES, [l for l in lines if l["Set"].strip() == "Selected sets"], strict=True)])
+    except Exception as e:
+        print("hm failed:", repr(e))
 
 
 if __name__ == "__main__":
-    {"write": write, "read": read}[sys.argv[1]](pathlib.Path(sys.argv[2]))
+    {"write": write, "read": read, "properties": properties}[sys.argv[1]](pathlib.Path(sys.argv[2]))

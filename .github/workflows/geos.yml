@@ -148,10 +148,12 @@ jobs:
           docker pull -q $GEOS_IMAGE
           tar --zstd -xf geos-program.tar.zst
           python3 tests/geos/geos_cases.py write work
-          for c in pvt_co2 pvt_mix patch rock flow; do
+          for c in pvt_co2 pvt_mix patch rock flow hm; do
             echo "== $c"; date
-            timeout -k 60 5400 docker run --rm --name geos-$c -v $PWD/geos:/geos -v $PWD/work:/work -w /work -e LD_LIBRARY_PATH=/geos/lib -e OMP_NUM_THREADS=4 -e OMPI_ALLOW_RUN_AS_ROOT=1 -e OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
-              $GEOS_IMAGE bash -c "ldd /geos/bin/geosx | grep 'not found'; /geos/bin/geosx -i $c.xml" > $c.log 2>&1 && echo "finished" || { echo "FAILED $c"; grep -v "^  - Frame" $c.log | sed -n '/TIMESTEP/,$p' | head -n 150; }
+            run="/geos/bin/geosx"; threads=4; limit=5400
+            if [ $c = hm ]; then run="mpirun -n 4 --oversubscribe /geos/bin/geosx -x 2 -y 2 -z 1"; threads=1; limit=14400; fi
+            timeout -k 60 $limit docker run --rm --name geos-$c -v $PWD/geos:/geos -v $PWD/work:/work -w /work -e LD_LIBRARY_PATH=/geos/lib -e OMP_NUM_THREADS=$threads -e OMPI_ALLOW_RUN_AS_ROOT=1 -e OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
+              $GEOS_IMAGE bash -c "ldd /geos/bin/geosx | grep 'not found'; $run -i $c.xml" > $c.log 2>&1 && echo "finished" || { echo "FAILED $c"; grep -v "^  - Frame" $c.log | sed -n '/TIMESTEP/,$p' | head -n 150; }
             docker stop geos-$c 2>/dev/null || true
             tail -n 25 $c.log
           done
