@@ -4788,7 +4788,6 @@
       "additionalProperties": false,
       "required": [
         "mesh",
-        "fluid",
         "output"
       ],
       "properties": {
@@ -5038,6 +5037,105 @@
             }
           }
         },
+        "gas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "salinity"
+          ],
+          "description": "CO2, methane, hydrogen, helium or a mixture, and brine, with properties from their temperature, pressure and salinity, and gas that dissolves in the brine (STX-TN-20). Instead of `co2` and `fluid`.",
+          "properties": {
+            "injected": {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "description": "Mole fractions of the gas that wells put in; they add up to 1.",
+              "properties": {
+                "co2": {
+                  "$ref": "#/$defs/param"
+                },
+                "methane": {
+                  "$ref": "#/$defs/param"
+                },
+                "hydrogen": {
+                  "$ref": "#/$defs/param"
+                },
+                "helium": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "initial": {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "description": "Mole fractions of the gas that is there before injection (`injected` when not given).",
+              "properties": {
+                "co2": {
+                  "$ref": "#/$defs/param"
+                },
+                "methane": {
+                  "$ref": "#/$defs/param"
+                },
+                "hydrogen": {
+                  "$ref": "#/$defs/param"
+                },
+                "helium": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "salinity": {
+              "$ref": "#/$defs/param",
+              "description": "kg of NaCl per kg of brine."
+            },
+            "dissolves": {
+              "type": "boolean",
+              "description": "Whether gas dissolves in the brine (true when not given)."
+            },
+            "temperature": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "surface",
+                "gradient"
+              ],
+              "description": "Temperature of the rock, which stays; not with `simulate.temperature`.",
+              "properties": {
+                "surface": {
+                  "$ref": "#/$defs/param"
+                },
+                "gradient": {
+                  "$ref": "#/$defs/param"
+                }
+              }
+            },
+            "outline": {
+              "$ref": "#/$defs/param",
+              "description": "Gas saturation that bounds the plume in the reports (0.01 when not given)."
+            },
+            "before": {
+              "type": "array",
+              "description": "Gas that is there before injection, at rest above a free water level.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "unit",
+                  "free_water_level"
+                ],
+                "properties": {
+                  "unit": {
+                    "type": "string"
+                  },
+                  "free_water_level": {
+                    "$ref": "#/$defs/param"
+                  }
+                }
+              }
+            }
+          }
+        },
         "temperature": {
           "type": "object",
           "additionalProperties": false,
@@ -5197,7 +5295,7 @@
               "curves": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Relative permeability and capillary pressure for CO2 and brine; with `simulate.co2`. Corey curves with Brooks-Corey (pore_index) or van Genuchten capillary pressure, or a table.",
+                "description": "Relative permeability and capillary pressure for CO2 or another gas and brine; with `simulate.co2` or `simulate.gas`, where the names with gas can be used. Corey curves with Brooks-Corey (pore_index) or van Genuchten capillary pressure, or a table.",
                 "properties": {
                   "like": {
                     "type": "string",
@@ -5231,9 +5329,7 @@
                     "type": "object",
                     "additionalProperties": false,
                     "required": [
-                      "co2_saturation",
-                      "water_permeability",
-                      "co2_permeability"
+                      "water_permeability"
                     ],
                     "properties": {
                       "co2_saturation": {
@@ -5247,8 +5343,23 @@
                       },
                       "capillary_pressure": {
                         "$ref": "#/$defs/param"
+                      },
+                      "gas_saturation": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "gas_permeability": {
+                        "$ref": "#/$defs/param"
                       }
                     }
+                  },
+                  "residual_gas": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "gas_exponent": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "gas_end_point": {
+                    "$ref": "#/$defs/param"
                   }
                 }
               },
@@ -5260,6 +5371,10 @@
               },
               "shear_across": {
                 "$ref": "#/$defs/param"
+              },
+              "diffusion": {
+                "$ref": "#/$defs/param",
+                "description": "Effective diffusion coefficient of dissolved gas in this rock, porosity included (m2/s); with `simulate.gas`."
               }
             }
           }
@@ -5324,6 +5439,26 @@
                     "max_pressure": {
                       "$ref": "#/$defs/param"
                     }
+                  }
+                }
+              },
+              "gas": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "description": "Mole fractions of the gas of this well, where they differ from `simulate.gas.injected`.",
+                "properties": {
+                  "co2": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "methane": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "hydrogen": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "helium": {
+                    "$ref": "#/$defs/param"
                   }
                 }
               }
@@ -5406,7 +5541,7 @@
               "curves": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Relative permeability and capillary pressure for CO2 and brine; with `simulate.co2`. Corey curves with Brooks-Corey (pore_index) or van Genuchten capillary pressure, or a table.",
+                "description": "Relative permeability and capillary pressure for CO2 or another gas and brine; with `simulate.co2` or `simulate.gas`, where the names with gas can be used. Corey curves with Brooks-Corey (pore_index) or van Genuchten capillary pressure, or a table.",
                 "properties": {
                   "like": {
                     "type": "string",
@@ -5440,9 +5575,7 @@
                     "type": "object",
                     "additionalProperties": false,
                     "required": [
-                      "co2_saturation",
-                      "water_permeability",
-                      "co2_permeability"
+                      "water_permeability"
                     ],
                     "properties": {
                       "co2_saturation": {
@@ -5456,8 +5589,23 @@
                       },
                       "capillary_pressure": {
                         "$ref": "#/$defs/param"
+                      },
+                      "gas_saturation": {
+                        "$ref": "#/$defs/param"
+                      },
+                      "gas_permeability": {
+                        "$ref": "#/$defs/param"
                       }
                     }
+                  },
+                  "residual_gas": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "gas_exponent": {
+                    "$ref": "#/$defs/param"
+                  },
+                  "gas_end_point": {
+                    "$ref": "#/$defs/param"
                   }
                 }
               },

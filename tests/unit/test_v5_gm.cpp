@@ -377,6 +377,28 @@ TEST_CASE("D2 simulate block: the note's form is accepted; missing rock properti
   CHECK(refused(mesh + brine + "  co2: {density: " + q("[600, 700] kg/m3") + ", viscosity: " + q("[0.05, 0.06] mPa.s") + "}\n" + two(sand, tight) + wells + sealed + output, "F55", "as many pressures"));
   CHECK(refused(mesh + brine + co2 + two(swap(sand, ", pore_index: " + q("2 ratio"), ""), tight) + wells + sealed + output, "F55", "pore_index (Brooks-Corey) or van_genuchten"));
   CHECK(refused(mesh + brine + co2 + two(sand, "curves: {like: U9, entry_pressure: " + q("1 MPa") + "}") + wells + sealed + output, "F55", "names no other unit"));
+  // any gas (STX-TN-20)
+  const std::string start_gas = ", temperature: {surface: " + q("10 degC") + ", gradient: " + q("30 K/km") + "}", salt = "salinity: " + q("0.1 fraction"), hydrogen = "injected: {hydrogen: " + q("0.9 fraction") + ", methane: " + q("0.1 fraction") + "}";
+  auto gas = [&](const std::string& in) { return "  gas: {" + in + "}\n"; };
+  const std::string sand_gas = swap(swap(swap(sand, "residual_co2", "residual_gas"), "co2_exponent", "gas_exponent"), "co2_end_point", "gas_end_point");
+  desc::Description f;
+  r = validate(text(mesh + gas(hydrogen + ", " + salt + start_gas) + two(sand_gas + ", diffusion: " + q("2e-10 m2/s"), tight) + wells + sealed + output), &f);
+  if (!r.ok()) std::cerr << r.text();
+  REQUIRE(r.ok());
+  CHECK(f.simulate.gas.present);
+  CHECK(f.simulate.gas.dissolves);
+  CHECK(f.simulate.gas.injected.size() == 2);
+  CHECK_NEAR(f.simulate.units.at(1).curves.residual_co2.si(), 0.25, 1e-15);
+  const auto rocks = two(sand, tight);
+  CHECK(refused(mesh + gas(hydrogen + ", " + salt + start_gas) + brine + rocks + wells + sealed + output, "F55", "leave fluid out"));
+  CHECK(refused(mesh + co2 + gas(hydrogen + ", " + salt + start_gas) + rocks + wells + sealed + output, "F55", "gas or co2, not both"));
+  CHECK(refused(mesh + gas(hydrogen + ", " + salt) + rocks + wells + sealed + output, "F55", "need the temperature"));
+  CHECK(refused(mesh + gas(swap(hydrogen, "0.1 fraction", "0.2 fraction") + ", " + salt + start_gas) + rocks + wells + sealed + output, "F55", "add up to 1.1"));
+  CHECK(refused(mesh + gas(hydrogen + ", salinity: " + q("0.3 fraction") + start_gas) + rocks + wells + sealed + output, "F55", "0.259"));
+  CHECK(refused(mesh + gas(salt + start_gas) + rocks + wells + sealed + output, "F55", "what does this well put in"));
+  CHECK(refused(mesh + gas(hydrogen + ", " + salt + start_gas + ", before: [{unit: U2, free_water_level: " + q("1100 m") + "}]") + rocks + wells + sealed + output, "F55", "needs its composition"));
+  CHECK(refused(mesh + rocks + wells + sealed + output, "F55", "the brine needs its viscosity"));
+  CHECK(refused(mesh + brine + co2 + two(sand + ", diffusion: " + q("2e-10 m2/s"), tight) + wells + sealed + output, "F55", "goes with simulate.gas"));
   CHECK(refused("  mesh: {source: file, path: a.msh, length_unit: m, units: {U1: 1, U9: 2}}\n" + fluid + units + wells + output, "F54", "unknown unit 'U9'"));
   CHECK(refused("  mesh: {source: generate}\n" + fluid + units + output, "F54"));
   CHECK(refused(mesh + fluid + units + "  sides: [open]\n" + output, "F56"));

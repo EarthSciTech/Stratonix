@@ -215,6 +215,11 @@ std::vector<const Param*> Description::all_params() const {
       add(*q);
     for (auto& l : M.mesh.layers) add(l.second);
     for (auto& k : M.co2.contacts) add(k.depth);
+    for (auto* q : {&M.gas.salinity, &M.gas.surface_temperature, &M.gas.temperature_gradient, &M.gas.outline}) add(*q);
+    for (auto* v : {&M.gas.injected, &M.gas.initial})
+      for (auto& q : *v) add(q.second);
+    for (auto& k : M.gas.contacts) add(k.depth);
+    for (auto& r : M.units) add(r.diffusion);
     auto add_curves = [&](const SimCurvesDesc& q) {
       for (auto* p : {&q.residual_water, &q.residual_co2, &q.water_exponent, &q.co2_exponent, &q.co2_end_point, &q.entry_pressure, &q.pore_index, &q.van_genuchten, &q.table_co2, &q.table_water_permeability,
                       &q.table_co2_permeability, &q.table_capillary})
@@ -230,6 +235,7 @@ std::vector<const Param*> Description::all_params() const {
       add(w.radius);
       add(w.temperature);
       add(w.skin);
+      for (auto& q : w.gas) add(q.second);
       for (auto& p : w.schedule) { add(p.from); add(p.rate); add(p.max_pressure); }
     }
     for (auto& f : M.faults)
@@ -547,17 +553,18 @@ struct Typer {
       q.present = true;
       q.like = S(x, "like");
       q.residual_water = P(x, "residual_water", cb, Dimension::Dimensionless, false, 1);
-      q.residual_co2 = P(x, "residual_co2", cb, Dimension::Dimensionless, false, 1);
+      auto named = [&](const Node* t, const char* gas, const char* co2) { return t->get(gas) ? gas : co2; };  // with simulate.gas the names say gas
+      q.residual_co2 = P(x, named(x, "residual_gas", "residual_co2"), cb, Dimension::Dimensionless, false, 1);
       q.water_exponent = P(x, "water_exponent", cb, Dimension::Dimensionless, false, 1);
-      q.co2_exponent = P(x, "co2_exponent", cb, Dimension::Dimensionless, false, 1);
-      q.co2_end_point = P(x, "co2_end_point", cb, Dimension::Dimensionless, false, 1);
+      q.co2_exponent = P(x, named(x, "gas_exponent", "co2_exponent"), cb, Dimension::Dimensionless, false, 1);
+      q.co2_end_point = P(x, named(x, "gas_end_point", "co2_end_point"), cb, Dimension::Dimensionless, false, 1);
       q.entry_pressure = P(x, "entry_pressure", cb, Dimension::Pressure, false, 1);
       q.pore_index = P(x, "pore_index", cb, Dimension::Dimensionless, false, 1);
       q.van_genuchten = P(x, "van_genuchten", cb, Dimension::Dimensionless, false, 1);
       if (const Node* t = x->get("table")) {
-        q.table_co2 = P(t, "co2_saturation", cb + ".table", Dimension::Dimensionless, true);
+        q.table_co2 = P(t, named(t, "gas_saturation", "co2_saturation"), cb + ".table", Dimension::Dimensionless, true);
         q.table_water_permeability = P(t, "water_permeability", cb + ".table", Dimension::Dimensionless, true);
-        q.table_co2_permeability = P(t, "co2_permeability", cb + ".table", Dimension::Dimensionless, true);
+        q.table_co2_permeability = P(t, named(t, "gas_permeability", "co2_permeability"), cb + ".table", Dimension::Dimensionless, true);
         q.table_capillary = P(t, "capillary_pressure", cb + ".table", Dimension::Pressure, false);
       }
       return q;
@@ -573,6 +580,27 @@ struct Typer {
       M.co2.outline = P(x, "outline", cb, Dimension::Dimensionless, false, 1);
       if (const Node* q = x->get("before"))
         for (std::size_t k = 0; k < q->seq.size(); ++k) M.co2.contacts.push_back({S(&q->seq[k], "unit"), P(&q->seq[k], "free_water_level", cb + ".before[" + std::to_string(k) + "]", Dimension::Length, true, 1)});
+    }
+    auto read_gas = [&](const Node* x, const std::string& gb) {
+      std::vector<std::pair<std::string, Param>> v;
+      if (x)
+        for (auto& kv : x->map) v.emplace_back(kv.first, P(x, kv.first, gb, Dimension::Dimensionless, true, 1));
+      return v;
+    };
+    if (const Node* x = n.get("gas")) {
+      const std::string gb = b + ".gas";
+      M.gas.present = true;
+      M.gas.injected = read_gas(x->get("injected"), gb + ".injected");
+      M.gas.initial = read_gas(x->get("initial"), gb + ".initial");
+      M.gas.salinity = P(x, "salinity", gb, Dimension::Dimensionless, true, 1);
+      M.gas.outline = P(x, "outline", gb, Dimension::Dimensionless, false, 1);
+      if (const Node* q = x->get("dissolves")) M.gas.dissolves = q->boolean;
+      if (const Node* q = x->get("temperature")) {
+        M.gas.surface_temperature = P(q, "surface", gb + ".temperature", Dimension::Temperature, true, 1);
+        M.gas.temperature_gradient = P(q, "gradient", gb + ".temperature", Dimension::TemperatureGradient, true, 1);
+      }
+      if (const Node* q = x->get("before"))
+        for (std::size_t k = 0; k < q->seq.size(); ++k) M.gas.contacts.push_back({S(&q->seq[k], "unit"), P(&q->seq[k], "free_water_level", gb + ".before[" + std::to_string(k) + "]", Dimension::Length, true, 1)});
     }
     if (const Node* x = n.get("temperature")) {
       const std::string tb = b + ".temperature";
@@ -601,6 +629,7 @@ struct Typer {
         r.friction_angle = P(&x, "friction_angle", ub, Dimension::Angle, false, 1);
         r.dilation_angle = P(&x, "dilation_angle", ub, Dimension::Angle, false, 1);
         r.tensile = P(&x, "tensile", ub, Dimension::Pressure, false, 1);
+        r.diffusion = P(&x, "diffusion", ub, Dimension::Diffusivity, false, 1);
         r.conductivity = P(&x, "conductivity", ub, Dimension::ThermalConductivity, false, 1);
         r.heat_capacity = P(&x, "heat_capacity", ub, Dimension::HeatCapacity, false, 1);
         r.thermal_expansion = P(&x, "thermal_expansion", ub, Dimension::ThermalExpansion, false, 1);
@@ -634,6 +663,7 @@ struct Typer {
         w.radius = P(&x, "radius", wb, Dimension::Length, false, 1);
         w.skin = P(&x, "skin", wb, Dimension::Dimensionless, false, 1);
         w.temperature = P(&x, "temperature", wb, Dimension::Temperature, false, 1);
+        w.gas = read_gas(x.get("gas"), wb + ".gas");
         if (const Node* sc = x.get("schedule"))
           for (std::size_t q = 0; q < sc->seq.size(); ++q) {
             const std::string sb = wb + ".schedule[" + std::to_string(q) + "]";
@@ -746,6 +776,43 @@ struct Typer {
       positive(*p, b + nm, "F55");
     if (M.contact_depth.present && (!M.density.present || !M.injected_density.present))
       c.err(b + ".fluid.contact_depth", "F55", "the buoyancy correction needs density and injected_density");
+    if (M.gas.present) {  // any gas, with calculated properties (STX-TN-20 section 6)
+      const std::string gb = b + ".gas";
+      if (M.co2.present) c.err(gb, "F55", "gas or co2, not both");
+      if (M.viscosity.present || M.density.present || M.compressibility.present || M.injected_density.present || M.contact_depth.present || M.fluid_heat_capacity.present)
+        c.err(b + ".fluid", "F55", "with simulate.gas the properties of brine and gas follow from temperature, pressure, salinity and composition: leave fluid out");
+      if (!(M.gas.salinity.si() >= 0 && M.gas.salinity.si() <= 0.259)) c.err(gb + ".salinity", "F55", "from 0 to 0.259 kg of NaCl per kg of brine");
+      if (M.temperature == M.gas.surface_temperature.present) c.err(gb + ".temperature", "F55", M.temperature ? "simulate.temperature already gives the temperature" : "the properties need the temperature of the rock: give surface and gradient");
+      if (M.gas.outline.present && !(M.gas.outline.si() > 0 && M.gas.outline.si() < 1)) c.err(gb + ".outline", "F55", "a saturation between 0 and 1");
+      if (!d.stress.present) c.err(gb, "F55", "gas and brine need the pressure before injection: give the stress block with its pore pressure");
+      auto adds_up = [&](const std::vector<std::pair<std::string, Param>>& v, const std::string& path) {
+        double sum = 0;
+        for (auto& q : v) {
+          if (!(q.second.si() >= 0)) c.err(path + "." + q.first, "F55", "a mole fraction is not negative");
+          sum += q.second.si();
+        }
+        if (!v.empty() && std::fabs(sum - 1) > 1e-6) c.err(path, "F55", "the mole fractions add up to " + fmt_shortest(sum) + ", not to 1");
+      };
+      adds_up(M.gas.injected, gb + ".injected");
+      adds_up(M.gas.initial, gb + ".initial");
+      for (std::size_t k = 0; k < M.wells.size(); ++k) {
+        adds_up(M.wells[k].gas, b + ".wells[" + std::to_string(k) + "].gas");
+        const bool puts_in = std::any_of(M.wells[k].schedule.begin(), M.wells[k].schedule.end(), [](auto& q) { return q.rate.present && q.rate.si() > 0; });
+        if (puts_in && M.wells[k].gas.empty() && M.gas.injected.empty()) c.err(b + ".wells[" + std::to_string(k) + "].gas", "F55", "what does this well put in? Give simulate.gas.injected, or gas here");
+      }
+      if (M.gas.initial.empty() && M.gas.injected.empty()) c.err(gb + ".initial", "F55", "give the gas before injection (initial) or the gas that is put in (injected)");
+      if (!M.gas.contacts.empty() && M.gas.initial.empty()) c.err(gb + ".initial", "F55", "gas that is there before injection needs its composition");
+      for (std::size_t q = 0; q < M.gas.contacts.size(); ++q)
+        if (std::none_of(M.units.begin(), M.units.end(), [&](auto& u) { return u.unit == M.gas.contacts[q].unit; })) c.err(gb + ".before[" + std::to_string(q) + "].unit", "F55", "unknown unit '" + M.gas.contacts[q].unit + "'");
+      for (std::size_t k = 0; k < M.units.size(); ++k)
+        if (M.units[k].diffusion.present && !(M.units[k].diffusion.si() >= 0 && M.units[k].diffusion.si() < 1e-6)) c.err(b + ".units[" + std::to_string(k) + "].diffusion", "F55", "from 0 to 1e-6 m2/s");
+    } else {
+      if (!M.viscosity.present || !M.compressibility.present) c.err(b + ".fluid", "F55", "the brine needs its viscosity and compressibility (fluid), or its salinity (simulate.gas)");
+      for (std::size_t k = 0; k < M.units.size(); ++k)
+        if (M.units[k].diffusion.present) c.err(b + ".units[" + std::to_string(k) + "].diffusion", "F55", "diffusion of dissolved gas goes with simulate.gas");
+      for (std::size_t k = 0; k < M.wells.size(); ++k)
+        if (!M.wells[k].gas.empty()) c.err(b + ".wells[" + std::to_string(k) + "].gas", "F55", "the gas of a well goes with simulate.gas");
+    }
     // CO2 and brine as separate fluids (section 9.4)
     if (M.co2.present) {
       const std::string cb = b + ".co2";
@@ -769,8 +836,8 @@ struct Typer {
         if (std::none_of(M.units.begin(), M.units.end(), [&](auto& u) { return u.unit == M.co2.contacts[q].unit; })) c.err(cb + ".before[" + std::to_string(q) + "].unit", "F55", "unknown unit '" + M.co2.contacts[q].unit + "'");
     }
     auto check_curves = [&](const SimCurvesDesc& q, const std::string& qb, const std::string& self, bool fault) {
-      if (!M.co2.present) {
-        if (q.present) c.err(qb, "F55", "curves are used only with simulate.co2");
+      if (!M.two_fluids()) {
+        if (q.present) c.err(qb, "F55", "curves are used only with simulate.co2 or simulate.gas");
         return;
       }
       if (!q.present) { c.err(qb, "F55", std::string(fault ? "the fault" : "the unit") + " needs its relative permeabilities and capillary pressure (curves)"); return; }
@@ -899,7 +966,7 @@ struct Typer {
       if (M.temperature_from_heat == given || M.surface_temperature.present != M.temperature_gradient.present) c.err(tb, "F55", "give either from: heat, or surface and gradient");
       if (M.temperature_from_heat && !d.heat.present) c.err(tb + ".from", "F55", "there is no heat block");
       if (M.temperature_gradient.present && !(M.temperature_gradient.si() >= 0 && M.temperature_gradient.si() <= 0.2)) c.err(tb + ".gradient", "F55", "temperature gradient from 0 to 200 K/km");
-      if (!M.fluid_heat_capacity.present) c.err(b + ".fluid.heat_capacity", "F55", "heat needs the heat capacity of the fluid");
+      if (!M.fluid_heat_capacity.present && !M.gas.present) c.err(b + ".fluid.heat_capacity", "F55", "heat needs the heat capacity of the fluid");
       positive(M.fluid_heat_capacity, b + ".fluid.heat_capacity", "F55");
       for (auto& u : all) {
         const SimRockDesc* r = rock.count(u) ? rock[u] : nullptr;
@@ -944,9 +1011,9 @@ struct Typer {
         if (s.rate.present) {
           if (s.rate.dim != Dimension::MassRate && s.rate.dim != Dimension::VolumeRate)
             c.err(sb + ".rate", "F56", "a rate is a mass rate (kg/s, Mt/yr) or a volume rate at reservoir conditions (m3/s, m3/d)");
-          else if (s.rate.dim == Dimension::MassRate && s.rate.si() < 0 && M.co2.present)
+          else if (s.rate.dim == Dimension::MassRate && s.rate.si() < 0 && M.two_fluids())
             c.err(sb + ".rate", "F56", "with simulate.co2, what a well takes out is given as a volume rate");
-          else if (s.rate.dim == Dimension::MassRate && s.rate.si() != 0 && !M.injected_density.present && !M.co2.present)
+          else if (s.rate.dim == Dimension::MassRate && s.rate.si() != 0 && !M.injected_density.present && !M.two_fluids())
             c.err(sb + ".rate", "F56", "a mass rate needs simulate.fluid.injected_density");
         }
         positive(s.max_pressure, sb + ".max_pressure", "F56");

@@ -109,7 +109,7 @@ labelled DESIGN in every exported file.
 
 - `docs/user_guide.md`: installing, writing a description (worked examples, and every version 2
   feature in sections 2.6 to 2.11), running, reading the checks report, exporting and packaging,
-  known limitations. `examples/` holds 21 worked descriptions.
+  known limitations. `examples/` holds 53 worked descriptions.
 - `docs/developer_guide.md`: architecture, model interface and suite, build, adding plugins.
 - `docs/api_reference.md` (generated from the headers; `doxygen docs/Doxyfile` for HTML).
 - `docs/roadmap.md`: v4 to v6, and what v1, v2 and v3 taught. `docs/performance_and_threading.md`, `docs/package_config.md`.

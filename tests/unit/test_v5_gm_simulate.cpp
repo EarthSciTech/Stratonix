@@ -940,6 +940,95 @@ TEST_CASE("S22 simulate with CO2 and brine and two-way coupling: checks C49 and 
   CHECK(c.warmed[0].coldest < -1);
   CHECK(c.warmed[0].coldest > -29);
 }
+/// The example of a hydrogen store on the small mesh of the CO2 example.
+std::string store(const std::string& times) {
+  std::string s = read_file(stxtest::source_dir() + "/examples/hydrogen_store.yaml");
+  s = swap(swap(swap(s, "{fault: \"300 m", "{fault: \"500 m"), "well: \"150 m", "well: \"300 m"), "far: \"1500 m", "far: \"3000 m");
+  s = swap(swap(s, "default: \"300 m", "default: \"400 m"), "Caprock: \"75 m", "Caprock: \"150 m");
+  return swap(s, "times: \"[1, 1.5, 2, 2.5, 5] yr", "times: \"" + times + " yr");
+}
+TEST_CASE("S23 simulate a store of hydrogen above methane with a little CO2: every gas is accounted for, dissolved and mixed; the same bytes for any number of threads") {
+  const auto one = fresh("store_1"), three = fresh("store_3");
+  const auto text = no_mechanics(store("[1, 1.5, 2.5]"));
+  const auto r = simulate(text, one, 1);
+  if (!r.checks.passed()) std::cout << r.checks.text();
+  CHECK(r.converged);
+  CHECK(r.checks.passed());
+  int balances = 0;
+  for (auto& q : r.checks.results) balances += q.id == "C49";
+  CHECK(balances == 6);  // all gas, the worst gas, and brine
+  REQUIRE(r.plume.size() == 6);
+  for (auto& q : r.plume) {
+    double in = 0, dissolved = 0;
+    REQUIRE(q.parts.size() == 3);
+    for (auto& g : q.parts) {
+      in += g.injected;
+      dissolved += g.dissolved;
+      CHECK_NEAR(g.free + g.trapped + g.dissolved + g.outflow + g.produced, g.injected, 1e-6 * q.injected);
+      if (q.time < 366 * 86400.0 && g.gas == "hydrogen") CHECK(g.injected < 1e-9 * q.injected);
+    }
+    CHECK_NEAR(in, q.injected, 1e-9 * in);
+    CHECK_NEAR(dissolved, q.dissolved, 1e-9 * in);
+    CHECK_NEAR(q.free + q.trapped + q.dissolved + q.outflow + q.produced, q.injected, 1e-6 * q.injected);
+  }
+  // put in: 100 kt of 95 % methane and 5 % CO2 by moles, then 5 kt of hydrogen; CO2 dissolves far more than methane
+  const auto &a = r.plume[0], &c = r.plume[2];
+  CHECK_NEAR(a.injected, 1e8, 1e3);
+  CHECK_NEAR(c.injected, 1.05e8, 1e3);
+  auto part = [](const Plume& q, const std::string& g) { return *std::find_if(q.parts.begin(), q.parts.end(), [&](auto& v) { return v.gas == g; }); };
+  CHECK_NEAR(part(a, "co2").injected / a.injected, 0.05 * 44.0095 / (0.05 * 44.0095 + 0.95 * 16.04246), 1e-4);
+  CHECK(part(a, "co2").dissolved / part(a, "co2").injected > 2 * part(a, "methane").dissolved / part(a, "methane").injected);
+  CHECK(part(c, "hydrogen").produced > 0);
+  CHECK(part(c, "hydrogen").produced < part(c, "hydrogen").injected);
+  std::printf("  after 2.5 years: put in %.3f kt, dissolved %.3f kt, taken out %.3f kt, of which hydrogen %.3f kt of %.3f kt\n", 1e-6 * c.injected, 1e-6 * c.dissolved, 1e-6 * c.produced, 1e-6 * part(c, "hydrogen").produced, 1e-6 * part(c, "hydrogen").injected);
+  CHECK(csv(one / "simulate" / "gas.csv").size() > 100);
+  const auto cells = read_file(one / "simulate" / "cells_open_3.vtu");
+  for (const char* field : {"gas_saturation", "dissolved_share", "gas_fraction_hydrogen", "gas_fraction_methane", "gas_fraction_co2", "dissolved_gas_kg_per_m3"}) CHECK(cells.find(field) != std::string::npos);
+  CHECK(cells.find("gas_fraction_helium") == std::string::npos);
+  simulate(text, three, 3);
+  for (auto& e : fs::recursive_directory_iterator(one))
+    if (e.is_regular_file() && e.path().filename() != "manifest.json") CHECK(read_file(e.path()) == read_file(three / fs::relative(e.path(), one)));
+}
+TEST_CASE("S24 simulate: methane that is there before injection stays at rest, and does not leave its place by dissolution alone") {
+  auto text = no_mechanics(store("[1, 10]"));
+  text = swap(swap(text, "rate: \"100 kt/yr", "rate: \"0 kt/yr"), "rate: \"10 kt/yr", "rate: \"0 kt/yr");
+  text = swap(swap(text, "rate: \"-3000 m3/d", "rate: \"0 m3/d"), ", diffusion: \"2e-10 m2/s | assumed | synthetic example\"", "");
+  text = swap(text, "    injected: {hydrogen", "    before: [{unit: Reservoir, free_water_level: " + a("1100 m") + "}]\n    initial: {methane: " + a("1 fraction") + "}\n    injected: {hydrogen");
+  const auto r = simulate(text, fresh("store_rest"));
+  CHECK(r.converged);
+  REQUIRE(r.plume.size() == 4);
+  double most = 0;
+  for (auto& f : r.faults) most = std::max({most, std::fabs(f.highest[0]), std::fabs(f.highest[1])});
+  const auto &a0 = r.plume[0], &a1 = r.plume[1];
+  std::printf("  %.2f Mt there, %.3f Mt dissolved; after 10 years %.3g of it left, %.3g more trapped; pressure changed by %.3g Pa at the fault\n", 1e-9 * a0.free, 1e-9 * a0.dissolved, a1.outflow / a0.free, a1.trapped / a0.free, most);
+  CHECK(a0.free > 1e8);
+  CHECK(std::fabs(a1.outflow) <= 1e-5 * a0.free);
+  CHECK(a1.trapped <= 1e-4 * a0.free);
+  CHECK(most <= 100);
+}
+TEST_CASE("S25 simulate with a gas mixture, two-way coupling and heat: checks C49 and C56, and pressures near those of one-way coupling") {
+  auto text = store("[0.1]");
+  const auto one = simulate(text, fresh("store_one_way")), two = simulate(swap(text, "coupling: one_way", "coupling: two_way"), fresh("store_two_way"));
+  CHECK(one.checks.passed());
+  CHECK(two.converged);
+  CHECK(two.checks.passed());
+  for (auto& q : two.checks.results)
+    if (q.id == "C49" || q.id == "C56") std::printf("  %s %s, %s: %.3g\n", q.id.c_str(), q.name.c_str(), q.subject.c_str(), q.value);
+  REQUIRE(one.faults.size() == two.faults.size());
+  for (std::size_t k = 0; k < one.faults.size(); ++k) CHECK_NEAR(two.faults[k].highest[0], one.faults[k].highest[0], 0.2 * one.faults[k].highest[0]);
+  // cold gas, with the temperature from simulate.temperature
+  auto cold = swap(no_mechanics(store("[1]")), "    temperature: {surface: \"10 degC | assumed | synthetic example\", gradient: \"30 K/km | assumed | synthetic example\"}\n", "");
+  cold = swap(cold, "  gas:", "  temperature: {surface: " + a("10 degC") + ", gradient: " + a("30 K/km") + "}\n  gas:");
+  cold = swap(cold, "      completion: C1\n", "      completion: C1\n      temperature: " + a("20 degC") + "\n");
+  cold = swap(cold, "    - well: I2\n      completion: C1\n", "    - well: I2\n      completion: C1\n      temperature: " + a("20 degC") + "\n");
+  for (const char* unit : {"Overburden", "Caprock", "Reservoir", "Underburden"}) cold = with_keys(cold, unit, "conductivity: " + a("2.5 W/m/K") + ", heat_capacity: " + a("2.3 MJ/m3/K"));
+  const auto c = simulate(cold, fresh("store_cold"));
+  CHECK(c.checks.passed());
+  REQUIRE(c.warmed.size() == 2);
+  std::printf("  coldest %.2f K\n", c.warmed[0].coldest);
+  CHECK(c.warmed[0].coldest < -0.1);
+  CHECK(c.warmed[0].coldest > -29);
+}
 TEST_CASE("S11 weak cells give as much as a fault with the springs they stand for") {
   // two layers of 100 m with a fault between them, pressed from above without sideways strain
   VolumeMesh m;

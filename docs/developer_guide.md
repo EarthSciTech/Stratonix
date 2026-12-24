@@ -330,6 +330,12 @@ Mechanics (parts GM-6 and GM-7):
   in a step goes into the next one. Conductances are taken at the corners of the cells and along and across the layers, so that nearly
   all are positive; negative ones push CO2 the wrong way and are left out near CO2. A test for changes here: CO2 at rest must
   stay at rest (S21).
+- Properties of gases and brine (STX-TN-20) are in `engines/fluidprops.hpp`: plain functions of composition, pressure, temperature
+  and salinity, without state. A new gas needs its row in the arrays of `fluidprops.cpp` (GERG-2008, viscosity, Henry constant,
+  volume in brine, water trace) and a test against measurements in `test_v6_fluids`.
+- With a `GasMix` the same solver takes gases by composition. `GasAtNodes` gives the properties, linear between pressures 0.1 MPa
+  apart. A step alternates between `solve_step` (pressure and total gas, in moles) and `spread` (mole fractions, by `Factors`)
+  until they agree. `holds`, what a node has of every gas, is booked from the flow, never taken from the state.
 - Heat (part GM-9): `flow::HeatCarrier`, for one and for two fluids. `flow::Heat`. After every pressure step the change of temperature is solved with that step's flow,
   upwind and implicit. The rock takes it through `expansion` and `temperature_change`.
 - `engines/stressstate.hpp`: `balance` and `gravity_and_strain`. The stress field is taken at the integration

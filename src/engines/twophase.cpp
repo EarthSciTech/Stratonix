@@ -150,7 +150,7 @@ struct Props { Slope density, viscosity; std::array<Slope, kG> holds{}; };
 class GasAtNodes {
  public:
   GasAtNodes(const GasMix& m, bool table, const Amounts& y, double highest) : m_(m), table_(table) {
-    if (!table) return;
+    if (!table) { near_.resize(m.temperature.size()); return; }
     double low = 1e300, high = 0;
     for (double t : m.temperature) { low = std::min(low, within(t)); high = std::max(high, within(t)); }
     first_ = std::floor(low);
@@ -167,7 +167,23 @@ class GasAtNodes {
   static double within(double t) { return std::clamp(t, fluidprops::kRange.coldest, fluidprops::kRange.warmest); }
   Props at(size_t node, double pressure, const Amounts& y, double& volume) const {
     const double t = within(m_.temperature[node]), P = std::clamp(pressure, kStep, fluidprops::kRange.highest);
-    if (!table_) return made(t, P, y, volume);
+    if (!table_) {
+      // between two pressures of the table that the node would have for its composition; they are kept until that changes
+      const size_t k = std::clamp<size_t>(static_cast<size_t>(P / kStep), 1, static_cast<size_t>(fluidprops::kRange.highest / kStep) - 1);
+      Near& c = near_[node];
+      if (c.row != k || c.y != y) {
+        if (c.y == y && c.row == k + 1) { c.high = c.low; c.low = made(t, kStep * static_cast<double>(k), y, volume); }
+        else if (c.y == y && c.row + 1 == k && c.row > 0) { c.low = c.high; c.high = made(t, kStep * static_cast<double>(k + 1), y, volume); }
+        else { c.low = made(t, kStep * static_cast<double>(k), y, volume); c.high = made(t, kStep * static_cast<double>(k + 1), y, volume); }
+        c.row = k;
+        c.y = y;
+      }
+      const double w = P / kStep - static_cast<double>(k);
+      auto between = [&](const Slope& a, const Slope& b) { return Slope{a.v + w * (b.v - a.v), (b.v - a.v) / kStep}; };
+      Props r{between(c.low.density, c.high.density), between(c.low.viscosity, c.high.viscosity), {}};
+      for (size_t g = 0; g < kG; ++g) r.holds[g] = between(c.low.holds[g], c.high.holds[g]);
+      return r;
+    }
     const size_t c = std::min(columns_ - 2, static_cast<size_t>(t - first_)), k = std::clamp<size_t>(static_cast<size_t>(P / kStep), 1, rows_ - 2);
     const double u = t - first_ - static_cast<double>(c), w = P / kStep - static_cast<double>(k);
     const Props &a = data_[c * rows_ + k], &b = data_[c * rows_ + k + 1], &d = data_[(c + 1) * rows_ + k], &e = data_[(c + 1) * rows_ + k + 1];
@@ -197,7 +213,9 @@ class GasAtNodes {
     }
     return r;
   }
+  struct Near { size_t row = 0; Amounts y{}; Props low, high; };
   const GasMix& m_;
+  mutable std::vector<Near> near_;  // per node; every node is asked by one thread at a time
   bool table_;
   double first_ = 0;
   size_t columns_ = 0, rows_ = 0;
@@ -215,6 +233,41 @@ struct Blocks {
     const auto a = col.begin() + static_cast<std::ptrdiff_t>(start[i]), b = col.begin() + static_cast<std::ptrdiff_t>(start[i + 1]);
     return static_cast<size_t>(std::lower_bound(a, b, j) - col.begin());
   }
+};
+/// Incomplete factors without fill, for the amounts of one gas: what flows only downstream is then nearly solved at once.
+class Factors final : public Preconditioner {
+ public:
+  Factors(const CsrMatrix& A, const std::vector<size_t>& diagonal) : A_(A), diagonal_(diagonal), lu_(A.val) {
+    std::vector<std::ptrdiff_t> at(A.rows, -1);
+    for (size_t i = 0; i < A.rows; ++i) {
+      for (size_t k = A.start[i]; k < A.start[i + 1]; ++k) at[S(A.col[k])] = static_cast<std::ptrdiff_t>(k);
+      for (size_t k = A.start[i]; k < diagonal[i]; ++k) {
+        if (lu_[k] == 0) continue;
+        const size_t j = S(A.col[k]);
+        lu_[k] *= lu_[diagonal[j]];  // which holds its inverse
+        for (size_t q = diagonal[j] + 1; q < A.start[j + 1]; ++q)
+          if (const std::ptrdiff_t to = at[S(A.col[q])]; to >= 0) lu_[static_cast<size_t>(to)] -= lu_[k] * lu_[q];
+      }
+      lu_[diagonal[i]] = 1 / lu_[diagonal[i]];
+      for (size_t k = A.start[i]; k < A.start[i + 1]; ++k) at[S(A.col[k])] = -1;
+    }
+  }
+  void apply(const std::vector<double>& r, std::vector<double>& z) const override {
+    z = r;
+    for (size_t i = 0; i < z.size(); ++i)
+      for (size_t k = A_.start[i]; k < diagonal_[i]; ++k) z[i] -= lu_[k] * z[S(A_.col[k])];
+    for (size_t i = z.size(); i-- > 0;) {
+      for (size_t k = diagonal_[i] + 1; k < A_.start[i + 1]; ++k) z[i] -= lu_[k] * z[S(A_.col[k])];
+      z[i] *= lu_[diagonal_[i]];
+    }
+  }
+
+  std::string describe() const override { return "incomplete factors"; }
+
+ private:
+  const CsrMatrix& A_;
+  const std::vector<size_t>& diagonal_;
+  std::vector<double> lu_;
 };
 /// First the pressure, by multigrid, on the sum of the two balances from which the saturation of the node has been
 /// taken out; then both unknowns, by incomplete factors (constrained pressure residual, Wallis 1983).
@@ -835,10 +888,10 @@ TwoPhaseResult run_two_phase(const TwoPhaseInput& in) {
       for (double v : steady) all += dt * v;
       // every volume to a millionth of its pores, and the sum to much less of what has moved
       // and no pressure still changes: where hardly any water is left, a trace of it stands for much capillary pressure
-      if (it > 0 && worst <= 1e-6 && unsettled <= 10 + 1e-5 * highest && std::fabs(sum_gas) * gas_density0[0] <= 1e-10 * (moved + all) + 1e-14 * pores[0] * gas_density0[0]) return true;
-      // no pressure changes any more: in very permeable rock its last digits stand for a flow above that sum. What is left goes
+      if (it > 0 && worst <= 1e-6 && unsettled <= (mix ? 0.1 + 1e-7 * highest : 10 + 1e-5 * highest) && std::fabs(sum_gas) * gas_density0[0] <= 1e-10 * (moved + all) + 1e-14 * pores[0] * gas_density0[0]) return true;
+      // no pressure changes any more (1e-4 Pa: a pressure of 10 MPa is not solved closer): in very permeable rock its last digits stand for a flow above that sum. What is left goes
       // into the next step
-      if (it > (mix ? 2 : 5) && worst <= 1e-6 && unsettled <= 1e-8 * (1 + highest)) return true;
+      if (it > (mix ? 2 : 5) && worst <= 1e-6 && unsettled <= 1e-4 + 1e-8 * highest) return true;
       if (!(worst < 1e6)) return false;
       const bool fresh = !pressure;
       const PressureFirst M(b, &ties, pressure);
@@ -972,8 +1025,8 @@ TwoPhaseResult run_two_phase(const TwoPhaseInput& in) {
       LinearOptions o;
       o.tolerance = 1e-13;
       o.max_iterations = 2000;
-      const auto D = diagonal_preconditioner(A);
-      const LinearReport report = solve_bicgstab(A, right, v, o, D.get());
+      const Factors D(A, diagonal);
+      const LinearReport report = solve_bicgstab(A, right, v, o, &D);
       if (!report.converged && !(report.residual < 1e-10)) return -1.0;
       for (size_t i = 0; i < n; ++i) x[i][g] = std::max(0.0, v[i]);
     }
@@ -982,6 +1035,7 @@ TwoPhaseResult run_two_phase(const TwoPhaseInput& in) {
       if (fixed[i]) continue;
       const double all = sum_of(x[i]);
       if (!(all > 1e-12)) continue;
+      worst = std::max(worst, std::fabs(all - full_share(i)));  // the total of the gases, too
       for (size_t g : kinds) worst = std::max(worst, std::fabs(x[i][g] / all - share[i][g]) * std::min(1.0, all));
     }
     (void)t;
@@ -997,12 +1051,13 @@ TwoPhaseResult run_two_phase(const TwoPhaseInput& in) {
       if (worst < 0) return false;
       // where traces of gas come and go in the last digits, two answers take turns; both are right to this. What a node holds of
       // every gas is booked from the flow, so nothing is lost by it
-      if (worst <= (it < 4 ? 1e-6 : it < 8 ? 1e-5 : 1e-4)) return true;
+      const bool settled = worst <= (it < 4 ? 1e-8 : it < 8 ? 1e-5 : 1e-4);
       for (size_t i = 0; i < n; ++i) {
         const double all = sum_of(x[i]);
         if (fixed[i] || !(all > 1e-12)) continue;
-        for (size_t g : kinds) share[i][g] += (it < 4 ? 1.0 : 2.0 / it) * (x[i][g] / all - share[i][g]);
+        for (size_t g : kinds) share[i][g] += (settled || it < 4 ? 1.0 : 2.0 / it) * (x[i][g] / all - share[i][g]);  // settled: what is booked, so that a gas of a small share is right to its own size
       }
+      if (settled) return true;
     }
     return false;
   };
@@ -1277,6 +1332,7 @@ TwoPhaseResult run_two_phase(const TwoPhaseInput& in) {
     for (size_t w = 0; w < in.wells.size(); ++w) {
       if (given[w] > 0) injected += d * given[w] / counted[w];
       produced += d * taken[w];
+      for (double v : out_water[w]) water_out += d * v;
     }
     if (several) { outflow = produced = 0; for (size_t g : kinds) { outflow += let_out[g]; produced += taken_out[g]; } }
     moved = injected + produced + first_gas;

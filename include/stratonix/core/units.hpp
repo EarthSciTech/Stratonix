@@ -14,7 +14,7 @@ enum class Dimension { Length, Angle, Dimensionless, Ordinal, Flag, Area, Invers
                        Velocity, VelocityGradient, TravelTime,  ///< stage 4C: m/s, 1/s, ms (seismic travel time, not geological age)
                        Slowness, Resistivity,  ///< release 2026.5 (STX-TN-18): us/ft, ohm.m
                        /// geomechanics (STX-TN-19): s (simulated time, never geological age), kg/s, m3/s, 1/Pa, 1/K, Pa/m of a fault wall
-                       Duration, MassRate, VolumeRate, Compressibility, ThermalExpansion, FaultStiffness, HeatCapacity, TemperatureGradient, MolarEnergy, MassHeatCapacity,
+                       Duration, MassRate, VolumeRate, Compressibility, ThermalExpansion, FaultStiffness, HeatCapacity, TemperatureGradient, MolarEnergy, MassHeatCapacity, Diffusivity,
                        Any };
 
 struct UnitDef {

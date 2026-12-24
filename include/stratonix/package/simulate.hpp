@@ -43,7 +43,7 @@ struct FaultSlip {
   double slip = 0, opening = 0;                  ///< largest so far, and now (m)
   Vec3 where;                                    ///< place of the largest slip
 };
-/// Where the CO2 is at one output time; with simulate.co2. Masses in kg.
+/// Where the CO2, or the gas of simulate.gas, is at one output time. Masses in kg.
 struct Plume {
   std::string sides;
   double time = 0;                               ///< s
@@ -51,6 +51,10 @@ struct Plume {
   double area = 0;                               ///< m2 of the map under which some cell holds more than the outline saturation
   double reach = 0, top = kNaN;                  ///< m: farthest from an injection well; shallowest depth
   std::vector<std::pair<std::string, double>> in_unit, through_fault;  ///< kg; through a fault: from footwall to hanging wall
+  // with simulate.gas; free and trapped are then without what is dissolved, and in_unit with it
+  double dissolved = 0;                          ///< in the brine
+  struct Part { std::string gas; double injected = 0, free = 0, trapped = 0, dissolved = 0, outflow = 0, produced = 0; };
+  std::vector<Part> parts;                       ///< every gas of a mixture
 };
 /// Rock of one unit that yields, compacts or creeps, at one output time (0: before injection).
 struct Yielded {

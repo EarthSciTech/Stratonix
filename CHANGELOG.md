@@ -67,6 +67,16 @@ marks a maintenance release of it (2026.4.1). The description schema has its own
   pressure as Corey, Brooks-Corey or van Genuchten curves or as tables; CO2 that is there before injection;
   masses by unit and through faults, outline of the plume, saturation for ParaView. Works with mechanics,
   two-way coupling and temperature. Example `co2_near_fault`. Unit `kJ/kg/K`.
+- Properties of CO2, methane, hydrogen, helium, their mixtures and brine with NaCl, and how much of every gas the brine
+  holds (STX-TN-20): density, viscosity, heat capacity and enthalpy from 0 to 150 degC and up to 70 MPa. Command
+  `stratonix fluid` prints them as a table or as CSV.
+- Any of these gases in `stratonix simulate` (`simulate.gas`): single gases or mixtures, with another gas per well, that dissolve in
+  the brine and diffuse through it; a balance for every gas; injection and production. Example `hydrogen_store`. Units
+  `m2/s`, `kt/yr` and `t/d`.
+
+### Fixed
+
+- The balance of brine of the two-fluid solver did not count the brine that wells take out.
 
 ### Changed
 

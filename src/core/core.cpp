@@ -113,6 +113,7 @@ std::optional<UnitDef> find_unit(std::string_view name) {
       {"MJ/m3/K", Dimension::HeatCapacity, 1.0e6}, {"J/m3/K", Dimension::HeatCapacity, 1.0},
       {"K/km", Dimension::TemperatureGradient, 1.0e-3}, {"K/m", Dimension::TemperatureGradient, 1.0},
       {"kJ/mol", Dimension::MolarEnergy, 1.0e3}, {"kJ/kg/K", Dimension::MassHeatCapacity, 1.0e3},
+      {"m2/s", Dimension::Diffusivity, 1.0}, {"kt/yr", Dimension::MassRate, 1.0e6 / (365.25 * 86400.0)}, {"t/d", Dimension::MassRate, 1.0e3 / 86400.0},
   };
   for (auto& u : table)
     if (u.name == name) return u;
@@ -154,6 +155,7 @@ const char* dimension_name(Dimension d) {
     case Dimension::MolarEnergy: return "energy per mole";
     case Dimension::MassHeatCapacity: return "heat capacity per mass";
     case Dimension::FaultStiffness: return "fault stiffness";
+    case Dimension::Diffusivity: return "diffusivity";
     default: return "any";
   }
 }

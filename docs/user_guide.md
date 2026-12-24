@@ -1117,7 +1117,7 @@ movement of the rock and the change of its stress. `stratonix build` only checks
   permeability the permeability is used in every direction. `permeability` holds along the layers of the unit and
   `vertical_permeability` across them, also where they dip. Without `pore_compressibility` it follows
   from `young`, `poisson` and `biot`. Nothing is defaulted: what is missing is refused, by unit and name.
-- **Fluid.** Without `simulate.co2` there is one fluid, brine, and CO2 is a volume of brine: rate / `injected_density`.
+- **Fluid.** Without `simulate.co2` or `simulate.gas` there is one fluid, brine, and CO2 is a volume of brine: rate / `injected_density`.
 - **CO2 and brine** (`simulate.co2`). Two fluids that do not mix: CO2 rises, spreads under the seal, enters a tighter rock only above
   its entry pressure, and is partly trapped once brine follows it. Example: `co2_near_fault` (about 20 seconds).
   - `co2`: `density` and `viscosity`, as one value or as a table by `pressure`; one value may have a `compressibility`. They are
@@ -1134,6 +1134,19 @@ movement of the rock and the change of its stress. `stratonix build` only checks
   - Mechanics and margins take the mean of the two pressures by saturation. `contact_depth` and `injected_density` are not used.
   - CO2 does not dissolve in the brine, and brine does not dry out into the CO2. The weight of the rock does not change with the CO2 in it.
   - A plume is often thinner than a cell. Its reach then depends on the thickness of the layers under the seal: compare two meshes.
+- **Any gas and brine** (`simulate.gas`, instead of `simulate.co2` and `simulate.fluid`). CO2, methane, hydrogen, helium or a mixture.
+  Density, viscosity and heat follow from composition, temperature, pressure and salinity, and the gas dissolves in the brine
+  (STX-TN-20). Example: `hydrogen_store` (about 80 seconds).
+  - `injected`: mole fractions that add up to 1, for example `{hydrogen: 0.9, methane: 0.1}` with units and sources as elsewhere.
+    A well may have a `gas` of its own. A negative rate takes out what flows there, gas and brine.
+  - `salinity` in kg of NaCl per kg of brine; `temperature: {surface, gradient}`, or `simulate.temperature` where heat is solved.
+  - `before` with `initial` puts gas at rest above a `free_water_level`. `dissolves: false` turns dissolution off. `diffusion` per
+    unit (`m2/s`, porosity included) spreads dissolved gas.
+  - `curves` as above; `residual_gas`, `gas_exponent`, `gas_end_point`, `gas_saturation` and `gas_permeability` are accepted too.
+  - Results: `gas.csv` with every gas of the mixture (put in, can move, trapped, dissolved, lost, taken out), and for ParaView the
+    saturation, mole fractions and dissolved gas.
+  - All the brine around a node counts as mixed with its gas, so large cells dissolve too much: compare two meshes. Rock near
+    wells does not dry out. The equations hold from 0 to 150 degC and up to 70 MPa.
 - **Wells.** Each completion has a `schedule` of rates (mass, or volume at reservoir conditions; negative
   for production), and optionally `max_pressure`, the highest pressure in the hole. At the limit the
   rate falls; it returns when it can. A limit needs `radius` and the pore pressure of the `stress` block.
@@ -1245,6 +1258,7 @@ thicker than that smear it, so compare a run with smaller cells before using mar
 | `stratonix package model.yaml -o out/delivery --config package.yaml --zip` | delivery package (section 6) |
 | `stratonix state model.yaml --age 45 -o out/45Ma` | the model at an event of its timeline, with its package (2026.2) |
 | `stratonix simulate model.yaml -o out/sim1 [--threads N] [--no-figures]` | pressure from wells on a mesh with clean faults, movement and stress of the rock, and the margin to fault slip (2.28) |
+| `stratonix fluid --gas co2 --pressure 10,20 --temperature 50 [--salinity 1] [-o out.csv]` | properties of a gas (`methane=0.4,hydrogen=0.6` for a mixture) and of brine, and how much of the gas the brine holds; MPa, degC, mol of NaCl per kg of water (STX-TN-20) |
 | `stratonix ensemble model.yaml -o out/ens [--members N] [--seed S]` | the seeded ensemble of the description's uncertainty block (2026.3) |
 | `stratonix verify out/run1/manifest.json` | checks every file against its SHA-256 |
 | `stratonix plugins` | lists structure builders, kinematics, hanging-wall fields, exporters, importers, checks |

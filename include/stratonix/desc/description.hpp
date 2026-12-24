@@ -496,10 +496,19 @@ struct SimCo2Desc {
   Param pressure, density, viscosity, compressibility, heat_capacity, outline;
   std::vector<SimContactDesc> contacts;
 };
+/// Any gas or mixture with the properties of the library, and gas that dissolves (STX-TN-20 section 6).
+struct SimGasDesc {
+  bool present = false;
+  std::vector<std::pair<std::string, Param>> injected, initial;  ///< gas, mole fraction
+  Param salinity, surface_temperature, temperature_gradient, outline;
+  bool dissolves = true;
+  std::vector<SimContactDesc> contacts;
+};
 /// a build ignores the block.
 struct SimRockDesc {
   std::string unit;
   Param permeability, vertical_permeability, porosity, pore_compressibility, young, poisson, biot, density, ucs, friction_angle, dilation_angle, tensile;
+  Param diffusion;                               ///< of dissolved gas; with simulate.gas
   Param conductivity, heat_capacity, thermal_expansion;  ///< of the rock with its fluid; with simulate.temperature
   Param ucs_after, friction_angle_after, softening_slip;                ///< strength that falls with slip in a shear band
   Param yield_pressure, overconsolidation, critical_slope, plastic_compressibility;        ///< rock that compacts
@@ -520,7 +529,7 @@ struct SimMeshDesc {
   std::vector<SimFaultTags> faults;
 };
 struct SimPeriodDesc { Param from, rate, max_pressure; };
-struct SimWellDesc { std::string well, completion; Param radius, skin, temperature; std::vector<SimPeriodDesc> schedule; };
+struct SimWellDesc { std::string well, completion; Param radius, skin, temperature; std::vector<std::pair<std::string, Param>> gas; std::vector<SimPeriodDesc> schedule; };
 struct SimFaultDesc {
   std::string fault, model, pressure = "mean";
   Param friction, cohesion, dilation_angle, tensile, normal_stiffness, shear_stiffness, permeability, thickness, permeability_along;
@@ -533,6 +542,8 @@ struct SimulateDesc {
   std::string stress_method, stress_from;       ///< balance | gravity_and_strain; stress
   Param viscosity, compressibility, density, injected_density, contact_depth, fluid_heat_capacity;
   SimCo2Desc co2;
+  SimGasDesc gas;                               ///< instead of co2
+  bool two_fluids() const { return co2.present || gas.present; }
   bool temperature = false, temperature_from_heat = false;
   Param surface_temperature, temperature_gradient;
   std::vector<std::pair<std::string, std::string>> properties;  ///< rock property, grid property

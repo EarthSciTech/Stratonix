@@ -383,6 +383,8 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   stage 4D (STX-TN-17 section 3): total-effect sensitivity by a Saltelli design
 - `struct SimCurvesDesc`  
   A complete, validated model description. Geomechanical simulation (STX-TN-19 section 15; rules F54 to F58). Run by `stratonix simulate`; Relative permeability and capillary pressure of a rock for CO2 and brine (STX-TN-19 section 9.4).
+- `struct SimGasDesc`  
+  Any gas or mixture with the properties of the library, and gas that dissolves (STX-TN-20 section 6).
 - `struct SimRockDesc`  
   a build ignores the block.
 - `struct VelocityPerturbation { bool present = false; Param v0_sigma, k_sigma, correlation_length; std::uint64_t seed = 0; };`  
@@ -724,12 +726,43 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
   Relative permeability and capillary pressure of one rock (step 5.4). Corey curves: water ((1 - S - residual_water) / (1 - residual_water))^exponent_water, CO2 end_gas (S / (1 - residual_water))^exponent_gas while S grows. When it falls, CO2 is trapped after Land (1968); residual_gas is the most that stays. Capillary pressure: none, Brooks-Corey (entry_pressure, pore_index), or van Genuchten (entry_pressure is 1 / alpha, van_genuchten is m); or all from a table.
 - `struct Fluid { std::vector<double> pressure, density, viscosity; double compressibility = 0; };  ///< Pa, kg/m3, Pa s, 1/Pa`  
   Density and viscosity: one entry with a compressibility, or a table by pressure.
+- `struct TwoPhaseInput`  
+  CO2 and brine as separate fluids (section 9.4): node-centred control volumes, upstream mobility, all unknowns together.
 - `struct TwoPhaseState`  
   The state at one time. Saturations of a node hold in the rock there with the lowest entry pressure.
 - `double gas_saturation(const Corey& curves, double capillary_pressure);`  
   CO2 saturation of a rock at a capillary pressure (Pa).
 - `double density(const Fluid& f, double pressure);`  
   Density (kg/m3) at a pressure (Pa).
+
+## include/stratonix/engines/fluidprops.hpp
+
+- `(file)`  
+  Properties of gases, their mixtures and brine, and how the gases dissolve in it (STX-TN-20). Every function is built on a published equation; the sources and how well each agrees with measurements are in the note.
+- `struct Range { double coldest = 273.15, warmest = 423.15, lowest = 1e4, highest = 70e6, saltiest = 6; };`  
+  Where the equations hold: 0 to 150 degC, 0.01 to 70 MPa, 0 to 6 mol of NaCl per kg of water. Beyond that every function throws.
+- `struct GasState`  
+  A gas mixture without water (GERG-2008: Kunz and Wagner 2012). Where a liquid and a gas are possible, the stable one.
+- `struct GasSlopes { GasState at; double density = 0, viscosity = 0; Amounts log_fugacity{}; };`  
+  A state with its slopes by pressure, for a solver. `volume`: molar volume of a state nearby (0: none); the new one is left there.
+- `BrineState brine(double pressure, double kelvin, double molality);`  
+  Water with NaCl (mol per kg of water), without dissolved gas.
+- `double vapour_pressure(double kelvin, double molality);`  
+  Pressure of water vapour over brine (Pa).
+- `double salt_fraction(double molality);`  
+  kg of NaCl per kg of brine, and back.
+- `double dissolved_volume(int gas, double kelvin);`  
+  Volume that a dissolved gas takes in brine (m3/mol).
+- `double density_with_gas(double brine_density, double molality, const Amounts& dissolved, double kelvin);`  
+  Density of brine that holds gases (mol of each per kg of water).
+- `struct Balance`  
+  Balance between a gas mixture and brine at one pressure and temperature.
+- `Balance dissolve(const Amounts& mole_fractions, double pressure, double kelvin, double molality);`  
+  mole_fractions: of the gas without its water.
+- `Balance dissolve(const Amounts& mole_fractions, const GasState& state, double pressure, double kelvin, double molality);`  
+  As above, for a gas whose state is known.
+- `double henry(int gas, double pressure, double kelvin, double molality);`  
+  Fugacity of a gas over its amount in brine (Pa kg/mol).
 
 ## include/stratonix/engines/foldframe.hpp
 
@@ -1656,7 +1689,7 @@ Namespaces: `stratonix` (C++ library), C functions prefixed `stx_` (stable C API
 - `struct FaultSlip`  
   What one frictional fault did by one output time.
 - `struct Plume`  
-  Where the CO2 is at one output time; with simulate.co2. Masses in kg.
+  Where the CO2, or the gas of simulate.gas, is at one output time. Masses in kg.
 - `struct Yielded`  
   Rock of one unit that yields, compacts or creeps, at one output time (0: before injection).
 - `struct Warmed`  

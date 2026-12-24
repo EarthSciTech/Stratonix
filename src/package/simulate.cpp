@@ -14,6 +14,7 @@
 #include "stratonix/core/units.hpp"
 #include "stratonix/core/util.hpp"
 #include "stratonix/engines/flow.hpp"
+#include "stratonix/engines/fluidprops.hpp"
 #include "stratonix/engines/stability.hpp"
 #include "stratonix/engines/stressstate.hpp"
 #include "stratonix/engines/structure.hpp"
@@ -119,6 +120,7 @@ class Run {
   void wells();
   void sides();
   void temperature();
+  void initial_temperature();
   std::vector<double> cell_warmer(const std::vector<double>& at_nodes) const;
   void warmed();
   // CO2 and brine as separate fluids
@@ -131,10 +133,24 @@ class Run {
   mutable double backward_ = 0;
   mutable std::vector<double> steps_;          // of the last run, and those the next one has to repeat
   std::vector<double> repeat_;
+  mutable double parts_ = 0;                   // of the worst gas of a mixture
+  mutable int beyond_ = 0;                     // nodes with gas beyond the range of the equations
   mutable std::array<double, 2> balance_{};    // CO2 and brine without account, of the last run
   std::map<std::string, std::vector<flow::TwoPhaseState>> states_;  // by the kind of side, at the output times
   Grid2D footprint(const std::vector<double>& per_cell) const;
-  double outline() const { return M_.co2.outline.present ? M_.co2.outline.si() : 0.01; }
+  const desc::Param& outline_given() const { return M_.gas.present ? M_.gas.outline : M_.co2.outline; }
+  double outline() const { return outline_given().present ? outline_given().si() : 0.01; }
+  // any gas (STX-TN-20 section 6)
+  void gas_mix();
+  fluidprops::Amounts amounts(const std::vector<std::pair<std::string, desc::Param>>& v) const;
+  fluidprops::GasState gas_at(const fluidprops::Amounts& y, double pressure, double z) const;  // at the temperature of a height
+  double degrees(double z) const { return M_.gas.surface_temperature.si() - M_.gas.temperature_gradient.si() * z; }
+  std::string gas_name(const fluidprops::Amounts& y) const;
+  const char* gas() const { return M_.gas.present ? "gas" : "CO2"; }
+  const char* key() const { return M_.gas.present ? "gas" : "co2"; }
+  flow::GasMix mix_;
+  double gas_heat_ = 0;                                     // J/m3/K of the gas put in, at the first pressure and temperature
+  double brine_compressibility_ = 0, brine_viscosity_ = 0;  // as given, or of the library in the middle of the range
   /// How rock without pressure in it answers a load: stiffness against vertical shortening without sideways strain,
   /// mean stress over change of volume, and equation 11: horizontal total stress per pressure, without sideways strain.
   struct Answer { double column, bulk, path; };
@@ -419,7 +435,15 @@ void Run::properties() {
   rock_.biot = fill("biot", "Biot's coefficient", Dimension::Dimensionless, false, elastic(&desc::SimRockDesc::biot, &desc::MechanicsUnitDesc::biot));
   rock_.density = fill("density", "density", Dimension::Density, false, unit_value(&desc::SimRockDesc::density));
   const auto cpp = fill("pore_compressibility", "pore compressibility", Dimension::Compressibility, false, unit_value(&desc::SimRockDesc::pore_compressibility));
-  const double cw = M_.compressibility.si();
+  if (M_.gas.present) {
+    const auto w = fluidprops::brine(1e7, 313.15, fluidprops::salt_molality(M_.gas.salinity.si()));
+    brine_compressibility_ = w.compressibility;
+    brine_viscosity_ = w.viscosity;
+  } else {
+    brine_compressibility_ = M_.compressibility.si();
+    brine_viscosity_ = M_.viscosity.si();
+  }
+  const double cw = brine_compressibility_;
   std::map<std::string, std::array<double, 10>> range;  // for the report: smallest and largest, per unit
   size_t derived = 0;
   for (size_t c = 0; c < nc; ++c) {
@@ -448,7 +472,7 @@ void Run::properties() {
     }
     it->second[8] += 1;
   }
-  say("  viscosity " + num(M_.viscosity.si() * 1e3) + " mPa.s, compressibility " + num(cw) + " 1/Pa (" + desc::evidence_name(M_.viscosity.evidence) + ", " + desc::evidence_name(M_.compressibility.evidence) + ")");
+  if (!M_.gas.present) say("  viscosity " + num(M_.viscosity.si() * 1e3) + " mPa.s, compressibility " + num(cw) + " 1/Pa (" + desc::evidence_name(M_.viscosity.evidence) + ", " + desc::evidence_name(M_.compressibility.evidence) + ")");
   if (derived) say("  pore compressibility from young, poisson and biot (equation 8, no sideways strain) in " + std::to_string(derived) + " cells");
   constexpr double mD = 9.869233e-16;
   for (auto& u : m_.unit_names) {
@@ -468,6 +492,7 @@ void Run::properties() {
 /// the completion. In generated meshes this is the column of nodes made for the well.
 void Run::wells() {
   const auto paths = make_well_paths(d_);
+  if (M_.gas.present && M_.temperature) initial_temperature();
   std::vector<std::vector<std::pair<int, double>>> edge(m_.nodes.size());
   for (size_t c = 0; c < m_.cells(); ++c)
     for (auto& f : cell_faces(m_.type[c]))
@@ -576,9 +601,17 @@ void Run::wells() {
       throw Error(ErrorCode::Validation, "rule F56: a limit on the bottom-hole pressure needs the pressure before injection: give the stress block with its pore pressure", "stress.pore_pressure_gradient");
     say("  " + f.name + ": " + std::to_string(f.nodes.size()) + " nodes from depth " + fmt_fixed(-hi, 1) + " to " + fmt_fixed(-lo, 1) + " m (completion " + fmt_fixed(-top, 1) + " to " + fmt_fixed(-base, 1) +
         " m), at most " + fmt_fixed(off, 2) + " m beside the well" + (std::isfinite(p0) ? ", initial pressure " + mpa(p0) + " MPa at depth " + fmt_fixed(-middle.z, 0) + " m" : ""));
-    if (M_.co2.present) {
-      if (!std::isfinite(p0)) throw Error(ErrorCode::Validation, "rule F55: simulate.co2 needs the pressure before injection: give the stress block with its pore pressure", "stress.pore_pressure_gradient");
-      rho = flow::density(co2_, p0);
+    if (M_.two_fluids()) {
+      if (!std::isfinite(p0)) throw Error(ErrorCode::Validation, "rule F55: simulate." + std::string(key()) + " needs the pressure before injection: give the stress block with its pore pressure", "stress.pore_pressure_gradient");
+      const auto y = M_.gas.present ? amounts(w.gas.empty() ? M_.gas.injected : w.gas) : fluidprops::Amounts{};
+      const bool feeds = std::any_of(w.schedule.begin(), w.schedule.end(), [](auto& q) { return q.rate.si() > 0; });
+      rho = !M_.gas.present ? flow::density(co2_, p0) : 1;
+      if (M_.gas.present && feeds) {
+        const auto g = gas_at(y, p0, middle.z);
+        rho = g.density;
+        if (gas_heat_ == 0) gas_heat_ = g.density * g.heat_capacity;
+        say("    puts in " + gas_name(y) + ": " + num(rho) + " kg/m3 at the pressure and temperature of the rock there");
+      }
     }
     for (auto& s : w.schedule) {
       flow::WellPeriod p;
@@ -592,7 +625,7 @@ void Run::wells() {
       say("    from " + num(p.from / kYearS) + " yr: " + num(p.rate * 86400) + " m3/d at reservoir conditions" + (s.rate.dim == Dimension::MassRate && s.rate.si() != 0 ? " (" + num(s.rate.si() * kYearS / 1e9) + " Mt/yr at " + num(rho) + " kg/m3)" : "") +
           (s.max_pressure.present ? ", at most " + mpa(s.max_pressure.si()) + " MPa in the hole" : ""));
     }
-    if (M_.co2.present) rho_.push_back(rho);
+    if (M_.two_fluids()) rho_.push_back(rho);
     wells_.push_back(std::move(f));
     well_p0_.push_back(p0);
   }
@@ -600,6 +633,47 @@ void Run::wells() {
 }
 
 /// Nodes on the outer sides: faces of one cell only that stand upright and are no fault wall.
+fluidprops::Amounts Run::amounts(const std::vector<std::pair<std::string, desc::Param>>& v) const {
+  fluidprops::Amounts y{};
+  for (auto& [n, p] : v) y[static_cast<size_t>(fluidprops::gas_named(n))] = p.si();
+  return y;
+}
+std::string Run::gas_name(const fluidprops::Amounts& y) const {
+  std::string t;
+  for (int g = 0; g < fluidprops::kGases; ++g)
+    if (const double v = y[static_cast<size_t>(g)]; v > 0) t += (t.empty() ? "" : ", ") + std::string(fluidprops::name(g)) + (v < 1 ? " " + num(v) : "");
+  return t;
+}
+fluidprops::GasState Run::gas_at(const fluidprops::Amounts& y, double pressure, double z) const {
+  const auto& R = fluidprops::kRange;
+  double t = 0;
+  if (!M_.temperature) t = degrees(z);
+  else {  // of the node nearest in height
+    double near = 1e300;
+    for (size_t i = 0; i < m_.nodes.size(); ++i)
+      if (const double d = std::fabs(m_.nodes[i].z - z); d < near) { near = d; t = heat_.initial[i]; }
+  }
+  return fluidprops::gas(y, std::clamp(pressure, 1e5, R.highest), std::clamp(t + 273.15, R.coldest, R.warmest));
+}
+/// Salinity, temperature and diffusion for the solver.
+void Run::gas_mix() {
+  mix_.molality = fluidprops::salt_molality(M_.gas.salinity.si());
+  mix_.dissolves = M_.gas.dissolves;
+  size_t beyond = 0;
+  for (size_t i = 0; i < m_.nodes.size(); ++i) {
+    mix_.temperature.push_back(273.15 + (M_.temperature ? heat_.initial[i] : degrees(m_.nodes[i].z)));
+    if (mix_.temperature[i] < fluidprops::kRange.coldest || mix_.temperature[i] > fluidprops::kRange.warmest) ++beyond;
+  }
+  if (beyond) say("  " + std::to_string(beyond) + " nodes lie beyond 0 to 150 degC, where the properties hold; they take those at the limit");
+  if (mix_.dissolves && std::any_of(M_.units.begin(), M_.units.end(), [](auto& u) { return u.diffusion.present && u.diffusion.si() > 0; })) {
+    std::map<std::string, double> by_unit;
+    for (auto& u : M_.units) by_unit[u.unit] = u.diffusion.present ? u.diffusion.si() : 0;
+    for (size_t c = 0; c < m_.cells(); ++c) mix_.diffusion.push_back(by_unit[m_.unit_names[Z(m_.cell_unit[c])]]);
+  }
+  mix_.initial = amounts(M_.gas.initial);
+  for (auto& w : M_.wells) mix_.injected.push_back(amounts(w.gas.empty() ? M_.gas.injected : w.gas));
+}
+
 void Run::sides() {
   std::set<std::array<int, 4>> wall;
   for (auto& w : m_.walls) {
@@ -753,23 +827,10 @@ void Run::creep_rates(const std::vector<double>* warmer, std::vector<fem::Creep>
   for (size_t c = 0; c < to.size(); ++c)
     if (creep_heat_[c] > 0) to[c].rate *= det_exp(creep_heat_[c] * (1 / (creep_at_[c] + 273.15) - 1 / (start[c] + change[c] + 273.15)));
 }
-/// Heat: properties of the rock, and the temperature before injection.
-void Run::temperature() {
-  if (!M_.temperature) return;
-  std::map<std::string, const desc::SimRockDesc*> by_unit;
-  for (auto& u : M_.units) by_unit[u.unit] = &u;
-  for (size_t c = 0; c < m_.cells(); ++c) {
-    const auto& u = *by_unit.at(m_.unit_names[Z(m_.cell_unit[c])]);
-    heat_.capacity.push_back(u.heat_capacity.si());
-    heat_.conductivity.push_back(u.conductivity.si());
-    expansion_.push_back(u.thermal_expansion.present ? u.thermal_expansion.si() : 0.0);
-  }
-  heat_.fluid_capacity = M_.fluid_heat_capacity.si();
-  if (M_.co2.present) heat_.gas_capacity = M_.co2.heat_capacity.si();
-  heat_.injected.clear();
-  for (auto& w : M_.wells) heat_.injected.push_back(w.temperature.present ? w.temperature.si() : 0.0);
+/// The temperature of every node before injection, once.
+void Run::initial_temperature() {
+  if (!heat_.initial.empty()) return;
   heat_.initial.assign(m_.nodes.size(), 0.0);
-  say("\nTemperature");
   if (M_.temperature_from_heat) {
     // the present profile of the heat block, in columns on a grid, linear in between
     const auto* st = static_cast<const Structure*>(model_->capability("structure"));
@@ -809,11 +870,35 @@ void Run::temperature() {
       const size_t k = Z(b * side + a);
       heat_.initial[i] = (1 - t) * ((1 - s) * at(column[k], -p.z) + s * at(column[k + 1], -p.z)) + t * ((1 - s) * at(column[k + side], -p.z) + s * at(column[k + side + 1], -p.z));
     }
-    say("  before injection: the present temperature of the heat block");
   } else {
     for (size_t i = 0; i < m_.nodes.size(); ++i) heat_.initial[i] = M_.surface_temperature.si() - M_.temperature_gradient.si() * m_.nodes[i].z;
-    say("  before injection: " + num(M_.surface_temperature.si()) + " degC at depth 0, " + num(1e3 * M_.temperature_gradient.si()) + " K/km");
   }
+}
+/// Heat: properties of the rock, and the temperature before injection.
+void Run::temperature() {
+  if (!M_.temperature) return;
+  std::map<std::string, const desc::SimRockDesc*> by_unit;
+  for (auto& u : M_.units) by_unit[u.unit] = &u;
+  for (size_t c = 0; c < m_.cells(); ++c) {
+    const auto& u = *by_unit.at(m_.unit_names[Z(m_.cell_unit[c])]);
+    heat_.capacity.push_back(u.heat_capacity.si());
+    heat_.conductivity.push_back(u.conductivity.si());
+    expansion_.push_back(u.thermal_expansion.present ? u.thermal_expansion.si() : 0.0);
+  }
+  if (M_.gas.present) {
+    const auto w = fluidprops::brine(1e7, 313.15, fluidprops::salt_molality(M_.gas.salinity.si()));
+    heat_.fluid_capacity = w.density * w.heat_capacity;
+    heat_.gas_capacity = gas_heat_;
+  } else {
+    heat_.fluid_capacity = M_.fluid_heat_capacity.si();
+    if (M_.co2.present) heat_.gas_capacity = M_.co2.heat_capacity.si();
+  }
+  heat_.injected.clear();
+  for (auto& w : M_.wells) heat_.injected.push_back(w.temperature.present ? w.temperature.si() : 0.0);
+  initial_temperature();
+  say("\nTemperature");
+  if (M_.temperature_from_heat) say("  before injection: the present temperature of the heat block");
+  else say("  before injection: " + num(M_.surface_temperature.si()) + " degC at depth 0, " + num(1e3 * M_.temperature_gradient.si()) + " K/km");
   say("  the change is solved: conduction, and heat carried by the flow (upwind); pressure does not depend on temperature");
   for (size_t w = 0; w < wells_.size(); ++w) {
     double mean = 0;
@@ -874,10 +959,15 @@ void Run::two_fluids() {
     if (!q || !q->curves.present) throw Error(ErrorCode::Validation, "rule F55: fault '" + m_.fault_names[f] + "' needs the entry pressure of its rock (curves)", "simulate.faults");
     t.fault_curves.push_back(curves(q->curves));
   }
-  t.gas = co2_;
-  t.water.density = {M_.density.si()};
-  t.water.viscosity = {M_.viscosity.si()};
-  t.water.compressibility = M_.compressibility.si();
+  if (M_.gas.present) {
+    gas_mix();
+    t.mix = &mix_;
+  } else {
+    t.gas = co2_;
+    t.water.density = {M_.density.si()};
+    t.water.viscosity = {M_.viscosity.si()};
+    t.water.compressibility = M_.compressibility.si();
+  }
   t.gravity = kGravity;
   t.porosity = rock_.phi;
   // the pressure before injection
@@ -893,20 +983,44 @@ void Run::two_fluids() {
   };
   double middle = 0;
   for (size_t i = 0; i < m_.nodes.size(); ++i) { t.initial.push_back(before(Z(cell[i]), m_.nodes[i].z)); middle += t.initial[i] / static_cast<double>(m_.nodes.size()); }
-  t.water.pressure = {middle};
-  say("  CO2 and brine as separate fluids: node-centred volumes, mobility of the node the fluid comes from, pressure and saturation solved together; steps follow the change of saturation");
+  if (!M_.gas.present) t.water.pressure = {middle};
+  say("  " + std::string(gas()) + " and brine as separate fluids: node-centred volumes, mobility of the node the fluid comes from, pressure and saturation solved together; steps follow the change of saturation");
+  if (M_.gas.present) {
+    fluidprops::Amounts any = amounts(M_.gas.initial.empty() ? M_.gas.injected : M_.gas.initial);
+    if (std::all_of(any.begin(), any.end(), [](double v) { return v == 0; }))
+      for (auto& y : mix_.injected)
+        if (std::any_of(y.begin(), y.end(), [](double v) { return v > 0; })) { any = y; break; }
+    double low = 1e300, high = 0, cold = 1e300, warm = -1e300;
+    for (size_t i = 0; i < m_.nodes.size(); ++i) {
+      low = std::min(low, t.initial[i]); high = std::max(high, t.initial[i]);
+      cold = std::min(cold, mix_.temperature[i]); warm = std::max(warm, mix_.temperature[i]);
+    }
+    const auto& R = fluidprops::kRange;
+    const double p = std::clamp(middle, R.lowest, R.highest), k = std::clamp(0.5 * (cold + warm), R.coldest, R.warmest);
+    const auto g = fluidprops::gas(any, p, k);
+    const auto w = fluidprops::brine(p, k, mix_.molality);
+    const auto b = fluidprops::dissolve(any, g, p, k, mix_.molality);
+    double kg = 0;
+    for (int q = 0; q < fluidprops::kGases; ++q) kg += b.dissolved[Z(q)] * fluidprops::molar_mass(q);
+    say("  properties by temperature, pressure, salinity and composition (STX-TN-20): " + mpa(low, 1) + " to " + mpa(high, 1) + " MPa, " + fmt_fixed(cold - 273.15, 1) + " to " + fmt_fixed(warm - 273.15, 1) + " degC, " + num(M_.gas.salinity.si()) + " kg of salt per kg of brine");
+    say("  for example at " + mpa(p, 1) + " MPa and " + fmt_fixed(k - 273.15, 1) + " degC: " + gas_name(any) + " " + fmt_fixed(g.density, 1) + " kg/m3, " + fmt_fixed(1e6 * g.viscosity, 1) + " uPa.s; brine " + fmt_fixed(w.density, 1) + " kg/m3, " + fmt_fixed(1e3 * w.viscosity, 3) + " mPa.s" +
+        (mix_.dissolves ? ", which can hold " + num(1e3 * kg) + " g of gas per kg of water" : ""));
+    say(std::string("  gas ") + (mix_.dissolves ? "dissolves in the brine, at every node as much as the brine can hold there" : "does not dissolve in the brine") + (mix_.diffusion.empty() ? "" : ", and diffuses through it") + "; water in the gas is left out");
+  } else
   say("  CO2: density " + num(flow::density(co2_, co2_.pressure.front())) + (co2_.pressure.size() > 1 ? " to " + num(co2_.density.back()) + " kg/m3 by a table of " + std::to_string(co2_.pressure.size()) + " pressures" : " kg/m3") + "; brine " + num(M_.density.si()) + " kg/m3 (" + desc::evidence_name(M_.co2.density.evidence) + ", " +
       desc::evidence_name(M_.density.evidence) + "). CO2 does not dissolve in the brine");
   for (auto& u : M_.units) {
     const auto& q = t.curves[Z(number[u.unit])];
     if (q.gas.empty())
-      say("  " + u.unit + ": entry pressure " + mpa(q.entry_pressure, 4) + " MPa, residual water " + num(q.residual_water) + ", CO2 trapped at most " + num(q.residual_gas));
+      say("  " + u.unit + ": entry pressure " + mpa(q.entry_pressure, 4) + " MPa, residual water " + num(q.residual_water) + ", " + gas() + " trapped at most " + num(q.residual_gas));
     else say("  " + u.unit + ": curves from a table of " + std::to_string(q.gas.size()) + " saturations" + (q.capillary.empty() ? "" : ", entry pressure " + mpa(q.capillary[0], 4) + " MPa"));
   }
   for (size_t f = 0; f < t.fault_curves.size(); ++f) say("  fault " + m_.fault_names[f] + ": entry pressure of the fault rock " + mpa(t.fault_curves[f].gas.empty() ? t.fault_curves[f].entry_pressure : t.fault_curves[f].capillary.at(0), 4) + " MPa");
-  if (M_.co2.contacts.empty()) { say("  before injection: brine alone"); return; }
+  const auto& contacts = M_.gas.present ? M_.gas.contacts : M_.co2.contacts;
+  if (contacts.empty()) { say("  before injection: brine alone"); return; }
   t.initial_gas.assign(m_.nodes.size(), 0.0);
-  for (auto& q : M_.co2.contacts) {
+  auto heavy = [&](double p, double z) { return M_.gas.present ? gas_at(mix_.initial, p, z).density : flow::density(co2_, p); };
+  for (auto& q : contacts) {
     const double level = -q.depth.si();
     size_t there = 0;
     double top = -1e300;
@@ -920,26 +1034,26 @@ void Run::two_fluids() {
         double p = base;  // of the CO2 at rest, from the free water level up
         const int n = 1 + static_cast<int>((z - level) / 10);
         for (int s = 0; s < n; ++s) {  // by the density half way up each piece
-          const double h = (z - level) / n;
-          p -= flow::density(co2_, p - 0.5 * h * kGravity * flow::density(co2_, p)) * kGravity * h;
+          const double h = (z - level) / n, at = level + (s + 0.5) * h;
+          p -= heavy(p - 0.5 * h * kGravity * heavy(p, at), at) * kGravity * h;
         }
         t.initial_gas[i] = std::max(t.initial_gas[i], flow::gas_saturation(t.curves[Z(t.rock[c])], p - t.initial[i]));
         if (t.initial_gas[i] > outline()) { ++there; top = std::max(top, z); }
       }
     }
-    say("  before injection: CO2 at rest in " + q.unit + " above the free water level at depth " + fmt_fixed(-level, 1) + " m" + (there ? ", up to depth " + fmt_fixed(-top, 1) + " m" : ": no part of the unit lies high enough"));
+    say("  before injection: " + (M_.gas.present ? gas_name(mix_.initial) : std::string("CO2")) + " at rest in " + q.unit + " above the free water level at depth " + fmt_fixed(-level, 1) + " m" + (there ? ", up to depth " + fmt_fixed(-top, 1) + " m" : ": no part of the unit lies high enough"));
   }
 }
 /// The pressure run: with one fluid as given; with two, its answer in the same form, pressures being the mean of the
 /// two fluids by saturation, which is what the rock feels.
 flow::Result Run::fluids(const flow::Input& in, std::vector<flow::TwoPhaseState>* states) const {
-  if (!M_.co2.present) return flow::run(in);
+  if (!M_.two_fluids()) return flow::run(in);
   flow::TwoPhaseInput t = pair_;
   t.mesh = in.mesh;
   t.overlaps = in.overlaps;
   t.permeability = in.permeability;
   t.across = in.across;
-  for (size_t c = 0; c < m_.cells(); ++c) t.storage.push_back(std::max(0.0, in.storage[c] - rock_.phi[c] * M_.compressibility.si()));
+  for (size_t c = 0; c < m_.cells(); ++c) t.storage.push_back(std::max(0.0, in.storage[c] - rock_.phi[c] * brine_compressibility_));
   t.fault_rock = in.fault_rock;
   t.wells = in.wells;
   for (size_t w = 0; w < t.wells.size(); ++w)
@@ -974,6 +1088,8 @@ flow::Result Run::fluids(const flow::Input& in, std::vector<flow::TwoPhaseState>
   }
   if (!r.at_times.empty()) r.pressure = r.at_times.back();
   balance_ = {a.balance_gas, a.balance_water};
+  parts_ = a.balance_parts;
+  beyond_ = a.beyond;
   backward_ = a.backward;
   steps_ = a.step_ends;
   if (states) *states = std::move(a.at_times);
@@ -981,12 +1097,14 @@ flow::Result Run::fluids(const flow::Input& in, std::vector<flow::TwoPhaseState>
 }
 /// Where the CO2 is.
 void Run::plume() {
-  if (!M_.co2.present) return;
+  if (!M_.two_fluids()) return;
   auto pad = [](std::string s, size_t n) { while (s.size() < n) s = " " + s; return s; };
-  say("\nCO2");
-  if (backward_ > 1e-3) say("  " + num(100 * backward_) + " % of the conductances are negative, which poor cells cause; they are left out where there is CO2, because they would push it against its potential");
-  say("  plume: cells with a CO2 saturation above " + num(outline()) + (M_.co2.outline.present ? "" : " (simulate.co2.outline is not given)"));
-  say("  sides   time (yr)  put in (Mt)  can move (Mt)  trapped (Mt)  out of the sides (Mt)  taken out (Mt)  plume (km2)  farthest from a well (m)  top at depth (m)");
+  const bool mixed = M_.gas.present;
+  const std::string G = gas();
+  say("\n" + std::string(mixed ? "Gas" : "CO2"));
+  if (backward_ > 1e-3) say("  " + num(100 * backward_) + " % of the conductances are negative, which poor cells cause; they are left out where there is " + G + ", because they would push it against its potential");
+  say("  plume: cells with a " + G + " saturation above " + num(outline()) + (outline_given().present ? "" : " (simulate." + std::string(key()) + ".outline is not given)"));
+  say(std::string("  sides   time (yr)  put in (Mt)  can move (Mt)  trapped (Mt)") + (mixed ? "  dissolved (Mt)" : "") + "  out of the sides (Mt)  taken out (Mt)  plume (km2)  farthest from a well (m)  top at depth (m)");
   std::vector<double> height(m_.cells()), reach(m_.cells(), 0.0);
   for (size_t c = 0; c < m_.cells(); ++c) {
     double top = -1e300;
@@ -1009,12 +1127,18 @@ void Run::plume() {
       q.time = s.time;
       q.injected = s.injected;
       q.trapped = s.trapped;
-      q.free = s.in_place - s.trapped;
+      q.dissolved = s.dissolved;
+      q.free = s.in_place - s.trapped - s.dissolved;
+      if (mixed)
+        for (int g = 0; g < fluidprops::kGases; ++g) {
+          const auto& a = s.part[Z(g)];
+          if (mix_.initial[Z(g)] > 0 || std::any_of(mix_.injected.begin(), mix_.injected.end(), [&](auto& y) { return y[Z(g)] > 0; })) q.parts.push_back({fluidprops::name(g), a.injected, a.free, a.trapped, a.dissolved, a.outflow, a.produced});
+        }
       q.outflow = s.outflow;
       q.produced = s.produced;
       std::map<std::string, double> unit;
       for (size_t c = 0; c < m_.cells(); ++c) {
-        unit[m_.unit_names[Z(m_.cell_unit[c])]] += s.cell_free[c] + s.cell_trapped[c];
+        unit[m_.unit_names[Z(m_.cell_unit[c])]] += s.cell_free[c] + s.cell_trapped[c] + (mixed ? s.cell_dissolved[c] : 0);
         if (!(s.cell_gas[c] > outline())) continue;
         q.reach = std::max(q.reach, reach[c]);
         q.top = std::fmin(q.top, -height[c]);
@@ -1024,19 +1148,22 @@ void Run::plume() {
         if (v > outline()) q.area += map.spec.dx * map.spec.dy;
       q.in_unit.assign(unit.begin(), unit.end());
       for (size_t f = 0; f < m_.fault_names.size(); ++f) q.through_fault.push_back({m_.fault_names[f], s.through_fault[f]});
-      say("  " + k.name + std::string(k.name.size() < 8 ? 8 - k.name.size() : 0, ' ') + pad(num(q.time / kYearS), 9) + pad(fmt_fixed(1e-9 * q.injected, 4), 13) + pad(fmt_fixed(1e-9 * q.free, 4), 15) + pad(fmt_fixed(1e-9 * q.trapped, 4), 14) + pad(fmt_fixed(1e-9 * q.outflow, 4), 23) +
+      say("  " + k.name + std::string(k.name.size() < 8 ? 8 - k.name.size() : 0, ' ') + pad(num(q.time / kYearS), 9) + pad(fmt_fixed(1e-9 * q.injected, 4), 13) + pad(fmt_fixed(1e-9 * q.free, 4), 15) + pad(fmt_fixed(1e-9 * q.trapped, 4), 14) + (mixed ? pad(fmt_fixed(1e-9 * q.dissolved, 4), 16) : std::string()) + pad(fmt_fixed(1e-9 * q.outflow, 4), 23) +
           pad(fmt_fixed(1e-9 * q.produced, 4), 16) + pad(fmt_fixed(1e-6 * q.area, 3), 13) + pad(fmt_fixed(q.reach, 0), 26) + pad(std::isfinite(q.top) ? fmt_fixed(q.top, 1) : "-", 18));
       r_.plume.push_back(std::move(q));
     }
   }
-  say("  in the units and through the faults: simulate/co2.csv");
+  say(std::string("  in the units and through the faults") + (mixed ? ", and every gas of a mixture" : "") + ": simulate/" + key() + ".csv");
   for (auto& q : r_.plume)
     if (q.time == M_.times.si(M_.times.values.size() - 1)) {
       std::string line;
       for (auto& [u, v] : q.in_unit)
-        if (v > 1e-6 * std::max(q.free + q.trapped, 1.0)) line += (line.empty() ? "" : ", ") + u + " " + fmt_fixed(1e-9 * v, 4);
+        if (v > 1e-6 * std::max(q.free + q.trapped + q.dissolved, 1.0)) line += (line.empty() ? "" : ", ") + u + " " + fmt_fixed(1e-9 * v, 4);
       for (auto& [f, v] : q.through_fault) line += "; through fault " + f + " " + fmt_fixed(1e-9 * v, 4);
       say("  " + q.sides + " sides, after " + num(q.time / kYearS) + " yr (Mt): " + (line.empty() ? "none" : line));
+      if (q.parts.size() > 1)
+        for (auto& g : q.parts)
+          say("    " + g.gas + " (Mt): put in " + fmt_fixed(1e-9 * g.injected, 4) + ", can move " + fmt_fixed(1e-9 * g.free, 4) + ", trapped " + fmt_fixed(1e-9 * g.trapped, 4) + ", dissolved " + fmt_fixed(1e-9 * g.dissolved, 4) + ", out of the sides " + fmt_fixed(1e-9 * g.outflow, 4) + ", taken out " + fmt_fixed(1e-9 * g.produced, 4));
     }
 }
 /// The largest value of all cells above and below every point of a map (NaN outside the mesh).
@@ -1106,7 +1233,7 @@ void Run::solve() {
   in.permeability = rock_.k;
   in.across = across_;
   in.storage = rock_.storage;
-  in.viscosity = M_.viscosity.si();
+  in.viscosity = brine_viscosity_;
   in.wells = wells_;
   if (M_.temperature) in.heat = &heat_;
   std::map<int, double> host;  // of the wall nodes
@@ -1130,9 +1257,9 @@ void Run::solve() {
   in.first_step = std::min(3600.0, in.output_times.front() / 10);
   in.growth = 1.2;
   say("\nPressure");
-  if (!M_.co2.present) say("  linear shape functions, storage on the diagonal, backward Euler; steps from " + num(in.first_step / 3600) + " h, each 1.2 times the last, restarted when a schedule changes");
+  if (!M_.two_fluids()) say("  linear shape functions, storage on the diagonal, backward Euler; steps from " + num(in.first_step / 3600) + " h, each 1.2 times the last, restarted when a schedule changes");
   const bool two_way = M_.coupling == "two_way";
-  if (M_.co2.present) two_fluids();
+  if (M_.two_fluids()) two_fluids();
   if (two_way)
     say("  two-way coupling: the pores open as the rock is strained; pressure and rock are solved in turn in every step until they agree (fixed stress, equations 17 and 18), with the term of White and Borja (2008) against "
         "false oscillations in rock that hardly drains (equation 19). pore_compressibility is not used");
@@ -1152,20 +1279,24 @@ void Run::solve() {
         (r.limited ? "; false undershoots of the elements removed in " + std::to_string(r.limited) + " steps" : "") +
         (in.heat ? "; temperature change " + fmt_fixed(r.coldest, 1) + " to " + fmt_fixed(r.warmest, 1) + " K" : "") +
         (two_way ? "; the rock solved " + std::to_string(r.exchanges) + " times, at most " + std::to_string(r.most_exchanges) + " times in a step" : ""));
-    if (M_.co2.present) {
-      check("C49", "CO2 balance", c.name + " sides", balance_[0], 1e-6, "share", balance_[0] <= 1e-6, "CO2 without account over what was there and what was put in");
+    if (M_.two_fluids()) {
+      check("C49", std::string(gas()) + " balance", c.name + " sides", balance_[0], 1e-6, "share", balance_[0] <= 1e-6, std::string(gas()) + " without account over what was there and what was put in");
+      if (M_.gas.present) {
+        check("C49", "balance of every gas", c.name + " sides", parts_, 1e-6, "share", parts_ <= 1e-6, "of the worst gas of the mixture");
+        if (beyond_) say("    " + std::to_string(beyond_) + " nodes with gas lay beyond 0 to 150 degC or 0.01 to 70 MPa, where the properties hold; they took those at the limit");
+      }
       check("C49", "brine balance", c.name + " sides", balance_[1], 1e-6, "share", balance_[1] <= 1e-6, "brine without account over what was there");
     }
     double in_volume = 0;
     for (auto& w : r.wells)
       for (size_t k = 0; k < w.time.size(); ++k) in_volume += std::fabs(w.rate[k]) * (w.time[k] - (k ? w.time[k - 1] : 0));
     const double left = r.injected - r.stored - r.outflow, share = in_volume > 0 ? std::fabs(left) / in_volume : std::fabs(left);
-    if (!M_.co2.present) check("C49", "volume balance", c.name + " sides", share, 1e-6, "share", share <= 1e-6,
+    if (!M_.two_fluids()) check("C49", "volume balance", c.name + " sides", share, 1e-6, "share", share <= 1e-6,
           "injected " + num(r.injected) + " m3 = stored " + num(r.stored) + " + outflow " + num(r.outflow) + " m3");
     bool only_in = true;
     for (auto& w : wells_)
       for (auto& p : w.schedule) only_in = only_in && p.rate >= 0;
-    if (only_in && !M_.co2.present) check("C50", "no pressure below the initial value", c.name + " sides", r.lowest, 0, "Pa", r.lowest >= 0, std::string("smallest pressure change at any node after any step") + (two_way ? "; information: with two-way coupling pressure can truly fall where the rock is stretched" : ""), two_way);
+    if (only_in && !M_.two_fluids()) check("C50", "no pressure below the initial value", c.name + " sides", r.lowest, 0, "Pa", r.lowest >= 0, std::string("smallest pressure change at any node after any step") + (two_way ? "; information: with two-way coupling pressure can truly fall where the rock is stretched" : ""), two_way);
     check("C55", "every step converged", c.name + " sides", done ? 0 : 1, 0, "steps", done, std::to_string(r.steps) + " steps" + (done ? "" : "; the run stopped and the unconverged step is not written"));
     for (auto& p : r.at_times) {
       std::vector<double> f;
@@ -1197,7 +1328,7 @@ flow::Result Run::coupled(flow::Input in, const std::string& side) {
   // the same couplings are left out as without two-way coupling.
   const flow::Heat* heat = in.heat;
   in.heat = nullptr;
-  if (!M_.co2.present) in.restrained = flow::run(in).restrained;
+  if (!M_.two_fluids()) in.restrained = flow::run(in).restrained;
   in.heat = heat;
   restrained_.insert(in.restrained.begin(), in.restrained.end());
   in.storage = rock_.fluid;
@@ -2160,12 +2291,17 @@ void Run::write() {
              (hole ? cell_text(r.bottom_hole[k] + well_p0_[w], kMPa, 4) : std::string()) + "," + (r.on_limit[k] ? "1" : "0") + "\n";
     }
   write_file(dir / "wells.csv", t);
-  if (M_.co2.present) {
-    t = "sides,time_yr,quantity,name,co2_mt\n";
+  if (M_.two_fluids()) {
+    t = "sides,time_yr,quantity,name," + std::string(key()) + "_mt\n";
     std::string outline_text = "sides,time_yr,line,x_m,y_m\n";
     for (auto& q : r_.plume) {
       const std::string head = q.sides + "," + fmt_fixed(q.time / kYearS, 6) + ",";
       for (auto& [name, v] : {std::pair{"put_in", q.injected}, {"can_move", q.free}, {"trapped", q.trapped}, {"out_of_the_sides", q.outflow}, {"taken_out", q.produced}}) t += head + name + ",," + fmt_fixed(1e-9 * v, 6) + "\n";
+      if (M_.gas.present) {
+        t += head + "dissolved,," + fmt_fixed(1e-9 * q.dissolved, 6) + "\n";
+        for (auto& g : q.parts)
+          for (auto& [name, v] : {std::pair{"put_in", g.injected}, {"can_move", g.free}, {"trapped", g.trapped}, {"dissolved", g.dissolved}, {"out_of_the_sides", g.outflow}, {"taken_out", g.produced}}) t += head + name + "," + g.gas + "," + fmt_fixed(1e-9 * v, 9) + "\n";
+      }
       for (auto& [u, v] : q.in_unit) t += head + "in_unit," + u + "," + fmt_fixed(1e-9 * v, 6) + "\n";
       for (auto& [f, v] : q.through_fault) t += head + "through_fault," + f + "," + fmt_fixed(1e-9 * v, 6) + "\n";
     }
@@ -2177,7 +2313,7 @@ void Run::write() {
           ++line;
         }
       }
-    write_file(dir / "co2.csv", t);
+    write_file(dir / (std::string(key()) + ".csv"), t);
     write_file(dir / "plume_outline.csv", outline_text);
   }
   if (!m_.fault_names.empty()) {
@@ -2216,10 +2352,21 @@ void Run::write() {
       for (auto& k : rock_.k) kh.push_back(k[0] / 9.869233e-16);
       std::vector<io::MeshValues> at_nodes{{"pressure_change_Pa", &c.flow.at_times[q], 0}}, in_cells{{"permeability_mD", &kh, 9}, {"porosity", &rock_.phi, 4}};
       if (M_.temperature) at_nodes.push_back({"temperature_change_K", &c.flow.warmer[q], 4});
-      const auto* two = M_.co2.present ? &states_.at(c.name).at(q) : nullptr;
+      const auto* two = M_.two_fluids() ? &states_.at(c.name).at(q) : nullptr;
+      std::vector<std::pair<std::string, std::vector<double>>> fractions;
+      std::vector<double> in_brine;
       if (two) {
         at_nodes.push_back({"brine_pressure_Pa", &two->water_pressure, 0});
-        at_nodes.push_back({"co2_pressure_Pa", &two->gas_pressure, 0});
+        at_nodes.push_back({M_.gas.present ? "gas_pressure_Pa" : "co2_pressure_Pa", &two->gas_pressure, 0});
+        if (M_.gas.present) {
+          at_nodes.push_back({"dissolved_share", &two->dissolved_share, 6});
+          for (int g = 0; g < fluidprops::kGases; ++g) {
+            std::vector<double> y;
+            for (auto& a : two->composition) y.push_back(a[Z(g)]);
+            if (std::any_of(y.begin(), y.end(), [](double v) { return v > 0; })) fractions.push_back({std::string("gas_fraction_") + fluidprops::name(g), std::move(y)});
+          }
+          for (auto& [n, y] : fractions) at_nodes.push_back({n.c_str(), &y, 6});
+        }
       }
       std::vector<double> stress, strain, flowed, compacted, at_limit;
       if (const auto it = moved_.find(c.name); it != moved_.end() && q < it->second.size()) {
@@ -2246,7 +2393,12 @@ void Run::write() {
           in_cells.push_back({"at_its_strength", &at_limit, 0});
         }
       }
-      if (two) in_cells.push_back({"co2_saturation", &two->cell_gas, 6});
+      if (two) in_cells.push_back({M_.gas.present ? "gas_saturation" : "co2_saturation", &two->cell_gas, 6});
+      if (two && M_.gas.present) {
+        in_brine = two->cell_dissolved;
+        for (size_t cell = 0; cell < in_brine.size(); ++cell) in_brine[cell] /= cell_volume(m_, cell);
+        in_cells.push_back({"dissolved_gas_kg_per_m3", &in_brine, 6});
+      }
       io::write_vtu_cells(m_, dir / cells, at_nodes, in_cells);
       pc += "<DataSet timestep=\"" + yr + "\" part=\"0\" file=\"" + cells + "\"/>\n";
       std::vector<io::MeshValues> on_walls{{"pressure_change_Pa", &c.face[q], 0}};
@@ -2336,23 +2488,38 @@ void Run::figures() {
     put(fig::time_series_figure(c, "well " + wells_[w].name, "Rate at reservoir conditions and pressure change in the hole", {{"Rate (m3/d)", top}, {"Pressure change (MPa)", base}}), "simulate_well", wells_[w].name,
         "well " + wells_[w].name, "Rate and pressure change against time, with open and closed sides.");
   }
-  if (M_.co2.present) {
+  if (M_.two_fluids()) {
     std::vector<fig::TimeSeries> mass, area;
+    std::vector<fig::TimePanel> by_side;  // with simulate.gas a panel for each kind of side: there is more to tell apart
     for (auto& k : cases_) {
-      fig::TimeSeries in{k.name + " sides, put in", {0}, {0}}, stuck{k.name + " sides, trapped", {0}, {0}}, out{k.name + " sides, out of the sides", {0}, {0}}, map{k.name + " sides", {}, {}};
+      const std::string sides = M_.gas.present ? "" : k.name + " sides, ";
+      fig::TimeSeries in{sides + "put in", {0}, {0}}, free{sides + "can move", {}, {}}, stuck{sides + "trapped", {0}, {0}}, brine{sides + "dissolved", {}, {}}, out{sides + "out of the sides", {0}, {0}}, taken{sides + "taken out", {0}, {0}}, map{k.name + " sides", {}, {}};
       for (auto& q : r_.plume) {
         if (q.sides != k.name) continue;
-        for (auto [series, value] : {std::pair{&in, q.injected}, {&stuck, q.trapped}, {&out, q.outflow}}) { series->time.push_back(q.time / kYearS); series->value.push_back(1e-9 * value); }
+        for (auto [series, value] : {std::pair{&in, q.injected}, {&free, q.free}, {&stuck, q.trapped}, {&brine, q.dissolved}, {&out, q.outflow}, {&taken, q.produced}}) { series->time.push_back(q.time / kYearS); series->value.push_back(1e-9 * value); }
         map.time.push_back(q.time / kYearS);
         map.value.push_back(1e-6 * q.area);
+      }
+      area.push_back(map);
+      if (M_.gas.present) {
+        std::vector<fig::TimeSeries> v{in, free, stuck};
+        if (M_.gas.dissolves) v.push_back(brine);
+        if (std::any_of(taken.value.begin(), taken.value.end(), [](double x) { return x > 0; })) v.push_back(taken);
+        if (k.name == "open") v.push_back(out);
+        by_side.push_back({(k.name == "open" ? "Open sides (Mt)" : "Closed sides (Mt)"), v});
+        continue;
       }
       if (k.name == cases_[0].name) mass.push_back(in);  // the same with both kinds of side, unless a well meets its limit
       mass.push_back(stuck);
       if (k.name == "open") mass.push_back(out);
-      area.push_back(map);
     }
-    put(fig::time_series_figure(c, "CO2", "CO2 put in, trapped, and lost through the open sides, and the area of the plume on the map, at the output times", {{"CO2 (Mt)", mass}, {"Plume (km2)", area}}), "simulate_co2", "co2", "CO2",
-        "CO2 and area of the plume against time, with open and closed sides.");
+    if (M_.gas.present) {
+      by_side.push_back({"Plume (km2)", area});
+      put(fig::time_series_figure(c, "gas", "Where the gas is, with open and with closed sides, and the area of the plume on the map, at the output times", by_side), "simulate_gas", "masses", "Gas", "Where the gas is, and area of the plume, against time, with open and closed sides.");
+    } else {
+      put(fig::time_series_figure(c, "CO2", "CO2 put in, trapped, and lost through the open sides, and the area of the plume on the map, at the output times", {{"CO2 (Mt)", mass}, {"Plume (km2)", area}}), "simulate_co2", "co2", "CO2",
+          "CO2 and area of the plume against time, with open and closed sides.");
+    }
   }
   for (size_t f = 0; f < m_.fault_names.size(); ++f) {
     std::vector<fig::TimeSeries> high, margin;

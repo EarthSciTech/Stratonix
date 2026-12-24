@@ -2361,7 +2361,7 @@ Figure histogram_figure(const FigureContext& c, const std::string& key, const st
 Figure time_series_figure(const FigureContext& c, const std::string& subject, const std::string& subtitle, const std::vector<TimePanel>& panels) {
   Figure f(842, 520);
   title(f, (c.title.empty() ? c.model_name : c.title) + " - " + subject, subtitle);
-  const Color pal[] = {rgb(31, 119, 180), rgb(214, 39, 40), rgb(44, 160, 44), rgb(148, 103, 189)};
+  const Color pal[] = {rgb(31, 119, 180), rgb(214, 39, 40), rgb(44, 160, 44), rgb(148, 103, 189), rgb(230, 126, 14), rgb(110, 75, 60)};
   double tmax = 0;
   for (auto& p : panels)
     for (auto& s : p.series)
@@ -2395,10 +2395,10 @@ Figure time_series_figure(const FigureContext& c, const std::string& subject, co
       for (std::size_t i = 0; i < s.time.size(); ++i) line.push_back({X(s.time[i]), Y(s.value[i])});
       // series after the first are dashed, so that equal lines can both be seen
       const std::vector<double> dash = k % 2 ? std::vector<double>{5, 3} : std::vector<double>{};
-      f.path(line, false, none(), pal[k % 4], 1.3, dash);
+      f.path(line, false, none(), pal[k % 6], 1.3, dash);
       if (line.size() <= 12)
-        for (auto& p : line) f.rect(p.x - 1.8, p.y - 1.8, 3.6, 3.6, pal[k % 4], kInk, 0.3);
-      es.push_back({panels[q].axis, s.label, none(), true, pal[k % 4], 1.3});
+        for (auto& p : line) f.rect(p.x - 1.8, p.y - 1.8, 3.6, 3.6, pal[k % 6], kInk, 0.3);
+      es.push_back({panels[q].axis, s.label, none(), true, pal[k % 6], 1.3});
     }
     f.rect(px, y0, pw, ph, none(), kInk, 0.6);
     f.text({px - 44, y0 + ph / 2}, panels[q].axis, 8, Anchor::Middle, false, kInk, -90);
