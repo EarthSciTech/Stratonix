@@ -12,7 +12,8 @@ else()
   # /fp:precise).
   add_compile_options(-ffp-contract=off)
   if(STRATONIX_SANITIZE)
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+    # -O1 as the sanitisers' own guides advise: without it the tests take many times longer
+    add_compile_options(-O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
     add_link_options(-fsanitize=address,undefined)
   endif()
   if(STRATONIX_STATIC_RUNTIME AND NOT STRATONIX_SANITIZE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
