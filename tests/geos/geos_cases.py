@@ -132,7 +132,7 @@ def write(folder):
     put("patch", f"""  <Solvers gravityVector="{{ 0.0, 0.0, 0.0 }}">
     <SurfaceGenerator name="cut" fractureRegion="Fracture" targetRegions="{{ Region }}" initialRockToughness="1.0e6" mpiCommOrder="1"/>
     <SolidMechanicsLagrangeContact name="contact" stabilizationName="TPFA" discretization="FE1" stabilizationScalingCoefficient="1.0" targetRegions="{{ Region, Fracture }}" logLevel="1">
-      <NonlinearSolverParameters newtonTol="1.0e-8" newtonMaxIter="20" maxNumConfigurationAttempts="40" lineSearchAction="Require" lineSearchMaxCuts="2" maxTimeStepCuts="2"/>
+      <NonlinearSolverParameters newtonTol="1.0e-7" newtonMaxIter="20" maxNumConfigurationAttempts="40" lineSearchAction="Require" lineSearchMaxCuts="2" maxTimeStepCuts="2"/>
       <LinearSolverParameters solverType="direct" directParallel="0"/>
     </SolidMechanicsLagrangeContact>
   </Solvers>
@@ -305,8 +305,11 @@ def read(folder):
             for q in np.where(on & (c[:, 0] > -1))[0]:
                 rows.append([round(step / YEAR, 4), float(c[q, 0]), float(c[q, 2]), float(p[q] - first[q]), float(s[q, 0])])
         table("flow_section.csv", ["time_yr", "x_m", "z_m", "rise_pa", "gas_saturation"], rows)
-        lines = list(csv.reader(open(next(iter(glob.glob(str(folder / "stats" / "*.csv")))))))
-        table("flow_masses.csv", [h.strip() for h in lines[0]], [[v.strip() for v in l] for l in lines[1:]])
+        with open(glob.glob(str(folder / "stats" / "*.csv"))[0]) as f:
+            lines = [{k.strip(): v for k, v in l.items()} for l in csv.DictReader(f)]
+        held = lambda l, phase: float(l[f"Component mass (component 0 / phase {phase}) [kg]"])
+        # GEOS writes the end of the step that follows as the time; the state is that of the time asked for
+        table("flow_masses.csv", ["time_yr", "free_kg", "dissolved_kg"], [[t, held(l, 0), held(l, 1)] for t, l in zip(TIMES, [l for l in lines if l["Set"].strip() == "all"], strict=True)])
     except Exception as e:
         print("flow failed:", repr(e))
 
